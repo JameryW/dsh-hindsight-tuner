@@ -3446,7 +3446,7 @@ try {
   const { buildCodebaseSurvey, seedBankFromGit } = await import('../lib/client.js')
   const gitFsRepo = join(scratch, 'git-fs-repo')
   mkdirSync(join(gitFsRepo, 'lib'), { recursive: true })
-  const runGit = (args) => execFileSync('git', args, {
+  const runGit = (args, extraEnv = {}) => execFileSync('git', args, {
     cwd: gitFsRepo,
     encoding: 'utf8',
     env: {
@@ -3455,18 +3455,26 @@ try {
       GIT_AUTHOR_EMAIL: 'tester@example.com',
       GIT_COMMITTER_NAME: 'Tester',
       GIT_COMMITTER_EMAIL: 'tester@example.com',
+      ...extraEnv,
     },
   }).trim()
 
   runGit(['init', '-q', '--object-format=sha1'])
   writeFileSync(join(gitFsRepo, 'alpha.txt'), 'first\n')
   runGit(['add', 'alpha.txt'])
-  runGit(['commit', '-q', '-m', 'Initial alpha commit', '-m', 'Body line from initial commit.', '--no-gpg-sign'])
+  runGit(
+    ['commit', '-q', '-m', 'Initial alpha commit', '-m', 'Body line from initial commit.', '--no-gpg-sign'],
+    { GIT_COMMITTER_DATE: '1700000000 +0000', GIT_AUTHOR_DATE: '1700000000 +0000' },
+  )
+  const firstIsoCli = runGit(['log', '-1', '--format=%cI', 'HEAD'])
   const firstSha = runGit(['rev-parse', 'HEAD'])
 
   writeFileSync(join(gitFsRepo, 'beta.txt'), 'second\n')
   runGit(['add', 'beta.txt'])
-  runGit(['commit', '-q', '-m', 'Second packed commit', '--no-gpg-sign'])
+  runGit(
+    ['commit', '-q', '-m', 'Second packed commit', '--no-gpg-sign'],
+    { GIT_COMMITTER_DATE: '1700000010 +0800', GIT_AUTHOR_DATE: '1700000010 +0800' },
+  )
   runGit(['tag', '-a', 'v1.0.0', '-m', 'Release tag', '--no-sign'])
   const secondIsoCli = runGit(['log', '-1', '--format=%cI', 'HEAD'])
   const secondSha = runGit(['rev-parse', 'HEAD'])
@@ -3501,7 +3509,8 @@ try {
     const peeled = readGitCommitFs(gitFsRepo, 'v1.0.0')
     assert.equal(peeled?.sha, secondSha, 'readGitCommitFs peels annotated packfile v2 tag down to commit')
     assert.equal(peeled?.subject, 'Second packed commit', 'readGitCommitFs extracts packed commit subject')
-    assert.equal(readGitCommitTimeFs(gitFsRepo, secondSha), secondIsoCli, 'readGitCommitTimeFs matches git log %cI')
+    assert.equal(readGitCommitTimeFs(gitFsRepo, firstSha), firstIsoCli, 'readGitCommitTimeFs matches git log %cI for UTC (+0000 -> Z)')
+    assert.equal(readGitCommitTimeFs(gitFsRepo, secondSha), secondIsoCli, 'readGitCommitTimeFs matches git log %cI for non-UTC offset (+08:00)')
 
     const indexFiles = readGitIndexFilesFs(gitFsRepo, 50)
     assert.deepEqual(indexFiles, ['alpha.txt', 'beta.txt', 'lib/sample.js'], 'readGitIndexFilesFs decodes .git/index without git CLI')
@@ -3534,7 +3543,8 @@ try {
     assert.equal(retainedPayloads.length, 1)
     assert.equal(retainedPayloads[0].items.length, 2)
   } finally {
-    process.env.PATH = prevPath
+    if (prevPath === undefined) delete process.env.PATH
+    else process.env.PATH = prevPath
     await new Promise((r) => gitSrv.close(r))
   }
 }

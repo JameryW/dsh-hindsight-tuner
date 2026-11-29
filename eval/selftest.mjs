@@ -2503,7 +2503,8 @@ async function abChecks(repoDir, tempRoot) {
       equal(headAudit.ok, false, 'HEAD commit after year 2000 asOf rejected without git CLI')
       includes(headAudit.problems.join('\n'), 'after its asOf', 'cutoff violation reported purely from FS git objects')
     } finally {
-      process.env.PATH = prevPath
+      if (prevPath === undefined) delete process.env.PATH
+      else process.env.PATH = prevPath
     }
   })
 
