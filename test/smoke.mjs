@@ -2441,6 +2441,15 @@ try {
     assert.equal(cleared.tuneRequested, 1)
     assert.equal(cleared.tuneFailed, 1)
     assert.equal(cleared.tuneErrorActive, false, 'later successful tune clears tuneErrorActive')
+
+    writeFileSync(file, [
+      { ts: t2, event: 'builtin_inject_ok', chars: 100, bank: 'bank-a' },
+      { ts: t2, event: 'builtin_inject_ok', chars: 200, bank: 'bank-b' },
+      { ts: t2, event: 'builtin_inject_ok', chars: 300, bank: 'bank-a', session: 'eval-test' },
+    ].map((e) => JSON.stringify(e)).join('\n') + '\n')
+    const bankFiltered = summarizeTunerJournal({ windowHours: 24, bank: 'bank-a' })
+    assert.equal(bankFiltered.builtin.injected, 1, 'bank-filtered journal summary excludes other banks and eval sessions')
+    assert.equal(bankFiltered.builtin.lastInject.chars, 100)
   } finally {
     flushJournal()
     process.env.DSH_HOME = prevDsh
