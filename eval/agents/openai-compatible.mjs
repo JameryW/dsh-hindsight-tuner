@@ -16,7 +16,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { apply } from '../../index.js'
+import { apply, parseTierEnv } from '../../index.js'
 import { hintedPrompt } from './claude-hint.mjs'
 
 const SUPPORTED_PROVIDERS = new Set(['openai', 'deepseek', 'anthropic', 'ollama'])
@@ -333,6 +333,12 @@ function buildInProcessHarness(env) {
   const retainAllowed = parseBoolEnv(env.HINDSIGHT_RETAIN_SESSIONS, false)
   const rawMaxTokens = env.HINDSIGHT_TUNER_MAX_INJECT_TOKENS
   const parsedMaxTokens = rawMaxTokens !== undefined ? Number(rawMaxTokens) : undefined
+  // An A/B arm pins its own tier table through the environment so the arms do not
+  // depend on the shared config file. Only a parsed table is passed through: an
+  // invalid value must not silently enable the schema default here either, so
+  // apply()/validateSettings() is left to report it (the key stays in the scoped
+  // env for the plugin's own env-override path). See parseTierEnv().
+  const parsedTiers = parseTierEnv(env.HINDSIGHT_TUNER_BUDGET_TIERS)
   apply(ctx, {
     autoTune: false,
     memoryLane: env.HINDSIGHT_TUNER_MEMORY_LANE ?? 'builtin',
@@ -342,6 +348,7 @@ function buildInProcessHarness(env) {
     repeatPolicy: env.HINDSIGHT_TUNER_REPEAT_POLICY ?? 'skip',
     verifyReminder: parseBoolEnv(env.HINDSIGHT_TUNER_VERIFY_REMINDER, true),
     tokenBudgetMode: env.HINDSIGHT_TUNER_TOKEN_MODE ?? 'calibrated',
+    ...(parsedTiers ? { budgetTiers: parsedTiers } : {}),
     ...(Number.isInteger(parsedMaxTokens) && parsedMaxTokens >= 0 ? { maxInjectTokens: parsedMaxTokens } : {}),
     allowMemoryRetain: retainAllowed,
   })

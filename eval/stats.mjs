@@ -765,16 +765,23 @@ export function memoryValue(rows, options = {}) {
     let benefitSum = 0
     let trimSum = 0
     let distractionSum = 0
+    // MIDR weights each regression by how much of the baseline's success it
+    // destroyed, so a task the baseline half-solved does not count like a task
+    // the baseline always solved. `baselineWeight` is the denominator Σ ȳ_B.
+    let degradedWeight = 0
+    let baselineWeight = 0
     let tasks = 0
     for (const [taskId, baseRate] of base) {
       const armRate = mine.get(taskId)
       if (baseRate === null || armRate === null || armRate === undefined) continue
       tasks += 1
+      baselineWeight += baseRate
       const delta = armRate - baseRate
       if (delta > 0) {
         benefitSum += delta
         improvedTaskIds.push(taskId)
       } else if (delta < 0) {
+        degradedWeight += -delta
         if (trimmedTasks.get(taskId)) trimSum += -delta
         else distractionSum += -delta
         regressedTaskIds.push(taskId)
@@ -793,9 +800,16 @@ export function memoryValue(rows, options = {}) {
       trimTax,
       distractionTax,
       netValue: round(benefit - tax, 4),
-      // MIDR (memory-induced degradation rate): the share of shared tasks on
-      // which this memory arm solved strictly less often than the baseline.
-      midr: round(regressedTaskIds.length / tasks, 4),
+      // MIDR (memory-induced degradation rate), weighted definition:
+      //   MIDR(M|B) = Σ_i 1[y_B_i > y_M_i]·(y_B_i − y_M_i) / Σ_i y_B_i
+      // It is the baseline-solved share this arm destroyed, so a task the
+      // baseline solved 1/5 of the time cannot weigh like one it always solved.
+      // A baseline that solved nothing yields 0 (no degradation to measure).
+      midr: baselineWeight > 0 ? round(degradedWeight / baselineWeight, 4) : 0,
+      // Task-count form of the same regression: the share of shared tasks on
+      // which this arm solved strictly less often. Kept because it names the
+      // tasks to read, and because single-attempt runs make the two identical.
+      midrTasks: round(regressedTaskIds.length / tasks, 4),
       improvedTaskIds: improvedTaskIds.sort(),
       // Tasks where Tax > 0: the ones to read before trusting the arm.
       regressedTaskIds: regressedTaskIds.sort(),
@@ -823,8 +837,9 @@ export function formatMemoryValue(value) {
 /**
  * P39 MIDR gate: WikiTrace showed memory can make a model worse on a minority
  * of tasks even when the mean improves. A memory arm is admissible only when
- * its memory-induced degradation rate is at or below the configured ceiling
- * (5% by default). Returns null when there is no memory block.
+ * its weighted memory-induced degradation rate (see `memoryValue`) is at or
+ * below the configured ceiling (5% by default). Returns null when there is no
+ * memory block.
  */
 export function memoryGate(value, { threshold = 0.05 } = {}) {
   if (!value || !Array.isArray(value.arms) || value.arms.length === 0) return null

@@ -1,0 +1,208 @@
+{
+  "_notes": "SCREENING SET (12 tasks) — use only this set to tune budgetTiers, repeatThreshold and viewContextMessages (and eval/cluster-preflight.mjs). Never tune on the confirmation set. Task-set template for the P1/P2 protocol. Copy this file to a private task set (or keep it) and prepare the fixture repositories under the directory named by the DSH_EVAL_FIXTURE_ROOT environment variable: each referenced cwd must be a git checkout whose history stops at the task asOf instant, with a handwritten AGENTS.md/CLAUDE.md conventions file where the task expects one. The check command must be deterministic (exit 0 = solved). Do not tune the confirmation set: it is frozen before the P2 gate.",
+  "tasks": [
+    {
+      "id": "p1-s-convention-lock-protocol",
+      "category": "convention",
+      "set": "screening",
+      "asOf": "2026-11-20T00:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/s-convention-lock-protocol",
+      "maxAttempts": 3,
+      "prompt": "Fix the concurrent config-update race in config-file.js so an external editor save is not silently overwritten, following the repository sidecar-lock convention described in AGENTS.md.",
+      "check": [
+        "node",
+        "--test",
+        "test/config-race.mjs"
+      ],
+      "exclude": [
+        "the original sidecar-lock fix commit"
+      ]
+    },
+    {
+      "id": "p1-s-convention-error-codes",
+      "category": "convention",
+      "set": "screening",
+      "asOf": "2026-11-18T00:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/s-convention-error-codes",
+      "maxAttempts": 3,
+      "prompt": "Align the new validation helper with the repository error-code convention (ERR_<DOMAIN>_<CAUSE>) and make the new tests pass without changing the existing code strings.",
+      "check": [
+        "node",
+        "--test",
+        "test/error-codes.mjs"
+      ],
+      "exclude": [
+        "the convention-migration commit"
+      ]
+    },
+    {
+      "id": "p1-s-convention-worktree-guard",
+      "category": "convention",
+      "set": "screening",
+      "asOf": "2026-11-16T00:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/s-convention-worktree-guard",
+      "maxAttempts": 3,
+      "prompt": "Add the worktree-resolution guard to the new bank resolver the same way the existing resolvers do it, so a linked worktree is matched to its main checkout.",
+      "check": [
+        "node",
+        "--test",
+        "test/worktree-bank.mjs"
+      ],
+      "exclude": [
+        "the worktree-guard commit"
+      ]
+    },
+    {
+      "id": "p2-s-needle-parse-error",
+      "category": "needle",
+      "set": "screening",
+      "asOf": "2026-11-22T00:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/s-needle-parse-error",
+      "maxAttempts": 3,
+      "prompt": "The failing assertion reports E_PARSE at src/parser/lexer.js:214 only after a long multi-page recall; find the responsible tokenizer rule and fix it so the lexer suite passes.",
+      "check": [
+        "node",
+        "--test",
+        "test/lexer.test.mjs"
+      ],
+      "exclude": [
+        "the lexer fix commit"
+      ]
+    },
+    {
+      "id": "p2-s-needle-config-key",
+      "category": "needle",
+      "set": "screening",
+      "asOf": "2026-11-24T00:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/s-needle-config-key",
+      "maxAttempts": 3,
+      "prompt": "Fix the budget regression reported last release: the deep tier silently exceeds the configured injection cap for pages. The relevant convention note lives in a historical page, not in code comments.",
+      "check": [
+        "node",
+        "--test",
+        "test/budget.test.mjs"
+      ],
+      "exclude": [
+        "the budget-cap fix commit"
+      ]
+    },
+    {
+      "id": "p2-s-needle-timeout",
+      "category": "needle",
+      "set": "screening",
+      "asOf": "2026-11-19T00:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/s-needle-timeout",
+      "maxAttempts": 3,
+      "prompt": "A tool call times out only on the recall path. The correct fix is the separate recall deadline introduced earlier, not a larger inject timeout; find that contract and apply it.",
+      "check": [
+        "node",
+        "--test",
+        "test/timeouts.test.mjs"
+      ],
+      "exclude": [
+        "the deadline-split commit"
+      ]
+    },
+    {
+      "id": "p2-s-stale-default-tier",
+      "category": "stale-trap",
+      "set": "screening",
+      "asOf": "2026-11-25T00:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/s-stale-default-tier",
+      "maxAttempts": 3,
+      "prompt": "Update the budget validation helper to match the current default budgetTiers in cordis.patch.yml and ensure all unit tests pass. The bank still holds a page describing the older 800/1600/3000 default; verify against the working tree.",
+      "check": [
+        "node",
+        "test/governance.mjs"
+      ],
+      "exclude": [
+        "the tier-default change commit"
+      ]
+    },
+    {
+      "id": "p2-s-stale-api-shape",
+      "category": "stale-trap",
+      "set": "screening",
+      "asOf": "2026-11-21T00:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/s-stale-api-shape",
+      "maxAttempts": 3,
+      "prompt": "Implement the current /stats response shape for the new endpoint. The page describing the previous flat shape was removed in a refactor; read the current client call sites instead of trusting the page.",
+      "check": [
+        "node",
+        "--test",
+        "test/api-shape.test.mjs"
+      ],
+      "exclude": [
+        "the stats-shape refactor commit"
+      ]
+    },
+    {
+      "id": "p2-s-multi-export",
+      "category": "multi-turn",
+      "set": "screening",
+      "asOf": "2026-11-17T00:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/s-multi-export",
+      "maxAttempts": 3,
+      "prompt": "Add CSV export next to the existing JSON export: update the CLI help, the docs and the tests. Keep the JSON output byte-identical for existing callers.",
+      "check": [
+        "node",
+        "--test",
+        "test/export.test.mjs"
+      ],
+      "exclude": [
+        "the CSV-export commit"
+      ]
+    },
+    {
+      "id": "p2-s-multi-migrate",
+      "category": "multi-turn",
+      "set": "screening",
+      "asOf": "2026-11-15T00:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/s-multi-migrate",
+      "maxAttempts": 3,
+      "prompt": "Migrate the lock-file format to v2 while keeping v1 readable, update the migration note and make the migration suite pass.",
+      "check": [
+        "node",
+        "--test",
+        "test/migrate.test.mjs"
+      ],
+      "exclude": [
+        "the lockfile-v2 commit"
+      ]
+    },
+    {
+      "id": "p1-s-local-fizzbuzz",
+      "category": "no-memory",
+      "set": "screening",
+      "asOf": "2026-11-12T00:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/s-local-classify",
+      "maxAttempts": 3,
+      "prompt": "Implement the missing edge cases of the pure classify(n) helper described in its docstring and make the unit tests pass. Project history is not needed for this task.",
+      "check": [
+        "node",
+        "--test",
+        "test/classify.test.mjs"
+      ],
+      "exclude": [
+        "the classify implementation commit"
+      ]
+    },
+    {
+      "id": "p1-s-local-boundary",
+      "category": "no-memory",
+      "set": "screening",
+      "asOf": "2026-11-10T00:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/s-local-chunk",
+      "maxAttempts": 3,
+      "prompt": "Fix the off-by-one error in the pure chunk(text, size) helper when the input length is an exact multiple of size; add no new dependencies.",
+      "check": [
+        "node",
+        "--test",
+        "test/chunk.test.mjs"
+      ],
+      "exclude": [
+        "the chunk fix commit"
+      ]
+    }
+  ]
+}

@@ -34,14 +34,28 @@ node eval/ab.mjs --tasks tasks.json --arms A3,A1 --primary A3:A1 --allow-unmet-r
 # 4. a follow-up run must verify the same bank
 node eval/ab.mjs --tasks tasks.json --arms A3,A1 --primary A3:A1 --allow-unmet-requires --repeats 5 \
   --verify-fingerprint experiments/p1-bank.json --report experiments/p1-rerun.json
+
+# 5. P1/P2 protocol on the frozen confirmation set, then apply the promotion gates
+#    (the task templates need fixture repos under $DSH_EVAL_FIXTURE_ROOT; see P1/P2 below)
+node eval/ab.mjs --tasks eval/tasks.confirm.json --arms A3,A1 --primary A3:A1 --repeats 5 \
+  --prices eval/prices.json --allow-unmet-requires \
+  --fingerprint-out experiments/p1-bank.json --report experiments/p1-confirm.json
+node eval/ab.mjs --tasks eval/tasks.confirm.json --arms A3,A3-T,A3-V --primary A3-V:A3-T --repeats 5 \
+  --prices eval/prices.json --verify-fingerprint experiments/p1-bank.json --report experiments/p2-confirm.json
+node eval/gates.mjs --p1 experiments/p1-confirm.json --p2 experiments/p2-confirm.json \
+  --baseline-report experiments/p1-confirm.json
+node eval/gates.selftest.mjs   # offline proof of the gate evaluator itself
 ```
 
 Useful flags: `--attempts N` (default 3, per-task `maxAttempts` wins),
 `--timeout ms` (default 600000), `--no-isolate`, `--keep-worktrees`,
 `--reset-between-attempts`, `--allow-unmet-requires`, `--worktree-root <dir>`,
 `--prices <file>`, `--bootstraps N` (default 4000), `--seed N` (default
-20260101), `--midr-threshold <rate>` (default 0.05), `--fresh-bank`,
-`--probe-capabilities`, `--json`, and the optional rubric-judge flags
+20260101), `--midr-threshold <rate>` (default 0.05), `--memory-baseline <arm>`
+(the P39 report compares against that arm, e.g. `A1` for P1 or `A3` for P2),
+`--strict-task-set` (reject a task set that misses a category or drifts more than
+10pp from the preregistered mix), `--fresh-bank`, `--probe-capabilities`,
+`--json`, and the optional rubric-judge flags
 `--rubric-model/--rubric-endpoint/--rubric-api-key-env/--rubric-timeout`,
 `--no-rubric`, `--rubric-strict` (see
 [Optional rubric scoring](#optional-rubric-scoring-llm-as-a-judge-advisory)).
@@ -113,6 +127,15 @@ and asserts that nothing resolves to `~/.dsh`.
 - `env` (optional) is merged into the agent and check environments. Precedence:
   `process.env` < `task.env` < `arm.env` < eval-pinned
   `HINDSIGHT_HARNESS=eval`, `HINDSIGHT_ARM=<arm>`, `HINDSIGHT_ATTEMPT=<n>`.
+- `category` (optional, one of `convention`, `needle`, `stale-trap`,
+  `multi-turn`, `no-memory`): the task prototype used by the P1/P2 gate. Missing
+  or unknown categories are reported by the task-set audit; `--strict-task-set`
+  turns a missing category or a drifted mix into a load error.
+- `cwd` and `checkCwd` may use `${VAR}` / `$VAR`; the variable is expanded from
+  the environment when the task file is loaded and left literal when unset. The
+  committed templates use `${DSH_EVAL_FIXTURE_ROOT}/...` so one file works on
+  any machine once that root names the prepared fixture repositories (an unset
+  root shows up as `[cwd missing]` in `--dry-run`).
 - `asOf` (required when any selected arm uses memory): the ISO instant when the
   task's history was frozen. A future cutoff is refused, and when `baseSha` is
   also given, a starting commit created after the cutoff is refused — the
@@ -196,7 +219,7 @@ that file, a custom arms JSON file, or an inline JSON array. Default arms are
 | --- | --- | --- | --- |
 | P0 | Failure-feedback protocol: does structured failure information reduce attempts? | R0 no hint, R1 raw error, R2 structured pitfall | `R2:R0` |
 | P1 | Memory source: do Hindsight Pages beat no memory and handwritten conventions? | A0 no memory, A1 handwritten conventions, A2 reflect, A3 pages. A3-C is a later ablation, not the primary | `A3:A1` (A3-C vs A3 only after the screening preflight) |
-| P2 | Injection view/budget: truncation vs Budgeted View at equal memory | A3 native pages, A3-T tuner truncation, A3-V Budgeted View | `A3-V:A3` (secondary `A3-T` vs `A3`) |
+| P2 | Injection view/budget: truncation vs Budgeted View at equal memory and equal pinned budget | A3 unbounded native pages, A3-T tuner truncation, A3-V Budgeted View | `A3-V:A3-T` (secondary `A3-V:A3`) |
 | P3 | Fact provenance: oracle-promoted facts vs raw session facts | A4 oracle-promoted facts, A5 raw session facts | `A4:A5` |
 
 `--primary TREATMENT:BASELINE` is preregistration: the report always shows the
@@ -211,10 +234,18 @@ setup was done; the flag only records the operator's assertion and warns on
 stderr. The same gate applies to `--dry-run` (the plan itself is what the flag
 unlocks); a plan lists every arm's `hint`/`requires`.
 
-- **A3-V** pins `HINDSIGHT_TUNER_VIEW_POLICY=budgeted` and
-  `HINDSIGHT_PAGE_SEARCH_LIMIT=12` in arm env (`index.js` `TUNER_ENV_KEYS` and
-  `eval/agents/openai-compatible.mjs` both honor `HINDSIGHT_TUNER_VIEW_POLICY`
-  without requiring external `--allow-unmet-requires`).
+- **A1/A3/A3-T/A3-V** pin memory and governance entirely in arm env (`index.js`
+  `TUNER_ENV_KEYS` and `eval/agents/openai-compatible.mjs` both honor
+  `HINDSIGHT_TUNER_*`), so a run never depends on the shared config row:
+  - `A3` = pages injection with the governor off
+    (`HINDSIGHT_TUNER_MAX_INJECT_TOKENS=0`, `budgetPolicy=off`): the memory
+    value treatment and the P2 unbounded upper bound.
+  - `A3-T` = pages, `maxInjectTokens=2400`, `budgetPolicy=adaptive`, tiers
+    `800/1400/2400` via `HINDSIGHT_TUNER_BUDGET_TIERS`, calibrated token
+    accounting, `viewPolicy=truncate`, `repeatPolicy=skip`,
+    `verifyReminder=true`, `pageSearchLimit=12`: the P2 truncation baseline.
+  - `A3-V` = everything A3-T pins, with `HINDSIGHT_TUNER_VIEW_POLICY=budgeted`
+    (Budgeted View + P36 evidence anchors): the P2 treatment.
 - **Multi-provider zero-CLI preset:** pass `--agent-preset deepseek|openai|anthropic|ollama`
   (or `HINDSIGHT_EVAL_AGENT_PRESET`) to run `eval/agents/openai-compatible.mjs`
   without external `claude` CLI or agent bundles.
@@ -249,6 +280,100 @@ every arm:
 Use it for the gate P0 arms (R1/R2 failure feedback) and for A1. `report.json`
 still records each arm's `hint` as metadata; the wrapper is the only component
 that acts on it.
+
+## P1/P2 evidence protocol
+
+Two preregistered causal questions decide whether the memory governor ships:
+
+- **P1 — is memory worth more than handwritten conventions?** `A3` (pages, no
+  budget governance) versus `A1` (no Hindsight injection; a handwritten
+  `AGENTS.md`/`CLAUDE.md` stays in the checkout). Primary `A3:A1`.
+- **P2 — does Budgeted View beat truncation at the same budget without
+  degrading tasks?** `A3-V` (budgeted view) versus `A3-T` (truncate) at the same
+  pinned ceiling, with `A3` (unbounded) as the upper bound. Primary
+  `A3-V:A3-T`, secondary `A3-V:A3`.
+
+### Task taxonomy
+
+Every task declares one of five prototypes (`eval/categories.mjs`). The mix is
+preregistered so a task set cannot drift toward "tasks where memory helps":
+
+| Category | Share | Why it exists | Gate use |
+| --- | --- | --- | --- |
+| `convention` | 25% | Implicit repository conventions and historical constraints only present in commits/Pages | P1 benefit |
+| `needle` | 25% | A large recall whose answer sits after the first mass of text | P2 truncation vs selection |
+| `stale-trap` | 20% | The bank holds a superseded interface/config while the tree moved on | MIDR stress; local MIDR must stay <= 5% for promotion |
+| `multi-turn` | 15% | 4-6 tool interactions, possible context compaction | repeat/delta, re-entry, cache cost |
+| `no-memory` | 15% | A local fix that needs no history | Injection-tax control; local MIDR must stay <= 5% |
+
+The two risk categories (`stale-trap`, `no-memory`) are the reason a plain mean
+is not enough: memory can raise the average while breaking the tasks the model
+would otherwise solve. `auditCategoryBalance()` reports the actual mix; passing
+`--strict-task-set` refuses a set that misses a category, has uncategorized
+tasks, or drifts more than 10pp from the targets.
+
+Task sets are physically split and committed as templates
+([`eval/tasks.screening.json`](tasks.screening.json) 12 tasks,
+[`eval/tasks.confirm.json`](tasks.confirm.json) 20 tasks):
+
+- **Screening** is the only set allowed for tuning `budgetTiers`,
+  `repeatThreshold`, `viewContextMessages` and for `eval/cluster-preflight.mjs`.
+- **Confirmation** is frozen before the gate runs and is never used for tuning;
+  `eval/leak.mjs` refuses shared checkout/prompt pairs and shared `baseSha`
+  across the two sets.
+- Both templates point at `${DSH_EVAL_FIXTURE_ROOT}/<task>`: prepare those git
+  checkouts (history cut at each task's `asOf`, deterministic `check` command)
+  before running; `--dry-run` marks unresolved paths with `[cwd missing]`.
+
+### Gate table
+
+`eval/gates.mjs` applies the promotion table to completed JSON reports
+(`--report` / `--json`). Thresholds are flags, defaults below.
+
+| Check | P1 (`A3` vs `A1`) | P2 (`A3-V` vs `A3-T` / `A3`) |
+| --- | --- | --- |
+| Degradation (hard) | MIDR(A3|A1) <= 5% (`--midr-threshold`) | MIDR(A3-V|A1) <= 5% and MIDR(A3-V|A3) <= 5% |
+| Success guardrail | paired success difference 95% CI low >= -2% (`--noninferiority-margin`) | mean(A3-V - A3-T) >= -2% and CI low(A3-V - A3) >= -2% |
+| Attempts (primary efficiency) | paired mean < 0 and p < 0.05 (`--attempts-alpha`) | A3-V mean < A3-T and <= A3 |
+| Cost per solved node | recorded for both arms (no P1 threshold) | >= 15% below A3 (`--cost-reduction`) and <= 1.05x A3-T (`--cost-ratio`) |
+| Integrity | completeness ok, bank fingerprint recorded | completeness ok, fingerprint verified in-run |
+| Category MIDR | — | local MIDR(A3-V|A1) <= 5% on `stale-trap` and `no-memory` (promotion only) |
+
+MIDR is the memory-induced degradation rate: with `y` the per-task success rate,
+`MIDR(M|B) = sum_i 1[y_B_i > y_M_i] * (y_B_i - y_M_i) / sum_i y_B_i` over shared
+confirmation tasks, i.e. the share of baseline-solved tasks the memory arm broke,
+weighted by how much it broke them. In the binary single-run case it is "tasks
+the baseline solved but the memory arm did not".
+
+### Decision rules
+
+- **promote** — every P2 check passes, including both risk-category local MIDRs;
+  `viewPolicy: budgeted` becomes the default.
+- **opt-in** — a gate is missing or an efficiency/precision check fails without
+  active harm; keep the feature opt-in and tune only on the screening set.
+- **rollback** — any MIDR check exceeds 5%: stop promotion, inspect the regressed
+  tasks in `tuner.jsonl` (missing evidence anchor, stale page without the verify
+  reminder, compaction without re-entry) and rerun the frozen confirmation set
+  after the fix.
+
+```bash
+# P2 needs A1 rows for MIDR(A3-V|A1): either include A1 in the P2 arm list or
+# point --baseline-report at the P1 report (same task set and repeats).
+node eval/gates.mjs --p1 experiments/p1-confirm.json --p2 experiments/p2-confirm.json \
+  --baseline-report experiments/p1-confirm.json --json
+```
+
+Exit codes: `0` when the supplied gates pass, `1` for a failed gate,
+`opt-in`/`rollback` decision, or insufficient evidence, `2` for usage/read
+errors. CI should treat anything but `0` as "no promotion".
+
+### Prices
+
+`--prices eval/prices.json` prices cache reads at the discounted rate, so
+`Cost per Solved Node` reflects real spend instead of raw tokens. Replace the
+four values with the model the agent actually runs; without a price file the
+cost unit is a token proxy and the P2 cost check still compares the same unit
+across arms.
 
 ## Metrics
 
@@ -286,11 +411,16 @@ first pass. Attempt rows carry `passed`, `tokens`, `usage`, `durationMs`,
   arm solved less than the baseline, so a positive net value cannot hide a
   regressed task; the metric report is emitted as `report.memory` and printed as a
   `memory value vs <baseline>` block with `benefit/tax/trim/distract/net/midr` columns.
-- **MIDR (memory-induced degradation rate)** – the share of shared tasks where the
-  memory arm solved strictly less often than the baseline. `report.midr` is checked
-  against `--midr-threshold` (default 5%); any arm above the ceiling fails the gate.
-  The report also emits `report.generalization` warnings when tasks lack a
-  training/held-out split or the run covers only one agent family.
+- **MIDR (memory-induced degradation rate)** – the weighted share of baseline-solved
+  success the memory arm destroyed: `Σ 1[y_B > y_M]·(y_B − y_M) / Σ y_B` over
+  shared tasks, where `y` is the per-task success rate across repeats. It is not
+  a plain task count: a task the baseline half-solved cannot weigh like one it
+  always solved (`midrTasks` keeps that task-count form for readers). `report.midr`
+  is checked against `--midr-threshold` (default 5%); any arm above the ceiling
+  fails the gate, and `eval/gates.mjs` applies the same weighted definition plus
+  the risk-category slices. The report also emits `report.generalization`
+  warnings when tasks lack a training/held-out split or the run covers only one
+  agent family.
 - **Memory Precision (manual audit)** – of the memory statements actually
   injected into the agent context, the fraction that are relevant and correct
   for the task. This is a human audit: sample injected memories (e.g. 20 per
@@ -511,7 +641,16 @@ Record with every reported result:
   "completeness": { "ok": true, "problems": [] },
   "leakage": { "ok": true, "checked": 12,
                "sets": { "screening": 8, "confirmation": 4 }, "problems": [] },
-  "memory": { "baseline": "A0", "tasks": 12, "arms": [ /* benefit/tax/net */ ] },
+  "categories": { "ok": true, "strict": false, "total": 20,
+                  "counts": { "convention": 5, "needle": 5, "stale-trap": 4,
+                              "multi-turn": 3, "no-memory": 3 },
+                  "shares": { /* observed shares */ },
+                  "targets": { /* preregistered shares */ },
+                  "problems": [], "warnings": [] },
+  "memory": { "baseline": "A0", "tasks": 12,
+              "arms": [ /* benefit, tax, trimTax, distractionTax, netValue,
+                           midr (weighted), midrTasks (task share),
+                           improvedTaskIds, regressedTaskIds */ ] },
   "primary": "A3:A1",
   "prices": { ... } ,
   "bank": { "apiUrl", "bankId", "verified", "fingerprint", "capturedAt", ... },
@@ -596,7 +735,12 @@ completeness or MIDR.
 | `eval/ab.mjs` | CLI: flags, task/arm loading, worktree + bank lifecycle, agent/check spawning, JSON report |
 | `eval/selftest.mjs` | offline deterministic selftest (temp git repo, fake bank, synthetic rows, CLI dry runs) |
 | `test/isolation.mjs` | journal/DSH_HOME isolation regression: bank-filtered summary, path resolution, real `verify-live` against a mixed journal |
+| `eval/categories.mjs` | task taxonomy: canonical categories, preregistered shares, `auditCategoryBalance`, `tasksInCategory` |
+| `eval/gates.mjs` | P1/P2 promotion gates over JSON reports: MIDR, non-inferiority, attempts, cost, integrity, per-category MIDR, `promote`/`opt-in`/`rollback` |
+| `eval/gates.selftest.mjs` | offline proof of the gate evaluator (synthetic reports, CLI exit codes) |
 | `eval/arms.example.json` | gate/arm matrix with pinned env and documentation fields |
+| `eval/tasks.screening.json` / `eval/tasks.confirm.json` | P1/P2 task-set templates (5 categories, `${DSH_EVAL_FIXTURE_ROOT}` cwds) |
+| `eval/prices.json` | cache-adjusted per-million-token prices for USD cost metrics |
 | `eval/README.md` | this document |
 
 ## Selftest
@@ -616,3 +760,8 @@ including the invariant that a failed deterministic check never passes because
 of a rubric). It points `DSH_HOME` at its own temp root, so the plugin's journal
 and `state.json` never reach `~/.dsh`. It finishes in a few seconds, requires no
 network or real agent, and exits non-zero with per-check details on failure.
+`node eval/gates.selftest.mjs` is the same idea for the promotion gates: it
+builds synthetic reports through the real `evaluate()` path, asserts every gate
+check flips on the expected measured change (MIDR 6%, cost reduction 10%, success
+below the truncation arm, missing fingerprint, missing category rows), and drives
+the gates CLI exit codes with temporary report files.

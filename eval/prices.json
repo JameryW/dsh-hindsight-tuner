@@ -1,0 +1,8 @@
+{
+  "_description": "Cache-adjusted per-million-token prices for the P1/P2 experiment. Replace the four values with the prices of the model the agent actually runs; cacheRead is the discounted cached-input rate. With this file every cost metric is USD; without it, cost is a token-count proxy.",
+  "_updated": "2026-11-29",
+  "inputPerMTok": 0.28,
+  "outputPerMTok": 0.42,
+  "cacheReadPerMTok": 0.028,
+  "cacheWritePerMTok": 0.28
+}

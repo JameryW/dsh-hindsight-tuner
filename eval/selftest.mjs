@@ -81,6 +81,7 @@ const AB_FILE = join(HERE, 'ab.mjs')
 const {
   parseArgs,
   readTasks,
+  expandEnvVars,
   readPrices,
   resolveArms,
   parseUsage,
@@ -93,6 +94,8 @@ const {
   readPluginVersion,
 } = await import('./ab.mjs')
 import { armUsesMemory, auditTaskLeakage } from './leak.mjs'
+import { TUNER_ENV_KEYS, normalizeConfig, parseTierEnv } from '../index.js'
+import { validateSettings } from '../lib/validate.js'
 
 // ---------------------------------------------------------------------------
 // Tiny assertion / reporting helpers
@@ -908,6 +911,69 @@ async function bankChecks(repoDir, tempRoot) {
 }
 
 // ---------------------------------------------------------------------------
+// Plugin env-override checks (tier table)
+// ---------------------------------------------------------------------------
+
+function tierEnvChecks() {
+  const tierTable = { light: 800, normal: 1400, deep: 2400 }
+
+  check('parseTierEnv parses the documented tier spellings', () => {
+    deepEqual(parseTierEnv('800,1400,2400'), tierTable, 'CSV form')
+    deepEqual(parseTierEnv('800/1400/2400'), tierTable, 'slash form')
+    deepEqual(parseTierEnv(' 800 , 1400 , 2400 '), tierTable, 'whitespace around separators')
+    deepEqual(parseTierEnv('{"light":800,"normal":1400,"deep":2400}'), tierTable, 'JSON object form')
+  })
+
+  check('parseTierEnv returns null for undefined, empty or unparseable values', () => {
+    equal(parseTierEnv(undefined), null, 'undefined')
+    equal(parseTierEnv(null), null, 'null')
+    equal(parseTierEnv(''), null, 'empty string')
+    equal(parseTierEnv('   '), null, 'blank string')
+    equal(parseTierEnv('800,1400'), null, 'partial CSV')
+    equal(parseTierEnv('800,1400,2400,3000'), null, 'too many CSV values')
+    equal(parseTierEnv('{"light":800}'), null, 'partial JSON object')
+    equal(parseTierEnv('{"light":"800","normal":1400,"deep":2400}'), null, 'JSON values must be numbers')
+    equal(parseTierEnv('{"light":800,"normal":1400,"deep":2400,}'), null, 'invalid JSON')
+    equal(parseTierEnv('many'), null, 'garbage')
+  })
+
+  check('normalizeConfig lets HINDSIGHT_TUNER_BUDGET_TIERS win over the bundle row', () => {
+    equal(TUNER_ENV_KEYS.budgetTiers, 'HINDSIGHT_TUNER_BUDGET_TIERS', 'env key')
+    deepEqual(
+      normalizeConfig({ budgetTiers: { light: 100, normal: 200, deep: 300 } }, {
+        [TUNER_ENV_KEYS.budgetTiers]: '800,1400,2400',
+      }).budgetTiers,
+      tierTable,
+      'env override wins',
+    )
+    deepEqual(
+      normalizeConfig({ budgetTiers: { light: 100, normal: 200, deep: 300 } }, {}).budgetTiers,
+      { light: 100, normal: 200, deep: 300 },
+      'bundle row kept without the env var',
+    )
+    deepEqual(normalizeConfig({}, {}).budgetTiers, { light: 800, normal: 1600, deep: 3000 }, 'schema default')
+    equal(
+      normalizeConfig({}, { [TUNER_ENV_KEYS.budgetTiers]: 'not-tiers' }).budgetTiers,
+      'not-tiers',
+      'unparseable override passes through raw instead of defaulting',
+    )
+  })
+
+  check('an invalid tier env override is reported by validateSettings', () => {
+    const garbage = validateSettings(normalizeConfig({}, { [TUNER_ENV_KEYS.budgetTiers]: 'not-tiers' }))
+    equal(garbage.issues.some((issue) => issue.field === 'budgetTiers'), true, 'unparseable value reported')
+    const unordered = validateSettings(normalizeConfig({}, { [TUNER_ENV_KEYS.budgetTiers]: '2400,800,1200' }))
+    equal(unordered.issues.some((issue) => issue.field === 'budgetTiers'), true, 'parsed but unordered tiers reported')
+    equal(
+      validateSettings(normalizeConfig({}, { [TUNER_ENV_KEYS.budgetTiers]: '800/1400/2400' })).issues
+        .some((issue) => issue.field === 'budgetTiers'),
+      false,
+      'a valid override introduces no issue',
+    )
+  })
+}
+
+// ---------------------------------------------------------------------------
 // Stats checks
 // ---------------------------------------------------------------------------
 
@@ -1059,7 +1125,8 @@ function statsChecks() {
       makeRow({ taskId: 't4', arm: 'A3', passed: false }),
     ]
     const value = memoryValue(rows, { baseline: 'A0' })
-    approx(value.arms[0].midr, 0.25, 1e-4, 'MIDR is the regressed share')
+    approx(value.arms[0].midr, 0.25, 1e-4, 'MIDR is the weighted regressed share')
+    approx(value.arms[0].midrTasks, 0.25, 1e-4, 'single-attempt MIDR matches the task-count form')
     const gate = memoryGate(value)
     equal(gate.passed, false, '25% degradation fails the default 5% ceiling')
     equal(gate.arms[0].degraded, 1, 'one degraded task')
@@ -1067,6 +1134,28 @@ function statsChecks() {
     throws(() => memoryGate(value, { threshold: 1.2 }), 'between 0 and 1', 'invalid threshold rejected')
     equal(memoryGate(null), null, 'no memory block -> no gate')
     matches(formatMemoryValue(value), /midr/, 'MIDR column is rendered')
+
+    // With repeats the weighted definition discounts a task the baseline only
+    // partly solved: t1 loses one of two repeats (loss 0.5) while t2 is intact,
+    // so MIDR = 0.5 / Σ ȳ_B (=2) = 0.25, not the 0.5 task-count share.
+    const repeated = memoryValue([
+      makeRow({ taskId: 't1', arm: 'A0', repeat: 0, passed: true }),
+      makeRow({ taskId: 't1', arm: 'A0', repeat: 1, passed: true }),
+      makeRow({ taskId: 't2', arm: 'A0', repeat: 0, passed: true }),
+      makeRow({ taskId: 't2', arm: 'A0', repeat: 1, passed: true }),
+      makeRow({ taskId: 't1', arm: 'A3', repeat: 0, passed: true }),
+      makeRow({ taskId: 't1', arm: 'A3', repeat: 1, passed: false }),
+      makeRow({ taskId: 't2', arm: 'A3', repeat: 0, passed: true }),
+      makeRow({ taskId: 't2', arm: 'A3', repeat: 1, passed: true }),
+    ], { baseline: 'A0' })
+    approx(repeated.arms[0].midr, 0.25, 1e-4, 'MIDR weights the fractional loss')
+    approx(repeated.arms[0].midrTasks, 0.5, 1e-4, 'the task-count form reports the regressed share')
+    // A baseline that solved nothing has no degradation base: 0, not NaN.
+    const emptyBaseline = memoryValue([
+      makeRow({ taskId: 't1', arm: 'A0', passed: false }),
+      makeRow({ taskId: 't1', arm: 'A3', passed: false }),
+    ], { baseline: 'A0' })
+    approx(emptyBaseline.arms[0].midr, 0, 1e-9, 'an unsolved baseline yields zero degradation')
   })
 
   check('generalizationCheck warns without a held-out split and second family', () => {
@@ -2255,6 +2344,21 @@ async function abChecks(repoDir, tempRoot) {
     )
   })
 
+  check('parseArgs parses --memory-baseline and --strict-task-set', () => {
+    const parsed = parseArgs(['--tasks', 't.json', '--memory-baseline', 'A1', '--strict-task-set'])
+    equal(parsed.memoryBaseline, 'A1', 'memory baseline')
+    equal(parsed.strictTaskSet, true, 'strict task set')
+    const defaults = parseArgs(['--tasks', 't.json'])
+    equal(defaults.memoryBaseline, null, 'no baseline by default')
+    equal(defaults.strictTaskSet, false, 'strict off by default')
+    throws(
+      () => parseArgs(['--tasks', 't.json', '--memory-baseline', '  ']),
+      'non-empty arm name',
+      'blank baseline rejected',
+    )
+    throws(() => parseArgs(['--tasks', 't.json', '--memory-baseline']), 'requires a value', 'missing baseline value')
+  })
+
   const tasksFile = join(tempRoot, 'tasks.json')
   writeFileSync(
     tasksFile,
@@ -2409,6 +2513,81 @@ async function abChecks(repoDir, tempRoot) {
       'utf8',
     )
     throws(() => readTasks(badWeight), 'weight', 'invalid weight refused at load time')
+  })
+
+  check('readTasks normalizes an optional category and refuses an unknown one', () => {
+    const categoryFile = join(tempRoot, 'category-tasks.json')
+    writeFileSync(
+      categoryFile,
+      JSON.stringify({
+        tasks: [
+          { id: 'a', prompt: 'p', cwd: repoDir, check: ['node', '-e', '0'], category: 'convention' },
+          { id: 'b', prompt: 'p', cwd: repoDir, check: ['node', '-e', '0'], category: 'stale_trap' },
+          { id: 'c', prompt: 'p', cwd: repoDir, check: ['node', '-e', '0'], category: '  ' },
+          { id: 'd', prompt: 'p', cwd: repoDir, check: ['node', '-e', '0'] },
+        ],
+      }),
+      'utf8',
+    )
+    const tasks = readTasks(categoryFile)
+    equal(tasks[0].category, 'convention', 'canonical category kept')
+    equal(tasks[1].category, 'stale-trap', 'alias normalized to the canonical name')
+    equal(tasks[2].category, undefined, 'blank category is missing, not invalid')
+    equal(tasks[3].category, undefined, 'missing category stays absent at load time')
+
+    const unknownFile = join(tempRoot, 'unknown-category-tasks.json')
+    writeFileSync(
+      unknownFile,
+      JSON.stringify({
+        tasks: [{ id: 'badcat', prompt: 'p', cwd: repoDir, check: ['node', '-e', '0'], category: 'vibes' }],
+      }),
+      'utf8',
+    )
+    const error = throws(() => readTasks(unknownFile), 'unknown category', 'unknown category refused at load time')
+    includes(error.message, 'unknown-category-tasks.json', 'error names the task file')
+    includes(error.message, '"badcat"', 'error names the task id')
+    includes(error.message, 'stale-trap', 'error lists the allowed categories')
+  })
+
+  check('expandEnvVars expands ${VAR}/$VAR and leaves unset or Windows paths literal', () => {
+    deepEqual(
+      expandEnvVars('${ROOT}/a', { ROOT: '/fixtures' }),
+      '/fixtures/a',
+      '${VAR} expanded',
+    )
+    deepEqual(expandEnvVars('$ROOT/a', { ROOT: '/fixtures' }), '/fixtures/a', '$VAR expanded')
+    deepEqual(expandEnvVars('${ROOT}/$NAME', { ROOT: '/fixtures', NAME: 'task' }), '/fixtures/task', 'two references')
+    deepEqual(expandEnvVars('${MISSING}/a', {}), '${MISSING}/a', 'unset ${VAR} left literal')
+    deepEqual(expandEnvVars('$MISSING/a', {}), '$MISSING/a', 'unset $VAR left literal')
+    deepEqual(expandEnvVars('${EMPTY}/a', { EMPTY: '' }), '${EMPTY}/a', 'empty variable treated as unset')
+    deepEqual(expandEnvVars('C:\\eval\\fixture', { C: 'nope' }), 'C:\\eval\\fixture', 'Windows path untouched')
+    deepEqual(expandEnvVars('%ROOT%\\sub', { ROOT: 'nope' }), '%ROOT%\\sub', 'cmd-style %VAR% untouched')
+  })
+
+  check('readTasks expands cwd and checkCwd from the task-file environment', () => {
+    const envCwdFile = join(tempRoot, 'env-cwd-tasks.json')
+    writeFileSync(
+      envCwdFile,
+      JSON.stringify({
+        tasks: [
+          {
+            id: 'braced',
+            prompt: 'p',
+            cwd: '${EVAL_SELFTEST_ROOT}/fixture-a',
+            checkCwd: '$EVAL_SELFTEST_ROOT/sub',
+            check: ['node', '-e', '0'],
+          },
+          { id: 'unset', prompt: 'p', cwd: '${EVAL_SELFTEST_UNSET}/fixture-c', check: ['node', '-e', '0'] },
+          { id: 'windows', prompt: 'p', cwd: 'C:\\eval\\fixture', check: ['node', '-e', '0'] },
+        ],
+      }),
+      'utf8',
+    )
+    const tasks = readTasks(envCwdFile, { env: { EVAL_SELFTEST_ROOT: '/fixtures/root' } })
+    equal(tasks[0].cwd, '/fixtures/root/fixture-a', '${VAR} expanded in cwd at load time')
+    equal(tasks[0].checkCwd, '/fixtures/root/sub', '$VAR expanded in checkCwd')
+    equal(tasks[1].cwd, '${EVAL_SELFTEST_UNSET}/fixture-c', 'unset variable left literal')
+    equal(tasks[2].cwd, 'C:\\eval\\fixture', 'Windows path kept as-is')
   })
 
   check('resolveArms resolves defaults, CSV names and arm files', () => {
@@ -2867,6 +3046,15 @@ async function abChecks(repoDir, tempRoot) {
     equal(plan.bank.fingerprintOut, null, 'no fingerprint capture')
     equal(plan.reportFile, null, 'no report written')
     equal(plan.prices, null, 'no prices')
+    equal(plan.memoryBaseline, null, 'no protocol baseline pinned')
+    equal(plan.categories.total, 3, 'category audit covers the task set')
+    equal(plan.categories.missing, 3, 'tasks without a category are counted')
+    deepEqual(
+      plan.categories.counts,
+      { convention: 0, needle: 0, 'stale-trap': 0, 'multi-turn': 0, 'no-memory': 0 },
+      'no category counted in an uncategorized set',
+    )
+    equal(plan.categories.problems.length > 0, true, 'an all-uncategorized set is an audit problem')
   })
 
   const cfgDryFile = join(tempRoot, 'eval-from-cfg.json')
@@ -3769,6 +3957,224 @@ async function abChecks(repoDir, tempRoot) {
     equal(strictReport.rows[0].rubric.scored, false, 'failed rubric result recorded')
     includes(strictReport.rows[0].error, 'rubric judge failed', 'row error explains the judge failure')
   })
+
+  // --- P1/P2 protocol plumbing: task categories, baseline, strict task set ---
+  //
+  // 20 tasks matching the preregistered mix (25/25/20/15/15). One category is
+  // written with an alias on purpose: the loader must canonicalize it before the
+  // audit and the gate read it, otherwise the share shows up under a name no
+  // target has.
+  const balancedCategoryTasks = []
+  for (const [category, count] of [
+    ['convention', 5],
+    ['needle', 5],
+    ['stale_trap', 4],
+    ['multi-turn', 3],
+    ['no-memory', 3],
+  ]) {
+    for (let n = 0; n < count; n += 1) {
+      const ordinal = balancedCategoryTasks.length + 1
+      balancedCategoryTasks.push({
+        id: `cat-${ordinal}`,
+        prompt: `categorized task ${ordinal}`,
+        cwd: repoDir,
+        check: ['node', '-e', 'process.exit(0)'],
+        category,
+      })
+    }
+  }
+  const balancedCategoryFile = join(tempRoot, 'balanced-category-tasks.json')
+  writeFileSync(balancedCategoryFile, JSON.stringify({ tasks: balancedCategoryTasks }), 'utf8')
+
+  const unbalancedCategoryFile = join(tempRoot, 'unbalanced-category-tasks.json')
+  writeFileSync(
+    unbalancedCategoryFile,
+    JSON.stringify({
+      tasks: [
+        { id: 'conv-1', prompt: 'only conventions 1', cwd: repoDir, check: ['node', '-e', '0'], category: 'convention' },
+        { id: 'conv-2', prompt: 'only conventions 2', cwd: repoDir, check: ['node', '-e', '0'], category: 'convention' },
+        { id: 'conv-3', prompt: 'only conventions 3', cwd: repoDir, check: ['node', '-e', '0'], category: 'convention' },
+        { id: 'conv-4', prompt: 'only conventions 4', cwd: repoDir, check: ['node', '-e', '0'], category: 'convention' },
+      ],
+    }),
+    'utf8',
+  )
+
+  const balancedStrictJson = await runAbCli([
+    '--tasks',
+    balancedCategoryFile,
+    '--arms',
+    'A0',
+    '--dry-run',
+    '--strict-task-set',
+    '--json',
+  ])
+  const balancedStrictText = await runAbCli([
+    '--tasks',
+    balancedCategoryFile,
+    '--arms',
+    'A0',
+    '--dry-run',
+    '--strict-task-set',
+  ])
+  const unbalancedStrictRun = await runAbCli([
+    '--tasks',
+    unbalancedCategoryFile,
+    '--arms',
+    'A0',
+    '--dry-run',
+    '--strict-task-set',
+  ])
+  const unbalancedLenientRun = await runAbCli([
+    '--tasks',
+    unbalancedCategoryFile,
+    '--arms',
+    'A0',
+    '--dry-run',
+    '--json',
+  ])
+  // A set where the mix is wrong *and* one task forgot the field: strict must name
+  // both problems, lenient must warn about both.
+  const mixedCategoryFile = join(tempRoot, 'mixed-category-tasks.json')
+  writeFileSync(
+    mixedCategoryFile,
+    JSON.stringify({
+      tasks: [
+        { id: 'known', prompt: 'categorized task', cwd: repoDir, check: ['node', '-e', '0'], category: 'convention' },
+        { id: 'forgot', prompt: 'uncategorized task', cwd: repoDir, check: ['node', '-e', '0'] },
+      ],
+    }),
+    'utf8',
+  )
+  const mixedStrictRun = await runAbCli([
+    '--tasks',
+    mixedCategoryFile,
+    '--arms',
+    'A0',
+    '--dry-run',
+    '--strict-task-set',
+  ])
+  check('ab --strict-task-set accepts the preregistered mix and plans it', () => {
+    equal(balancedStrictJson.status, 0, `exit code (stderr: ${balancedStrictJson.stderr.trim()})`)
+    const plan = JSON.parse(balancedStrictJson.stdout)
+    equal(plan.categories.ok, true, 'audit ok')
+    equal(plan.categories.strict, true, 'audit strict')
+    equal(plan.categories.total, 20, 'audit total')
+    equal(plan.categories.missing, 0, 'no uncategorized task')
+    const expectedCounts = { convention: 5, needle: 5, 'stale-trap': 4, 'multi-turn': 3, 'no-memory': 3 }
+    deepEqual(plan.categories.counts, expectedCounts, 'counts match the targets')
+    equal(plan.tasks[0].category, 'convention', 'plan carries each task category')
+    equal(
+      plan.tasks.find((task) => task.id === 'cat-11').category,
+      'stale-trap',
+      'alias reached the plan canonicalized',
+    )
+
+    equal(balancedStrictText.status, 0, 'text plan exit code')
+    includes(
+      balancedStrictText.stdout,
+      'categories: 20 task(s) · convention 5 · needle 5 · stale-trap 4 · multi-turn 3 · no-memory 3 (target 25/25/20/15/15)',
+      'compact category line',
+    )
+  })
+
+  check('ab --strict-task-set refuses a missing/drifted category mix at load time', () => {
+    equal(unbalancedStrictRun.status, 1, 'refused')
+    includes(unbalancedStrictRun.stderr, 'category audit failed', 'error names the strict task-set audit')
+    includes(unbalancedStrictRun.stderr, 'no task in a strict task set', 'missing categories are problems')
+    includes(unbalancedStrictRun.stderr, 'drift', 'share drift is a problem')
+
+    equal(unbalancedLenientRun.status, 0, 'the same set still runs leniently')
+    const plan = JSON.parse(unbalancedLenientRun.stdout)
+    equal(plan.categories.strict, false, 'lenient audit')
+    equal(plan.categories.counts.convention, 4, 'counts recorded')
+    equal(plan.categories.warnings.length > 0, true, 'drift became warnings')
+    includes(unbalancedLenientRun.stderr, 'task-set categories:', 'lenient audit warns on stderr')
+
+    equal(mixedStrictRun.status, 1, 'a set with an uncategorized task is refused')
+    includes(mixedStrictRun.stderr, 'declare no category', 'the uncategorized task is named in the problems')
+  })
+
+  const badBaselineRun = await runAbCli([
+    '--tasks',
+    balancedCategoryFile,
+    '--arms',
+    'A0',
+    '--dry-run',
+    '--memory-baseline',
+    'A9',
+  ])
+  const goodBaselineRun = await runAbCli([
+    '--tasks',
+    balancedCategoryFile,
+    '--arms',
+    'A0',
+    '--dry-run',
+    '--memory-baseline',
+    'A0',
+    '--json',
+  ])
+  check('ab --memory-baseline must name a selected arm and reaches the plan', () => {
+    equal(badBaselineRun.status, 1, 'unknown baseline refused')
+    includes(badBaselineRun.stderr, '--memory-baseline references arm "A9"', 'error names the baseline')
+    includes(badBaselineRun.stderr, 'selected arms: A0', 'error lists the selected arms')
+    equal(goodBaselineRun.status, 0, `valid baseline accepted (stderr: ${goodBaselineRun.stderr.trim()})`)
+    equal(JSON.parse(goodBaselineRun.stdout).memoryBaseline, 'A0', 'plan shows the protocol baseline')
+  })
+
+  const protocolTasksFile = join(tempRoot, 'protocol-tasks.json')
+  writeFileSync(
+    protocolTasksFile,
+    JSON.stringify({
+      tasks: [
+        { id: 'cov', prompt: 'convention task', cwd: repoDir, check: ['node', '-e', 'process.exit(0)'], category: 'conventions' },
+        { id: 'nomem', prompt: 'local fix', cwd: repoDir, check: ['node', '-e', 'process.exit(0)'], category: 'no-memory' },
+      ],
+    }),
+    'utf8',
+  )
+  const quietAgent = join(tempRoot, 'quiet-agent.mjs')
+  writeFileSync(quietAgent, 'process.exit(0)\n', 'utf8')
+  const protocolReportFile = join(tempRoot, 'protocol-report.json')
+  const protocolRun = await runAbCli([
+    '--tasks',
+    protocolTasksFile,
+    '--arms',
+    'A0',
+    '--memory-baseline',
+    'A0',
+    '--no-isolate',
+    '--attempts',
+    '1',
+    '--json',
+    '--report',
+    protocolReportFile,
+    '--agent-command',
+    JSON.stringify([process.execPath, quietAgent]),
+    '--timeout',
+    '60000',
+  ])
+  check('ab report carries the category audit, task categories and the protocol baseline', () => {
+    equal(protocolRun.status, 0, `exit code (stderr: ${protocolRun.stderr.trim()})`)
+    const report = JSON.parse(protocolRun.stdout)
+    equal(report.experiment.memoryBaseline, 'A0', 'baseline recorded in the experiment block')
+    equal(report.memory.baseline, 'A0', 'memory block compared against the protocol baseline')
+    equal(report.categories.total, 2, 'audit total in the report')
+    equal(report.categories.counts.convention, 1, 'alias counted under its canonical category')
+    equal(report.categories.counts['no-memory'], 1, 'no-memory counted')
+    equal(report.categories.warnings.length > 0, true, 'mix drift is reported, never fatal')
+    deepEqual(
+      report.tasks.map((task) => [task.id, task.category]),
+      [
+        ['cov', 'convention'],
+        ['nomem', 'no-memory'],
+      ],
+      'report.tasks keep each canonical category for per-category MIDR',
+    )
+    const written = JSON.parse(readFileSync(protocolReportFile, 'utf8'))
+    deepEqual(written.categories, report.categories, '--report writes the same audit')
+    includes(protocolRun.stderr, 'task-set categories:', 'lenient audit warns on stderr')
+  })
 }
 
 function runAbCli(args, extraEnv = null) {
@@ -3835,6 +4241,7 @@ try {
   await worktreeChecks(repoDir, head, previous, worktreeRoot)
   await bankChecks(repoDir, tempRoot)
   statsChecks()
+  tierEnvChecks()
   await rubricChecks()
   await harnessChecks()
   await abChecks(repoDir, tempRoot)

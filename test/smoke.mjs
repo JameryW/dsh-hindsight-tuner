@@ -421,6 +421,35 @@ assert.deepEqual(
   ['budgetTiers'],
   'array budgetTiers is rejected',
 )
+// An eval arm pins the tier table through HINDSIGHT_TUNER_BUDGET_TIERS so the
+// arms do not have to edit the shared config the other arms read. The override
+// must win, and an unparseable value must stay visible instead of being
+// silently replaced by the schema default.
+const { normalizeConfig, parseTierEnv, TUNER_ENV_KEYS } = await import('../index.js')
+assert.equal(TUNER_ENV_KEYS.budgetTiers, 'HINDSIGHT_TUNER_BUDGET_TIERS', 'the tier table has an env override key')
+assert.deepEqual(parseTierEnv('800,1400,2400'), { light: 800, normal: 1400, deep: 2400 }, 'CSV tiers parse')
+assert.deepEqual(parseTierEnv('800/1400/2400'), { light: 800, normal: 1400, deep: 2400 }, 'slash tiers parse')
+assert.deepEqual(parseTierEnv('{"light":800,"normal":1400,"deep":2400}'), { light: 800, normal: 1400, deep: 2400 }, 'JSON tiers parse')
+assert.equal(parseTierEnv('{"light":800}'), null, 'a partial tier object never guesses the missing keys')
+assert.equal(parseTierEnv('800,1400'), null, 'a short CSV never fills defaults')
+assert.equal(parseTierEnv(''), null, 'an empty override is not a tier table')
+assert.deepEqual(
+  normalizeConfig({ budgetTiers: { light: 100, normal: 200, deep: 300 } }, { [TUNER_ENV_KEYS.budgetTiers]: '800,1400,2400' }).budgetTiers,
+  { light: 800, normal: 1400, deep: 2400 },
+  'the env tier override wins over the bundle row',
+)
+const invalidTierEnvSettings = normalizeConfig({}, { [TUNER_ENV_KEYS.budgetTiers]: 'not-a-tier-table' })
+assert.equal(invalidTierEnvSettings.budgetTiers, 'not-a-tier-table', 'an unparseable override is surfaced, not silently defaulted')
+assert.deepEqual(
+  validateSettings(invalidTierEnvSettings).issues.map((issue) => issue.field),
+  ['budgetTiers'],
+  'the invalid env override is reported by validateSettings',
+)
+assert.deepEqual(
+  validateSettings(normalizeConfig({}, { [TUNER_ENV_KEYS.budgetTiers]: '2400,800,1200' })).issues.map((issue) => issue.field),
+  ['budgetTiers'],
+  'a parsed env override still has to be ordered light <= normal <= deep',
+)
 assert.deepEqual(
   validateSettings({ autoInject: 'pages', injectTimeoutMs: 7000, observationScopes: 'shared', recallMaxTokens: 2000, maxInjectTokens: 3000, sourceKind: 'plugin:x', tokenBudgetMode: 'fast', globalBankMaxTokens: 600, globalBankMaxSharePct: 20, budgetPolicy: 'sometimes' }).issues.map((issue) => issue.field),
   ['budgetPolicy'],
@@ -3668,7 +3697,7 @@ try {
 
 // --- package contract -------------------------------------------------------
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-assert.equal(pkg.version, '0.21.0', 'version matches this release')
+assert.equal(pkg.version, '0.22.0', 'version matches this release')
 assert.ok(pkg.engines?.node?.includes('>=22'), 'declares a Node floor the tests can rely on')
 assert.equal(pkg.license, 'MIT')
 assert.ok(pkg.files.includes('docs'), 'docs ship with the bundle')

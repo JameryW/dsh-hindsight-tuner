@@ -32,6 +32,12 @@ import {
 } from './harness.mjs'
 import { armUsesMemory, auditTaskLeakage } from './leak.mjs'
 import {
+  CATEGORY_SHARE_TARGETS,
+  TASK_CATEGORIES,
+  auditCategoryBalance,
+  normalizeCategory,
+} from './categories.mjs'
+import {
   DEFAULT_JUDGE_TIMEOUT_MS,
   DEFAULT_MAX_OUTPUT_CHARS,
   createHttpJudge,
@@ -185,6 +191,10 @@ export const USAGE = `Usage: node eval/ab.mjs --tasks <file> [options]
 
 Required:
   --tasks <file>              JSON task list ({tasks:[...]} or [...])
+                              A task may declare "category" (convention | needle | stale-trap |
+                              multi-turn | no-memory) and use \${VAR}/\$VAR in "cwd"/"checkCwd"
+                              (expanded from the environment at load time, left literal when
+                              unset); eval/README.md documents both.
 
 Leak prevention (checked before any run, including --dry-run):
   With a memory arm, every task must declare "asOf": the ISO instant when its
@@ -200,6 +210,11 @@ Experiment:
   --repeats N                 Repetitions per (arm, task) (default ${DEFAULT_REPEATS})
   --attempts N                Max attempts per run when a task fails (default ${DEFAULT_ATTEMPTS})
   --primary A:B               Preregistered comparison: A is treatment, B is baseline
+  --memory-baseline <ARM>     Arm the report's memory/MIDR block compares against (must be
+                              one of the selected arms; e.g. A1 for P1, A3 for P2)
+  --strict-task-set           Refuse a task set that misses a category, has uncategorized
+                              tasks, or drifts more than 10pp from the preregistered mix
+                              (default: the audit only warns)
   --seed N                    Bootstrap seed (default ${DEFAULT_SEED})
   --bootstraps N              Bootstrap resamples (default ${DEFAULT_BOOTSTRAPS})
   --prices <file>             USD per-million-token prices JSON
@@ -272,6 +287,7 @@ const BOOLEAN_FLAGS = new Set([
   '--probe-capabilities',
   '--no-rubric',
   '--rubric-strict',
+  '--strict-task-set',
   '--help',
   '-h',
 ])
@@ -291,6 +307,7 @@ const VALUE_FLAGS = new Set([
   '--fingerprint-out',
   '--verify-fingerprint',
   '--primary',
+  '--memory-baseline',
   '--bootstraps',
   '--seed',
   '--prices',
@@ -472,6 +489,10 @@ function defaultOptions(env = process.env) {
     probeCapabilities: false,
     midrThreshold: 0.05,
     primary: null,
+    // The protocol baseline: the arm the memory/MIDR block compares against.
+    // Defaults to the historical R0/A0 fallback so existing runs are unchanged.
+    memoryBaseline: null,
+    strictTaskSet: false,
     bootstraps: DEFAULT_BOOTSTRAPS,
     seed: DEFAULT_SEED,
     prices: null,
@@ -547,6 +568,9 @@ export function parseArgs(argv = [], { env = process.env } = {}) {
           break
         case '--rubric-strict':
           options.rubricStrict = true
+          break
+        case '--strict-task-set':
+          options.strictTaskSet = true
           break
         default:
           options.help = true
@@ -626,6 +650,14 @@ export function parseArgs(argv = [], { env = process.env } = {}) {
         case '--primary':
           options.primary = parsePrimary(String(value))
           break
+        case '--memory-baseline': {
+          // The arm name is resolved against the selected matrix in main(), after
+          // --arms is resolved: this parser does not know which arms will run.
+          const baseline = String(value).trim()
+          if (!baseline) throw new Error(`${flag} requires a non-empty arm name`)
+          options.memoryBaseline = baseline
+          break
+        }
         case '--bootstraps':
           options.bootstraps = parseInteger(value, flag, { min: 1 })
           break
@@ -725,8 +757,48 @@ function validateEnvObject(env, label) {
   return result
 }
 
-/** Read and validate a task file. Returns the task array. */
-export function readTasks(file) {
+/**
+ * Expand `${VAR}` / `$VAR` references in a task path from the environment.
+ *
+ * A task-set template is committed (`eval/tasks.screening.json`,
+ * `eval/tasks.confirm.json`) and points its checkouts at
+ * `${DSH_EVAL_FIXTURE_ROOT}/<task>`: the same file then names the local fixture
+ * repositories on any machine once that root is exported, without editing the
+ * committed paths. An unset (or empty) variable is left literal instead of
+ * throwing, so a missing root surfaces as `[cwd missing]` in `--dry-run` / a
+ * failed run against an obviously unexpanded path — never as a silent read of
+ * whatever directory happens to sit at the other spelling.
+ *
+ * Only `$` forms are expanded: a Windows path such as `C:\eval\fixture` and a
+ * `%VAR%` cmd-style reference are kept byte-for-byte, and a single pass means an
+ * expansion can never re-expand text that came out of the environment.
+ *
+ * @param {unknown} value raw task path
+ * @param {object} [env] environment source (defaults to process.env)
+ * @returns {unknown} expanded path, or the input untouched when not a string
+ */
+export function expandEnvVars(value, env = process.env) {
+  if (typeof value !== 'string' || value === '') return value
+  return value.replace(/\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g, (match, braced, bare) => {
+    const name = braced ?? bare
+    const resolved = env ? env[name] : undefined
+    return typeof resolved === 'string' && resolved !== '' ? resolved : match
+  })
+}
+
+/**
+ * Read and validate a task file. Returns the task array.
+ *
+ * `category` is optional but must name one of the five preregistered prototypes
+ * (aliases are normalized, e.g. `stale_trap` -> `stale-trap`); an unknown value
+ * fails here, before any worktree or agent run, because a set that cannot be read
+ * against the protocol cannot produce gate evidence.
+ *
+ * @param {string} file task file path
+ * @param {{env?: object}} [options] env source for `${VAR}` expansion (tests)
+ */
+export function readTasks(file, options = {}) {
+  const envSource = options.env ?? process.env
   const { target, value: parsed } = readJsonFile(file, 'task file')
   const list = Array.isArray(parsed) ? parsed : parsed && Array.isArray(parsed.tasks) ? parsed.tasks : null
   if (!list) throw new Error(`task file ${target} must be an array or an object with a "tasks" array`)
@@ -749,6 +821,7 @@ export function readTasks(file) {
     if (typeof raw.cwd !== 'string' || !raw.cwd.trim()) {
       throw new Error(`${target}: task ${JSON.stringify(id)} needs a non-empty cwd`)
     }
+    const cwd = expandEnvVars(raw.cwd, envSource)
     if (raw.check === undefined || raw.check === null) {
       throw new Error(`${target}: task ${JSON.stringify(id)} needs a check command`)
     }
@@ -761,12 +834,25 @@ export function readTasks(file) {
       }
       maxAttempts = raw.maxAttempts
     }
+    // The taxonomy is load-time evidence, not advisory metadata: a misspelled
+    // category would make the category MIDR gate read an empty bucket, so it is
+    // refused here with the file, the task id and the allowed names.
+    let category = null
+    if (raw.category !== undefined && raw.category !== null) {
+      category = normalizeCategory(raw.category)
+      if (category !== null && !TASK_CATEGORIES.includes(category)) {
+        throw new Error(
+          `${target}: task ${JSON.stringify(id)} has unknown category ${JSON.stringify(raw.category)}; ` +
+            `expected one of ${TASK_CATEGORIES.join(', ')}`,
+        )
+      }
+    }
     let checkCwd
     if (raw.checkCwd !== undefined && raw.checkCwd !== null) {
       if (typeof raw.checkCwd !== 'string' || !raw.checkCwd.trim()) {
         throw new Error(`${target}: task ${JSON.stringify(id)} checkCwd must be a non-empty string`)
       }
-      checkCwd = raw.checkCwd
+      checkCwd = expandEnvVars(raw.checkCwd, envSource)
     }
     // A rubric is validated while the task file is loaded, before any worktree
     // or agent run: a typo in a criterion id must not be discovered after
@@ -781,16 +867,22 @@ export function readTasks(file) {
         })
       }
     }
-    return {
+    const task = {
       ...raw,
       id,
-      cwd: raw.cwd,
+      cwd,
       check,
       ...(env ? { env } : {}),
       ...(maxAttempts !== undefined ? { maxAttempts } : {}),
       ...(checkCwd !== undefined ? { checkCwd } : {}),
       ...(rubric ? { rubric } : {}),
     }
+    // Store only the canonical category. A missing/empty value stays absent (the
+    // audit reports it); an alias never survives into the report, so the gate
+    // reads exactly the five published names.
+    if (category) task.category = category
+    else delete task.category
+    return task
   })
 }
 
@@ -1619,6 +1711,9 @@ function buildPlan(options, tasks, armsResult, resolved, repoInfo) {
     }
     return {
       id: task.id,
+      // Carried into the plan so a dry run shows what the category audit and the
+      // per-category MIDR gate will see for each task.
+      category: task.category ?? null,
       cwd: resolve(task.cwd),
       cwdExists: existsSync(task.cwd),
       cwdRel: cwdRel || null,
@@ -1665,6 +1760,8 @@ function buildPlan(options, tasks, armsResult, resolved, repoInfo) {
     attemptsDefault: options.attempts,
     plannedRuns,
     maxAgentInvocations,
+    memoryBaseline: options.memoryBaseline ?? null,
+    strictTaskSet: Boolean(options.strictTaskSet),
     rubric: buildRubricPlan(options, tasks),
     isolation: {
       enabled: options.isolate,
@@ -1681,6 +1778,27 @@ function buildPlan(options, tasks, armsResult, resolved, repoInfo) {
     reportFile: options.report ? resolve(options.report) : null,
     repo: repoInfo,
   }
+}
+
+/**
+ * One compact dry-run line for the task-set category audit.
+ *
+ * `missing` is the count of tasks that omitted the field; invalid categories
+ * cannot reach here because readTasks() refuses them at load time (an invalid
+ * name would otherwise be a silently empty gate bucket), so they only appear as
+ * audit problems when a non-CLI caller skipped that validation.
+ */
+function formatCategoryLine(categories) {
+  const counts = TASK_CATEGORIES.map((category) => `${category} ${categories.counts[category] ?? 0}`).join(' · ')
+  const targets = TASK_CATEGORIES.map((category) => `${Math.round(CATEGORY_SHARE_TARGETS[category] * 100)}`).join('/')
+  let text = `  categories: ${categories.total} task(s) · ${counts} (target ${targets})`
+  if (categories.strict) text += ' · strict'
+  if (categories.missing) text += ` · missing ${categories.missing}`
+  const problems = categories.problems ?? []
+  const warnings = categories.warnings ?? []
+  if (problems.length > 0) text += `  PROBLEMS: ${problems.join('; ')}`
+  if (warnings.length > 0) text += `  warnings: ${warnings.join('; ')}`
+  return text
 }
 
 function printPlan(plan, options) {
@@ -1703,6 +1821,12 @@ function printPlan(plan, options) {
       `  leakage: ${plan.leakage.checked ?? plan.tasks.length} task(s) checked · screening ${sets.screening} · confirmation ${sets.confirmation}` +
         (plan.leakage.ok ? '' : `  PROBLEMS: ${(plan.leakage.problems ?? []).join('; ')}`),
     )
+  }
+  // Category audit line: distribution against the preregistered targets, with the
+  // structural counts a reader needs to tell "forgot the field" from "drifted mix".
+  // Keep this one line compact; the full object stays in --json / the report.
+  if (plan.categories) {
+    lines.push(formatCategoryLine(plan.categories))
   }
   if (plan.pin) {
     const config = plan.pin.config ?? {}
@@ -1727,6 +1851,10 @@ function printPlan(plan, options) {
   lines.push(
     `  runs: ${plan.tasks.length} tasks × ${plan.arms.length} arms × ${plan.repeats} repeats = ` +
       `${plan.plannedRuns} runs · at most ${plan.maxAgentInvocations} agent invocations`,
+  )
+  lines.push(
+    `  memory baseline: ${plan.memoryBaseline ?? 'auto (R0/A0 when an arm is present)'}` +
+      (plan.memoryBaseline ? ' (report memory/MIDR compares against this arm)' : ' (pass --memory-baseline to pin the protocol arm)'),
   )
   if (plan.rubric) {
     const rubric = plan.rubric
@@ -1811,8 +1939,29 @@ export async function main(argv = process.argv.slice(2)) {
     )
   }
   const tasks = readTasks(options.tasks)
+  // Task taxonomy audit (protocol §taxonomy): the preregistered category mix is
+  // what makes the category MIDR gate auditable. Strict is for the confirmation
+  // run and fails before any worktree or agent, --dry-run included; lenient runs
+  // only warn so a screening set can still be shaped.
+  const categories = auditCategoryBalance(tasks, { strict: options.strictTaskSet })
+  if (options.strictTaskSet && !categories.ok) {
+    throw new Error(`task-set category audit failed (--strict-task-set):\n- ${categories.problems.join('\n- ')}`)
+  }
+  if (categories.warnings.length > 0) {
+    process.stderr.write(`eval: warning: task-set categories: ${categories.warnings.join('; ')}\n`)
+  }
   const armsResult = resolveArms(options.arms)
   const armNames = armsResult.arms.map((arm) => arm.name)
+  // The protocol baseline is an arm the report compares against, so it must be a
+  // matrix member: memoryValue() would otherwise silently fall back or drop the
+  // memory block, and a gate would read a baseline nobody ran. Checked here,
+  // after arms resolution and before any run (--dry-run included).
+  if (options.memoryBaseline !== null && options.memoryBaseline !== undefined && !armNames.includes(options.memoryBaseline)) {
+    throw new Error(
+      `--memory-baseline references arm ${JSON.stringify(options.memoryBaseline)}, which is not in this run; ` +
+        `selected arms: ${armNames.join(', ')}`,
+    )
+  }
   const gatedArms = armsResult.arms.filter((arm) => Array.isArray(arm.requires) && arm.requires.length > 0)
   if (gatedArms.length > 0) {
     const detail = gatedArms.map((arm) => `${arm.name}: ${arm.requires.join('; ')}`).join('\n')
@@ -1867,6 +2016,9 @@ export async function main(argv = process.argv.slice(2)) {
       repoInfo,
     )
     plan.leakage = leakage
+    // Categories are attached next to the leakage audit, exactly as they are in
+    // the report, so --json consumers see one stable shape in both modes.
+    plan.categories = categories
     plan.pin = {
       plugin: pin.plugin,
       config: { path: pin.file, sha256: pin.configHash, autoTune: pin.autoTune },
@@ -1925,6 +2077,10 @@ export async function main(argv = process.argv.slice(2)) {
       prices,
       fingerprint: bank.fingerprint,
       defaultMaxAttempts: options.attempts,
+      // The protocol baseline (A1 for P1, A3 for P2) is pinned per run so the
+      // memory/MIDR blocks compare the same pair across reports. evaluate() hands
+      // it to memoryValue(); it was validated against the selected arms above.
+      memoryBaseline: options.memoryBaseline,
       prepareRun: hooks.prepareRun,
       finishRun: hooks.finishRun,
       verifyBank,
@@ -1982,6 +2138,11 @@ export async function main(argv = process.argv.slice(2)) {
       bootstraps: options.bootstraps,
       alpha: 0.05,
       midrThreshold: options.midrThreshold,
+      // Recorded for reproducibility: which arm the P39 memory block was paired
+      // against (null = the historical R0/A0 fallback), and whether the task-set
+      // category audit was allowed to refuse the file.
+      memoryBaseline: options.memoryBaseline ?? null,
+      strictTaskSet: Boolean(options.strictTaskSet),
       // Rubric scoring configuration is recorded for reproducibility, but the
       // key VALUE never is: only the env var name and whether it was set. The
       // advisory note is part of the report so a reader cannot mistake a rubric
@@ -2026,6 +2187,11 @@ export async function main(argv = process.argv.slice(2)) {
     bank: bank.info,
     worktrees: state.worktrees,
     cleanupErrors: state.cleanupErrors,
+    // Additive evidence block next to `leakage`: the actual category mix the
+    // runs were graded on, with the audit verdict, targets and messages. The
+    // per-task `category` is already carried by report.tasks (harness.evaluate
+    // spreads the normalized tasks), so a gate can compute per-category MIDR.
+    categories,
   }
   report.midr = stats.memoryGate(report.memory, { threshold: options.midrThreshold })
   report.generalization = stats.generalizationCheck(tasks, { agent: options.agent })

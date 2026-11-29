@@ -114,6 +114,10 @@ export const TUNER_ENV_KEYS = Object.freeze({
   repeatPolicy: 'HINDSIGHT_TUNER_REPEAT_POLICY',
   verifyReminder: 'HINDSIGHT_TUNER_VERIFY_REMINDER',
   memoryLane: 'HINDSIGHT_TUNER_MEMORY_LANE',
+  // A tier table is a governor setting an eval arm must be able to pin per arm
+  // (A3-T at 800/1400/2400 versus A3 at 800/1600/3000) without editing the
+  // shared bundle config: the same override pattern the other keys use.
+  budgetTiers: 'HINDSIGHT_TUNER_BUDGET_TIERS',
 })
 
 function envString(env, name) {
@@ -136,6 +140,65 @@ function envInteger(raw) {
   return raw
 }
 
+/**
+ * Parse `HINDSIGHT_TUNER_BUDGET_TIERS` into a tier table.
+ *
+ * Accepted spellings, all three of which an eval arms file can carry in plain
+ * environment text: `800,1400,2400`, `800/1400/2400`, and the JSON object
+ * `{"light":800,"normal":1400,"deep":2400}`. Whitespace around the separators is
+ * ignored so a shell-quoted value still parses.
+ *
+ * Returns `null` for undefined, empty or unparseable input — a CSV with two
+ * numbers, a partial JSON object, a quoted number, or trailing garbage — so the
+ * caller can pass the raw value through instead of silently substituting the
+ * schema default. `normalizeConfig` does exactly that: an invalid override must
+ * surface in `validateSettings()` (and be reset by `apply()`) rather than quietly
+ * leave a typo'd tier table in force for a whole experiment.
+ *
+ * Syntax only: ordering (`light <= normal <= deep`) and the 1..64000 range stay
+ * with `validateSettings()`, the single authority that already reports them.
+ *
+ * @param {unknown} raw environment value
+ * @returns {{light: number, normal: number, deep: number} | null}
+ */
+export function parseTierEnv(raw) {
+  if (raw === null || raw === undefined) return null
+  const text = typeof raw === 'string' ? raw.trim() : ''
+  if (!text) return null
+  const names = ['light', 'normal', 'deep']
+  if (text.startsWith('{')) {
+    let parsed
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      return null
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    // A partial object is a failed parse, not a prompt for defaults: guessing the
+    // missing keys would hide a typo ({"lgiht":800,...}) behind plausible tiers.
+    for (const key of Object.keys(parsed)) {
+      if (!names.includes(key)) return null
+    }
+    const tiers = {}
+    for (const name of names) {
+      const value = parsed[name]
+      if (!Number.isInteger(value) || value < 1) return null
+      tiers[name] = value
+    }
+    return tiers
+  }
+  const parts = text.split(/[,/\s]+/).filter(Boolean)
+  if (parts.length !== 3) return null
+  const values = []
+  for (const part of parts) {
+    if (!/^\d+$/.test(part)) return null
+    const value = Number(part)
+    if (!Number.isSafeInteger(value) || value < 1) return null
+    values.push(value)
+  }
+  return { light: values[0], normal: values[1], deep: values[2] }
+}
+
 export const name = PLUGIN
 
 function normalizeScenarioTiers(raw) {
@@ -150,8 +213,18 @@ function normalizeScenarioTiers(raw) {
   return tiers
 }
 
-// Exported so `scripts/check-config-docs.mjs` can derive the documented schema
-// defaults from the real normalizer instead of a second hand-maintained table.
+/**
+ * Normalize plugin settings, applying TUNER_ENV_KEYS overrides over the bundle
+ * row. An eval arm pins a governor setting (tier table, view policy, budget
+ * policy, ...) through the environment so it does not have to edit the shared
+ * config the other arms read.
+ *
+ * Exported so `scripts/check-config-docs.mjs` can derive the documented schema
+ * defaults from the real normalizer instead of a second hand-maintained table.
+ *
+ * @param {object} input bundle config row
+ * @param {object} [env] environment source (defaults to process.env)
+ */
 export function normalizeConfig(input, env = process.env) {
   const raw = input && typeof input === 'object' ? input : {}
   const envCap = envString(env, TUNER_ENV_KEYS.maxInjectTokens)
@@ -161,17 +234,26 @@ export function normalizeConfig(input, env = process.env) {
   const envViewPolicy = envString(env, TUNER_ENV_KEYS.viewPolicy)
   const envTokenMode = envString(env, TUNER_ENV_KEYS.tokenBudgetMode)
   const envLane = envString(env, TUNER_ENV_KEYS.memoryLane)
+  const envTiers = envString(env, TUNER_ENV_KEYS.budgetTiers)
 
   const rawTiers = raw.budgetTiers
-  const budgetTiers = rawTiers === undefined
-    ? { light: 800, normal: 1600, deep: 3000 }
-    : (rawTiers !== null && typeof rawTiers === 'object' && !Array.isArray(rawTiers))
-      ? {
-          light: rawTiers.light === undefined ? 800 : rawTiers.light,
-          normal: rawTiers.normal === undefined ? 1600 : rawTiers.normal,
-          deep: rawTiers.deep === undefined ? 3000 : rawTiers.deep,
-        }
-      : rawTiers
+  // An env override wins over the bundle row (same precedence as every other
+  // TUNER_ENV_KEYS setting): an eval arm must be able to pin its own tier table
+  // without the shared config file moving under the other arms. When the value
+  // is unparseable the *raw* text is kept so validateSettings() reports the
+  // setting and apply() resets it to the schema default — silently swapping in
+  // the default here would make a typo'd override look like a deliberate run.
+  const budgetTiers = envTiers !== undefined
+    ? (parseTierEnv(envTiers) ?? envTiers)
+    : rawTiers === undefined
+      ? { light: 800, normal: 1600, deep: 3000 }
+      : (rawTiers !== null && typeof rawTiers === 'object' && !Array.isArray(rawTiers))
+        ? {
+            light: rawTiers.light === undefined ? 800 : rawTiers.light,
+            normal: rawTiers.normal === undefined ? 1600 : rawTiers.normal,
+            deep: rawTiers.deep === undefined ? 3000 : rawTiers.deep,
+          }
+        : rawTiers
   const maxInjectRaw = envCap !== undefined ? envInteger(envCap) : raw.maxInjectTokens
   const budgetPolicyRaw = envBudgetPolicy ?? raw.budgetPolicy
   const repeatPolicyRaw = envRepeatPolicy ?? raw.repeatPolicy

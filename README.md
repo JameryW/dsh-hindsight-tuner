@@ -349,7 +349,17 @@ versus one that came from distraction (regressions with no trim metadata), with
 the regressed task ids listed. It also reports **MIDR** (memory-induced
 degradation rate) and enforces a default 5% ceiling (`--midr-threshold`), plus
 warnings when tasks have no training/held-out split or cover only one agent
-family. `--fresh-bank` derives a unique, timestamped evaluation bank instead of
+family. The P1/P2 protocol enforces the promotion table in `eval/gates.mjs`:
+MIDR against the protocol baseline and against the unbounded arm, success
+non-inferiority, attempts, cost per solved node (>=15% below the unbounded arm,
+<=1.05x truncation), completeness and a verified bank fingerprint, plus local
+MIDR on the two risk categories (`stale-trap`, `no-memory`) before `viewPolicy:
+budgeted` may become the default. Tasks declare one of five preregistered
+categories (`convention`, `needle`, `stale-trap`, `multi-turn`, `no-memory`);
+`eval/tasks.screening.json` and `eval/tasks.confirm.json` are the frozen
+screening/confirmation templates (point their `${DSH_EVAL_FIXTURE_ROOT}/...`
+cwd values at prepared fixture repositories) and `--strict-task-set` refuses a
+set that misses a category or drifts from the preregistered mix. `--fresh-bank` derives a unique, timestamped evaluation bank instead of
 reusing a name that a crash-retry could delete; `--probe-capabilities` records
 whether the server separates embedding and operation-validator capabilities.
 A completeness check turns missing rows or overlapping attempts into an explicit
@@ -372,15 +382,25 @@ node eval/ab.mjs --tasks tasks.json --arms A3,A1 --primary A3:A1 --allow-unmet-r
 # a follow-up run must match the frozen bank, or it refuses to compare
 node eval/ab.mjs --tasks tasks.json --arms A3,A1 --primary A3:A1 --allow-unmet-requires --repeats 5 \
   --verify-fingerprint experiments/p1-bank.json
+
+# P1/P2 promotion gates: MIDR, non-inferiority, attempts, cost, integrity, risk categories
+node eval/gates.mjs --p1 experiments/p1-confirm.json --p2 experiments/p2-confirm.json \
+  --baseline-report experiments/p1-confirm.json
 ```
+
 
 A task is `{ id, prompt, cwd, check }` (optional `maxAttempts`, `checkCwd`,
 `env`, and for memory arms the leak-prevention fields `asOf`, `set`, `exclude`,
 `baseSha`); `check` is a command, argv array or `{command, args}` object and its
 exit code is the ground truth. Arms are data: `A0` no memory, `A1` handwritten
-conventions, `A2` Reflect, `A3` Pages, `A3-T` Pages + tuner truncation (`HINDSIGHT_TUNER_VIEW_POLICY=truncate`), `A3-V`
-Pages + Budgeted View (`HINDSIGHT_TUNER_VIEW_POLICY=budgeted`), plus the P0 (`R0`/`R1`/`R2`) and P3 (`A4`/`A5`) arms in
-`eval/arms.example.json`. Run without external agent CLIs via `--agent-preset deepseek|openai|anthropic|ollama`
+conventions, `A2` Reflect, `A3` Pages with the governor off
+(`HINDSIGHT_TUNER_MAX_INJECT_TOKENS=0`), `A3-T` Pages + tuner truncation
+(`maxInjectTokens=2400`, adaptive tiers via `HINDSIGHT_TUNER_BUDGET_TIERS=800,1400,2400`,
+`HINDSIGHT_TUNER_VIEW_POLICY=truncate`), `A3-V` the same pinned budget with
+Budgeted View (`HINDSIGHT_TUNER_VIEW_POLICY=budgeted`), plus the P0
+(`R0`/`R1`/`R2`) and P3 (`A4`/`A5`) arms in `eval/arms.example.json`.
+`--memory-baseline A1` (P1) or `A3` (P2) makes the report's MIDR block compare
+against the protocol baseline. Run without external agent CLIs via `--agent-preset deepseek|openai|anthropic|ollama`
 (or `HINDSIGHT_EVAL_AGENT_PRESET`), which drives `eval/agents/openai-compatible.mjs`
 directly in-process with HTTP `/v1/chat/completions` or Anthropic `/v1/messages`;
 or for external `claude` CLI runs, point `--agent-command` (or `HINDSIGHT_EVAL_AGENT_COMMAND`) at

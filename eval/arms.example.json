@@ -3,6 +3,8 @@
   "description": "Arm matrix and preregistered primary comparisons for the DSH Hindsight tuner A/B eval. Gate ids (P0-P3) and arm names (R0-R2, A0-A5) are local naming conventions invented for this eval suite; they are not upstream API names. Every arm records the env it pins on top of the task env; anything that cannot be pinned by env alone is listed in `requires`.",
   "notes": [
     "Use `node eval/ab.mjs --arms A0,A2,A3` to select names from this file by CSV, or `--arms <path-to-json>` for a custom matrix.",
+    "P1/P2 arms pin the governor through TUNER_ENV_KEYS (HINDSIGHT_TUNER_*): A3 runs with the budget governor off (maxInjectTokens=0), A3-T and A3-V pin maxInjectTokens, budgetPolicy, budgetTiers, tokenBudgetMode, viewPolicy, repeatPolicy and verifyReminder per arm, so the same experiment never depends on the shared config row. A3-T is now the P2 baseline for A3-V (truncation vs budgeted view).",
+    "Gate enforcement is separate from the harness: run node eval/gates.mjs --p1 <p1-report.json> --p2 <p2-report.json> [--baseline-report <p1-report.json>] after both runs. The harness still reports MIDR/completeness in the run output; gates.mjs applies the P1/P2 promotion table and prints promote / opt-in / rollback.",
     "HINDSIGHT_AUTO_INJECT accepts none | pages | reflect | recall (lib/validate.js AUTO_INJECT_MODES).",
     "Set HINDSIGHT_BANK_ID and HINDSIGHT_API_URL once per experiment; the bank fingerprint freezes one bank per run.",
     "tunerSettings below documents the DSH plugin settings that must be pinned before the run (plugin profile config / lib/config-file.js). autoTune drift invalidates the arm; pin the values and record them with the report.",
@@ -17,7 +19,11 @@
       "title": "Failure feedback protocol",
       "question": "Does structuring the failure information the agent receives reduce attempts to success compared with no hint or a raw error dump?",
       "primary": "R2:R0",
-      "arms": ["R0", "R1", "R2"],
+      "arms": [
+        "R0",
+        "R1",
+        "R2"
+      ],
       "notes": "Memory is disabled in this gate; the hint is delivered by the agent wrapper via HINDSIGHT_EVAL_HINT."
     },
     {
@@ -25,23 +31,36 @@
       "title": "Memory source ablation",
       "question": "Do Hindsight pages beat no memory and handwritten conventions, and how do they compare with reflect?",
       "primary": "A3:A1",
-      "arms": ["A0", "A1", "A2", "A3"],
+      "arms": [
+        "A0",
+        "A1",
+        "A2",
+        "A3"
+      ],
       "notes": "Preregistered primary comparison for the memory-source gate is A3 (native pages) vs A1 (handwritten conventions). A3-C is an offline ablation and does not replace this primary."
     },
     {
       "id": "P2",
       "title": "Injection view / budget",
-      "question": "Within the same page memory, does the tuner truncation profile or the Budgeted View reduce cost per solved node without losing success?",
-      "primary": "A3-V:A3",
-      "arms": ["A3", "A3-T", "A3-V"],
-      "notes": "A3 is the same native-pages baseline as P1. Secondary comparison of interest: A3-T vs A3."
+      "question": "Within the same page memory and the same pinned budget, does the Budgeted View reduce cost per solved node without losing success compared with plain truncation, and stay non-inferior to the unbounded A3?",
+      "primary": "A3-V:A3-T",
+      "arms": [
+        "A3",
+        "A3-T",
+        "A3-V"
+      ],
+      "notes": "Preregistered primary comparison is A3-V vs A3-T (budgeted view vs truncation at the same ceiling). A3-V vs A3 is the secondary upper-bound check: same success without the unbounded payload, and at least 15% lower cost per solved node. Gate thresholds are enforced by eval/gates.mjs: MIDR <= 5% against A1 and A3, success non-inferiority (CI low >= -2%), attempts improved, cost per solved node >= 15% below A3 and <= 1.05x A3-T, plus per-category MIDR <= 5% on stale-trap and no-memory.",
+      "secondary": "A3-V:A3"
     },
     {
       "id": "P3",
       "title": "Fact provenance",
       "question": "Do oracle-promoted facts outperform raw session facts at equal injection budget?",
       "primary": "A4:A5",
-      "arms": ["A4", "A5"],
+      "arms": [
+        "A4",
+        "A5"
+      ],
       "notes": "The two arms require differently seeded banks; see the note above about per-arm HINDSIGHT_BANK_ID and fingerprints."
     }
   ],
@@ -72,7 +91,9 @@
       },
       "hint": "raw-error: append the check's raw output to the next attempt prompt",
       "tunerSettings": {},
-      "requires": ["agent wrapper must implement the raw-error hint"]
+      "requires": [
+        "agent wrapper must implement the raw-error hint"
+      ]
     },
     {
       "name": "R2",
@@ -86,7 +107,9 @@
       },
       "hint": "structured-pitfall: append {check, assertion, file/locality, pitfall} JSON to the next attempt prompt",
       "tunerSettings": {},
-      "requires": ["agent wrapper must implement the structured-pitfall hint"]
+      "requires": [
+        "agent wrapper must implement the structured-pitfall hint"
+      ]
     },
     {
       "name": "A0",
@@ -117,7 +140,9 @@
       "tunerSettings": {
         "raw.autoInject": "none"
       },
-      "requires": ["fixture repo contains the handwritten conventions file before the run"]
+      "requires": [
+        "fixture repo contains the handwritten conventions file before the run"
+      ]
     },
     {
       "name": "A2",
@@ -138,15 +163,18 @@
       "name": "A3",
       "gate": "P1",
       "label": "pages (native)",
-      "description": "Hindsight Pages injected natively by the integration (viewPolicy=truncate, default pageSearchLimit). Preregistered treatment for A3 vs A1 and the P2 baseline.",
-      "hypothesis": "Pages provide the strongest locality-specific memory; should beat A1 at higher token cost.",
+      "description": "Hindsight Pages injected natively with the budget governor disabled (HINDSIGHT_TUNER_MAX_INJECT_TOKENS=0, budgetPolicy=off). This is the P1 treatment and the P2 upper bound: it measures memory as delivered, including long-context noise and cost growth, before any view/budget governance.",
+      "hypothesis": "Pages provide the strongest locality-specific memory and should beat A1, but the unbounded payload also exposes the noise and cost that P2 has to govern.",
       "env": {
-        "HINDSIGHT_AUTO_INJECT": "pages"
+        "HINDSIGHT_AUTO_INJECT": "pages",
+        "HINDSIGHT_TUNER_BUDGET_POLICY": "off",
+        "HINDSIGHT_TUNER_MAX_INJECT_TOKENS": "0"
       },
-      "hint": "pages injection via autoInject=pages",
+      "hint": "pages injection; budget governance off (unbounded payload)",
       "tunerSettings": {
         "raw.autoInject": "pages",
-        "raw.viewPolicy": "truncate"
+        "raw.budgetPolicy": "off",
+        "raw.maxInjectTokens": 0
       },
       "requires": []
     },
@@ -154,18 +182,34 @@
       "name": "A3-T",
       "gate": "P2",
       "label": "tuner truncation",
-      "description": "Same page memory as A3 with reduced page search limit (HINDSIGHT_PAGE_SEARCH_LIMIT=12) and truncated view (HINDSIGHT_TUNER_VIEW_POLICY=truncate pinned via TUNER_ENV_KEYS).",
+      "description": "Same page memory as A3 with the shipped governance pinned per arm: maxInjectTokens=2400, adaptive tiers 800/1400/2400, calibrated token accounting, truncate view, repeatPolicy=skip, verifyReminder=true, pageSearchLimit=12. This is the P2 truncation control.",
       "hypothesis": "Truncation lowers cost per solved node without lowering success versus native pages.",
       "env": {
         "HINDSIGHT_AUTO_INJECT": "pages",
         "HINDSIGHT_PAGE_SEARCH_LIMIT": "12",
-        "HINDSIGHT_TUNER_VIEW_POLICY": "truncate"
+        "HINDSIGHT_TUNER_MAX_INJECT_TOKENS": "2400",
+        "HINDSIGHT_TUNER_BUDGET_POLICY": "adaptive",
+        "HINDSIGHT_TUNER_BUDGET_TIERS": "800,1400,2400",
+        "HINDSIGHT_TUNER_TOKEN_MODE": "calibrated",
+        "HINDSIGHT_TUNER_VIEW_POLICY": "truncate",
+        "HINDSIGHT_TUNER_REPEAT_POLICY": "skip",
+        "HINDSIGHT_TUNER_VERIFY_REMINDER": "true"
       },
       "hint": "pages injection; truncate view",
       "tunerSettings": {
         "raw.autoInject": "pages",
         "raw.pageSearchLimit": 12,
-        "raw.viewPolicy": "truncate"
+        "raw.maxInjectTokens": 2400,
+        "raw.budgetPolicy": "adaptive",
+        "raw.budgetTiers": {
+          "light": 800,
+          "normal": 1400,
+          "deep": 2400
+        },
+        "raw.tokenBudgetMode": "calibrated",
+        "raw.viewPolicy": "truncate",
+        "raw.repeatPolicy": "skip",
+        "raw.verifyReminder": true
       },
       "requires": []
     },
@@ -173,19 +217,34 @@
       "name": "A3-V",
       "gate": "P2",
       "label": "Budgeted View",
-      "description": "Same page memory and page search limit as A3-T, spending the injection budget on scored facts via HINDSIGHT_TUNER_VIEW_POLICY=budgeted (pinned via TUNER_ENV_KEYS / lib/view.js) instead of clipping text.",
+      "description": "Same page memory, page search limit and governance as A3-T, with HINDSIGHT_TUNER_VIEW_POLICY=budgeted: the injection budget is spent on scored fact blocks (P36 evidence anchors, verifyReminder framing) instead of clipping text. This is the P2 treatment and must be compared against A3-T first.",
       "hypothesis": "Budgeted View reduces tokens per injection and improves cost per solved node versus both A3 and A3-T at equal success.",
       "env": {
         "HINDSIGHT_AUTO_INJECT": "pages",
         "HINDSIGHT_PAGE_SEARCH_LIMIT": "12",
+        "HINDSIGHT_TUNER_MAX_INJECT_TOKENS": "2400",
+        "HINDSIGHT_TUNER_BUDGET_POLICY": "adaptive",
+        "HINDSIGHT_TUNER_BUDGET_TIERS": "800,1400,2400",
+        "HINDSIGHT_TUNER_TOKEN_MODE": "calibrated",
         "HINDSIGHT_TUNER_VIEW_POLICY": "budgeted",
-        "HINDSIGHT_EVAL_HINT": "budgeted-view"
+        "HINDSIGHT_TUNER_REPEAT_POLICY": "skip",
+        "HINDSIGHT_TUNER_VERIFY_REMINDER": "true"
       },
       "hint": "pages injection; budgeted view policy",
       "tunerSettings": {
         "raw.autoInject": "pages",
         "raw.pageSearchLimit": 12,
-        "raw.viewPolicy": "budgeted"
+        "raw.maxInjectTokens": 2400,
+        "raw.budgetPolicy": "adaptive",
+        "raw.budgetTiers": {
+          "light": 800,
+          "normal": 1400,
+          "deep": 2400
+        },
+        "raw.tokenBudgetMode": "calibrated",
+        "raw.viewPolicy": "budgeted",
+        "raw.repeatPolicy": "skip",
+        "raw.verifyReminder": true
       },
       "requires": []
     },

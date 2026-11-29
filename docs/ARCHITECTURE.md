@@ -115,18 +115,30 @@ Arms `A0` no memory, `A1` handwritten conventions, `A2` Reflect, `A3` Pages. Pag
 and Recall budgets are reported separately; Component Map and shared/per-source
 ablations are run separately. Preregistered primary: **A3 vs A1**.
 
-Pass: cost or retries improve by **≥15%** with a paired 95% CI that excludes
-zero, and success is non-inferior. Stop: keep handwritten conventions + `R2`; no
-long-term memory expansion.
+Pass (enforced by `eval/gates.mjs`): MIDR(A3|A1) ≤ 5%; the paired success
+difference has a 95% CI low ≥ −2% (no meaningful degradation); Attempts to
+Success improves with a paired mean < 0 and p < 0.05; cost per solved node is
+recorded for both arms. Stop: keep handwritten conventions + `R2`; no long-term
+memory expansion.
 
 ### P2 — does selection beat truncation?
 
-Same frozen bank: `A3` native Pages, `A3-T` Pages + tuner truncation, `A3-V`
-Pages + Budgeted View. Ablate budget tiers, page count and repeat policy.
+Same frozen bank and the same pinned ceiling (`maxInjectTokens=2400`, adaptive
+tiers 800/1400/2400, calibrated accounting): `A3` native Pages with the governor
+off (upper bound), `A3-T` tuner truncation, `A3-V` Budgeted View with evidence
+anchors. Preregistered primary: **A3-V vs A3-T** (selection vs truncation at
+equal budget); secondary **A3-V vs A3** (same success without the unbounded
+payload). Ablate budget tiers, page count and repeat policy only on the
+screening set.
 
-Pass: full-node cost drops **≥10%** without success degradation, stable across
-tasks. Stop: if only injected tokens improve but task cost, retries or latency do
-not, selection is a cosmetic change — revert it to opt-in and keep truncation.
+Pass (enforced by `eval/gates.mjs`): MIDR(A3-V|A1) ≤ 5% and MIDR(A3-V|A3) ≤ 5%;
+success non-inferior vs A3-T (mean ≥ −2%) and no significant drop vs A3 (CI low
+≥ −2%); A3-V attempts below A3-T and no worse than A3; cost per solved node
+≥ 15% below A3 and ≤ 1.05× A3-T; completeness and a verified bank fingerprint
+recorded. Promotion additionally requires local MIDR(A3-V|A1) ≤ 5% on the two
+risk categories (`stale-trap`, `no-memory`). Any MIDR > 5% is a rollback, not an
+opt-in. Stop: if only injected tokens improve but task cost, retries or latency
+do not, selection is a cosmetic change — revert it to opt-in and keep truncation.
 
 ### P3 — are promoted facts trustworthy?
 
@@ -141,6 +153,20 @@ harm is low or the gate has no stable gain, do not build promotion.
 ### P4 — build infrastructure only for a proven need
 
 Only what P1–P3 showed cannot be delivered on the current backend.
+
+### Task taxonomy (P1/P2)
+
+Every task declares one of five prototypes (`eval/categories.mjs`), and the mix
+is preregistered so a task set cannot drift toward tasks where memory helps:
+`convention` 25%, `needle` 25%, `stale-trap` 20%, `multi-turn` 15%,
+`no-memory` 15%. `stale-trap` keeps superseded pages in the bank while the tree
+moved on; `no-memory` is a local fix that needs no history and measures the pure
+injection tax. The promotion gate requires local MIDR ≤ 5% on both, because a
+mean can improve while memory breaks tasks the model would otherwise solve.
+Screening tasks may tune thresholds; the confirmation set is frozen before the
+gate runs and `eval/leak.mjs` refuses shared checkouts/prompts and shared base
+commits across the two sets. `--strict-task-set` refuses a set with a missing
+category or a >10pp share drift.
 
 ## 5. Metrics
 
@@ -159,6 +185,11 @@ Guardrails and efficiency:
 - Memory Precision: manual audit of promoted facts and whether their evidence
   covers the claim.
 - False Fact Adoption: downstream tasks that act on a wrong promoted fact.
+- **Memory-Induced Degradation Rate (MIDR)** — over shared confirmation tasks,
+  `MIDR(M|B) = Σ_i 1[y_B_i > y_M_i]·(y_B_i − y_M_i) / Σ_i y_B_i`, where `y` is the
+  per-task success rate. It is the share of baseline-solved tasks the memory arm
+  broke, weighted by how much; the gate ceiling is 5% overall and per risk
+  category.
 
 Statistics are task-level and paired, with a preregistered primary comparison,
 stratified/clustered bootstrap and reported confidence intervals. Memory
@@ -224,9 +255,13 @@ changing the memory backend.
   support; when no capability endpoint exists it returns `ok: false` rather than
   inventing a capability.
 - **P39 — MIDR gate and generalization check.** `memoryValue()` reports MIDR
-  (memory-induced degradation rate) as the share of shared tasks whose success
-  rate falls below the baseline. `memoryGate()` defaults to a 5% ceiling and the
-  A/B report fails the gate above it. `generalizationCheck()` warns when tasks
+  (memory-induced degradation rate) as the weighted share of baseline-solved
+  success the memory arm destroyed —
+  `Σ 1[y_B > y_M]·(y_B − y_M) / Σ y_B` over shared tasks, with `midrTasks` keeping
+  the plain regressed-task share for readers. Weighting matters once a task has
+  several repeats: breaking one repeat of a task the baseline half-solved is not
+  the same harm as breaking a task it always solved. `memoryGate()` defaults to
+  a 5% ceiling and the A/B report fails the gate above it. `generalizationCheck()` warns when tasks
   have no training/held-out split or when the experiment covers only one agent
   family, so a tuned harness cannot claim broad generalization from one model.
 - **Deadline split.** One deadline cannot serve three different reads: a page
@@ -251,6 +286,7 @@ changing the memory backend.
 | 0.19 | Oracle fact promotion, conflict detection, rollback/audit | after P3 confirms harm |
 | 0.20 | evidence-anchored selection, snapshot declarations, fresh eval banks/capability probe, MIDR + generalization gates | after the corresponding A/B gates |
 | 0.21 | budgeted/provenanced cross-project preferences, generated config docs, browser/host contract snapshots, optional advisory rubric scoring | must (drift and UI-contract guards); rubric after a preregistered analysis plan |
+| 0.22 | P1/P2 protocol tooling: task taxonomy, frozen screening/confirmation templates, weighted MIDR, `eval/gates.mjs` promote/opt-in/rollback | must (protocol and gate correctness); promotion itself only after the gates pass on real runs |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and

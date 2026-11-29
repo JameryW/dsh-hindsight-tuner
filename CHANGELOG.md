@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.22.0
+
+- **P1/P2 evidence protocol with a hard promotion gate** (`eval/categories.mjs`,
+  `eval/tasks.screening.json`, `eval/tasks.confirm.json`, `eval/gates.mjs`,
+  `eval/gates.selftest.mjs`, `eval/prices.json`, `eval/arms.example.json`,
+  `eval/ab.mjs`, `eval/README.md`, `docs/ARCHITECTURE.md`): the two causal
+  questions now have a runnable protocol instead of prose. P1 asks whether
+  memory beats handwritten conventions (`A3` vs `A1`); P2 asks whether Budgeted
+  View beats truncation at the same pinned budget (`A3-V` vs `A3-T`, with
+  unbounded `A3` as the upper bound). Tasks declare one of five preregistered
+  prototypes (`convention` 25%, `needle` 25%, `stale-trap` 20%, `multi-turn`
+  15%, `no-memory` 15%); `auditCategoryBalance()` reports drift, and
+  `--strict-task-set` refuses a confirmation set that misses a category or
+  drifts more than 10pp. `eval/tasks.screening.json` (12 tasks) and
+  `eval/tasks.confirm.json` (20 tasks) are committed templates whose
+  `${DSH_EVAL_FIXTURE_ROOT}/...` cwds are expanded from the environment, so one
+  file works on any machine once the fixture checkouts exist.
+- **First-class arm pinning and protocol baselines** (`index.js`,
+  `eval/agents/openai-compatible.mjs`, `eval/arms.example.json`): a new
+  `HINDSIGHT_TUNER_BUDGET_TIERS` env key (`parseTierEnv`, accepting
+  `800,1400,2400` or JSON) lets an arm pin the governor's tier table without
+  editing the shared config. `A3` now runs with the governor off
+  (`maxInjectTokens=0`), `A3-T`/`A3-V` pin the full shipped governance
+  (2400 ceiling, adaptive 800/1400/2400, calibrated accounting,
+  truncate/budgeted view, repeat skip, verify reminder, page limit), and the P2
+  preregistered primary is now `A3-V:A3-T`. `eval/ab.mjs` gains
+  `--memory-baseline <arm>` (the report's MIDR block compares against `A1` for
+  P1 or `A3` for P2), `--strict-task-set`, a `categories` audit block in every
+  report, and env-expanded `cwd`/`checkCwd`.
+- **`eval/gates.mjs` — promote / opt-in / rollback** (`eval/gates.mjs`,
+  `eval/gates.selftest.mjs`): applies the P1/P2 table to completed JSON reports.
+  P1: MIDR(A3|A1) <= 5%, paired success CI low >= -2%, attempts improved
+  (mean < 0, p < 0.05), cost recorded, completeness and fingerprint. P2 adds
+  MIDR vs A3 and against A1, success non-inferiority vs A3-T and no significant
+  drop vs A3, attempts below A3-T and no worse than A3, cost per solved node
+  >= 15% below A3 and <= 1.05x A3-T, verified fingerprint, and per-category
+  MIDR <= 5% on `stale-trap` and `no-memory` for promotion. Any MIDR above the
+  ceiling is a rollback; a missing or user-visible check is opt-in. The offline
+  `gates.selftest.mjs` drives synthetic reports through the real `evaluate()`
+  path and asserts each check flips where it should, plus the CLI exit codes.
+- **Weighted MIDR, one definition** (`eval/stats.mjs`, `eval/gates.mjs`,
+  `eval/README.md`, `docs/ARCHITECTURE.md`): MIDR is now the protocol's weighted
+  definition, `Σ 1[y_B > y_M]·(y_B − y_M) / Σ y_B` over shared tasks, so breaking
+  one repeat of a task the baseline half-solved no longer weighs like breaking a
+  task it always solved; `midrTasks` keeps the plain regressed-task share for
+  readers, and single-attempt runs make the two identical. The gate fixtures were
+  rebuilt for the weighted definition (6% pooled, 6.7% stale-trap slices).
+- **Price table and evaluation docs**: `eval/prices.json` provides
+  cache-adjusted per-million-token prices for USD cost metrics (replace with the
+  model actually used), and `eval/README.md` documents the arm matrix, taxonomy,
+  screening/confirmation split, gate table, MIDR formula, decision rules, prices
+  and the full command sequence.
+- **CI**: the workflow runs `node eval/gates.selftest.mjs` next to the existing
+  harness self-test and dry-run, so a broken promotion gate fails a PR.
+
 ## 0.21.0
 
 - **Cross-project preferences are budgeted, tagged, and capped**

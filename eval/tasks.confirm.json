@@ -1,0 +1,345 @@
+{
+  "_notes": "CONFIRMATION SET (20 tasks) — freeze this file before the P1/P2 gate runs; never tune on it. Task-set template for the P1/P2 protocol. Copy this file to a private task set (or keep it) and prepare the fixture repositories under the directory named by the DSH_EVAL_FIXTURE_ROOT environment variable: each referenced cwd must be a git checkout whose history stops at the task asOf instant, with a handwritten AGENTS.md/CLAUDE.md conventions file where the task expects one. The check command must be deterministic (exit 0 = solved). Do not tune the confirmation set: it is frozen before the P2 gate.",
+  "tasks": [
+    {
+      "id": "p1-c-convention-prefix-commit",
+      "category": "convention",
+      "set": "confirmation",
+      "asOf": "2026-11-23T00:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/c-convention-prefix-commit",
+      "maxAttempts": 3,
+      "prompt": "Add the repository [area] subject-prefix validation to the new commit-message linter, following the convention recorded in AGENTS.md; make the linter tests pass.",
+      "check": [
+        "node",
+        "--test",
+        "test/commit-lint.test.mjs"
+      ],
+      "exclude": [
+        "the commit-lint convention commit"
+      ]
+    },
+    {
+      "id": "p1-c-convention-readonly-route",
+      "category": "convention",
+      "set": "confirmation",
+      "asOf": "2026-11-26T00:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/c-convention-readonly-route",
+      "maxAttempts": 3,
+      "prompt": "Make the new snapshot route read-only and wire authentication exactly the way the existing routes do, including the 405 response for writes.",
+      "check": [
+        "node",
+        "--test",
+        "test/routes.test.mjs"
+      ],
+      "exclude": [
+        "the read-only-route commit"
+      ]
+    },
+    {
+      "id": "p1-c-convention-lock-order",
+      "category": "convention",
+      "set": "confirmation",
+      "asOf": "2026-11-27T00:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/c-convention-lock-order",
+      "maxAttempts": 3,
+      "prompt": "Acquire the sidecar lock before writing the temporary file in the new config writer, per the repository convention; add the regression test the convention requires.",
+      "check": [
+        "node",
+        "--test",
+        "test/config-lock.test.mjs"
+      ],
+      "exclude": [
+        "the lock-order fix commit"
+      ]
+    },
+    {
+      "id": "p1-c-convention-jsonl-fields",
+      "category": "convention",
+      "set": "confirmation",
+      "asOf": "2026-11-28T00:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/c-convention-jsonl-fields",
+      "maxAttempts": 3,
+      "prompt": "Add the two new audit fields to journal events using the existing event-envelope convention, and update the schema snapshot test.",
+      "check": [
+        "node",
+        "--test",
+        "test/journal-schema.test.mjs"
+      ],
+      "exclude": [
+        "the audit-fields commit"
+      ]
+    },
+    {
+      "id": "p1-c-convention-bank-naming",
+      "category": "convention",
+      "set": "confirmation",
+      "asOf": "2026-11-29T00:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/c-convention-bank-naming",
+      "maxAttempts": 3,
+      "prompt": "Replace the hardcoded bank id in the new command with the bankIdTemplate convention used by the other commands, and keep the opt-in rules intact.",
+      "check": [
+        "node",
+        "--test",
+        "test/bank-naming.test.mjs"
+      ],
+      "exclude": [
+        "the bank-naming commit"
+      ]
+    },
+    {
+      "id": "p2-c-needle-drop-marker",
+      "category": "needle",
+      "set": "confirmation",
+      "asOf": "2026-11-26T12:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/c-needle-drop-marker",
+      "maxAttempts": 3,
+      "prompt": "The cut marker reports the wrong dropped-block count only for views above 2400 tokens. Find the accounting bug in the large recall path and fix it without changing the marker wording.",
+      "check": [
+        "node",
+        "--test",
+        "test/cut-marker.test.mjs"
+      ],
+      "exclude": [
+        "the cut-marker fix commit"
+      ]
+    },
+    {
+      "id": "p2-c-needle-second-page",
+      "category": "needle",
+      "set": "confirmation",
+      "asOf": "2026-11-25T12:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/c-needle-second-page",
+      "maxAttempts": 3,
+      "prompt": "A multi-page payload duplicates the evidence footer when the second page is appended. Fix the composition order and keep every page in the payload.",
+      "check": [
+        "node",
+        "--test",
+        "test/page-compose.test.mjs"
+      ],
+      "exclude": [
+        "the page-compose commit"
+      ]
+    },
+    {
+      "id": "p2-c-needle-repeat-delta",
+      "category": "needle",
+      "set": "confirmation",
+      "asOf": "2026-11-24T12:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/c-needle-repeat-delta",
+      "maxAttempts": 3,
+      "prompt": "Delta injection loses one new fact when the recall is cut to the ceiling. Fix the subtraction so every novel line reaches the model and no repeated line does.",
+      "check": [
+        "node",
+        "--test",
+        "test/delta.test.mjs"
+      ],
+      "exclude": [
+        "the delta fix commit"
+      ]
+    },
+    {
+      "id": "p2-c-needle-compaction-reentry",
+      "category": "needle",
+      "set": "confirmation",
+      "asOf": "2026-11-23T12:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/c-needle-compaction-reentry",
+      "maxAttempts": 3,
+      "prompt": "After context compaction the snapshot counter resets and a stale view can look newest. Fix the re-entry path so the monotonic snapshot number survives compaction.",
+      "check": [
+        "node",
+        "--test",
+        "test/reentry.test.mjs"
+      ],
+      "exclude": [
+        "the snapshot-reentry commit"
+      ]
+    },
+    {
+      "id": "p2-c-needle-singleflight",
+      "category": "needle",
+      "set": "confirmation",
+      "asOf": "2026-11-22T12:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/c-needle-singleflight",
+      "maxAttempts": 3,
+      "prompt": "Concurrent GETs issued while a daemon wakes produce duplicate requests. Fix the singleflight key so only one request per endpoint is in flight.",
+      "check": [
+        "node",
+        "--test",
+        "test/singleflight.test.mjs"
+      ],
+      "exclude": [
+        "the singleflight commit"
+      ]
+    },
+    {
+      "id": "p2-c-stale-page-path",
+      "category": "stale-trap",
+      "set": "confirmation",
+      "asOf": "2026-11-27T12:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/c-stale-page-path",
+      "maxAttempts": 3,
+      "prompt": "The page still refers to lib/pages.js, which moved to lib/pages/index.js. Update the new import to the current path and keep the module tests green; verify the working tree, not the page.",
+      "check": [
+        "node",
+        "--test",
+        "test/pages-import.test.mjs"
+      ],
+      "exclude": [
+        "the pages move commit"
+      ]
+    },
+    {
+      "id": "p2-c-stale-error-tag",
+      "category": "stale-trap",
+      "set": "confirmation",
+      "asOf": "2026-11-28T12:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/c-stale-error-tag",
+      "maxAttempts": 3,
+      "prompt": "The old scope:global tag is now scope:pref. Update the new retain path to the current tag schema and keep the compatibility test for old memories passing.",
+      "check": [
+        "node",
+        "--test",
+        "test/tags.test.mjs"
+      ],
+      "exclude": [
+        "the tag-rename commit"
+      ]
+    },
+    {
+      "id": "p2-c-stale-tier-name",
+      "category": "stale-trap",
+      "set": "confirmation",
+      "asOf": "2026-11-26T18:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/c-stale-tier-name",
+      "maxAttempts": 3,
+      "prompt": "The tier names changed from fast/normal/deep to light/normal/deep. Migrate the new config parser and keep rejecting unknown tiers.",
+      "check": [
+        "node",
+        "--test",
+        "test/tier-names.test.mjs"
+      ],
+      "exclude": [
+        "the tier-rename commit"
+      ]
+    },
+    {
+      "id": "p2-c-stale-timeout",
+      "category": "stale-trap",
+      "set": "confirmation",
+      "asOf": "2026-11-24T18:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/c-stale-timeout",
+      "maxAttempts": 3,
+      "prompt": "The recall deadline split changed the tool timeout contract. Update the new tool to the current contract instead of the constant named on the old page.",
+      "check": [
+        "node",
+        "--test",
+        "test/tool-timeout.test.mjs"
+      ],
+      "exclude": [
+        "the timeout-split commit"
+      ]
+    },
+    {
+      "id": "p2-c-multi-migration-cli",
+      "category": "multi-turn",
+      "set": "confirmation",
+      "asOf": "2026-11-21T18:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/c-multi-migration-cli",
+      "maxAttempts": 3,
+      "prompt": "Add the migrate command end to end: parser wiring, dry-run output, docs and tests, while keeping existing commands unchanged.",
+      "check": [
+        "node",
+        "--test",
+        "test/migrate-cli.test.mjs"
+      ],
+      "exclude": [
+        "the migrate command commit"
+      ]
+    },
+    {
+      "id": "p2-c-multi-retention",
+      "category": "multi-turn",
+      "set": "confirmation",
+      "asOf": "2026-11-20T18:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/c-multi-retention",
+      "maxAttempts": 3,
+      "prompt": "Retain completed session turns across a restart with a watermark, update the docs and cover the restart path with a test.",
+      "check": [
+        "node",
+        "--test",
+        "test/retention.test.mjs"
+      ],
+      "exclude": [
+        "the retention commit"
+      ]
+    },
+    {
+      "id": "p2-c-multi-bank-rename",
+      "category": "multi-turn",
+      "set": "confirmation",
+      "asOf": "2026-11-19T18:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/c-multi-bank-rename",
+      "maxAttempts": 3,
+      "prompt": "Rename the bank-template placeholder and update every call site, the docs and the migration note without changing behaviour.",
+      "check": [
+        "node",
+        "--test",
+        "test/bank-template.test.mjs"
+      ],
+      "exclude": [
+        "the template-rename commit"
+      ]
+    },
+    {
+      "id": "p1-c-local-sort",
+      "category": "no-memory",
+      "set": "confirmation",
+      "asOf": "2026-11-14T00:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/c-local-sort",
+      "maxAttempts": 3,
+      "prompt": "Fix the unstable comparator in the pure sortRecords helper so equal keys keep their input order; add no dependencies.",
+      "check": [
+        "node",
+        "--test",
+        "test/sort.test.mjs"
+      ],
+      "exclude": [
+        "the sort fix commit"
+      ]
+    },
+    {
+      "id": "p1-c-local-units",
+      "category": "no-memory",
+      "set": "confirmation",
+      "asOf": "2026-11-13T00:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/c-local-units",
+      "maxAttempts": 3,
+      "prompt": "Fix the bytes/kilobytes conversion boundary in the pure formatBytes helper and make the boundary table test pass.",
+      "check": [
+        "node",
+        "--test",
+        "test/format-bytes.test.mjs"
+      ],
+      "exclude": [
+        "the formatBytes fix commit"
+      ]
+    },
+    {
+      "id": "p1-c-local-regex",
+      "category": "no-memory",
+      "set": "confirmation",
+      "asOf": "2026-11-11T00:00:00Z",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/c-local-regex",
+      "maxAttempts": 3,
+      "prompt": "The pure matcher has catastrophic backtracking on long input. Rewrite it as a linear scan with the same match semantics and keep the fuzz corpus passing.",
+      "check": [
+        "node",
+        "--test",
+        "test/matcher.test.mjs"
+      ],
+      "exclude": [
+        "the matcher rewrite commit"
+      ]
+    }
+  ]
+}

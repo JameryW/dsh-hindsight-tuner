@@ -45,5 +45,7 @@ jobs:
           node test/fixes.mjs
       - name: A/B harness self-test
         run: node eval/selftest.mjs
+      - name: A/B promotion gates self-test
+        run: node eval/gates.selftest.mjs
       - name: A/B harness dry-run check
         run: node eval/ab.mjs --tasks eval/tasks.example.json --arms A3,A0 --primary A3:A0 --dry-run
