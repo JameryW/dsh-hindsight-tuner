@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.30.0
+
+- **Trace durability — bounded multi-segment retention + coverage-aware outcome
+  loading** (`lib/observability/trace.js`, `eval/outcomes.mjs`,
+  `eval/agents/openai-compatible.mjs`, `test/observability.mjs`,
+  `test/outcomes.mjs`): v0.29 could join decision traces to eval outcomes, but
+  the writer kept only one 1 MB rotated segment, so longer experiments silently
+  lost the oldest evidence. v0.30 makes both retention and loading bounded and
+  explicit, without changing decisions, gates or the observational caveats:
+  - **Writer.** `createDecisionTraceWriter` keeps the active
+    `decisions.jsonl` plus `maxSegments` rotated segments
+    (`DEFAULT_TRACE_MAX_SEGMENTS=5`, `MAX_TRACE_SEGMENTS=10`, internal option;
+    no new config key). Rotation deletes `.maxSegments`, shifts
+    `.maxSegments-1 → .maxSegments` … `.1 → .2`, then active → `.1`, bounding
+    disk at ~5 MB by default (≤10 MB at the clamp). Moves are rename-first with
+    a Windows unlink+retry fallback; a failed move never throws or drops active
+    rows, and the next flush retries. `writer.read({limit})` reads all segments
+    oldest-first under a byte budget and returns the newest rows.
+  - **Coverage-aware loader.** `eval/outcomes.mjs` discovers active + `.1`…`.9`
+    (gaps tolerated), reads oldest-first, caps each segment at 1 MB and the
+    whole read at 10 MB, keeping the newest contiguous window because the join
+    is newest-N. `segments: {read, available, truncated}` is explicit;
+    truncation (budget eviction or a cut segment tail) warns on stderr instead
+    of silently shrinking the join, and `summarizeOutcomes` reports a
+    `traces {loaded, segments, skippedLines}` coverage block in text and JSON.
+  - **Session ids.** The in-process eval agent now uses
+    `eval-<ms>-<random hex>`, removing same-millisecond collisions that made
+    traces ambiguous; multi-turn sessions can still yield multiple traces and
+    remain deliberately ambiguous rather than guessed.
+  - **Honest limits.** Retention is a bounded recent-evidence window, not an
+    archive: old traces are evicted by design. A crash during a shift can lose
+    one older rotated segment (acknowledged active rows are never dropped; torn
+    tails are ignored). Budget truncation drops the oldest traces first and is
+    surfaced via `segments`/stderr. The loader reads at most nine segments while
+    the writer can internally be configured to ten, so a custom
+    `maxSegments: 10` writer could create a `.10` the loader ignores — the
+    shipped default is five. No gate, scoring, join semantics or
+    `counterfactual:false` claim changed.
+- **Tests/docs.** `test/observability.mjs` grows to 26 checks (multi-segment
+  rotation/eviction, oldest-first read with limit, `maxSegments:1`, clamp table,
+  robust reads) and `test/outcomes.mjs` to 29 checks (multi-segment ordering,
+  gaps, injected byte-budget truncation, `.9`/`.10` boundary, coverage
+  determinism). ARCHITECTURE §18 + 0.30 roadmap, README/eval README retention
+  and coverage notes, version pins 0.30.0.
+
 ## 0.29.0
 
 - **Outcome attribution (observational)** (`eval/trace-capture.mjs` new,

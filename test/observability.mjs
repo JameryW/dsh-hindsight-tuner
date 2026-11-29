@@ -18,7 +18,7 @@
  */
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -46,6 +46,8 @@ const {
   DECISION_ACTIONS,
   DECISION_TRACE_SCHEMA,
   DECISIONS_FILE,
+  DEFAULT_TRACE_MAX_SEGMENTS,
+  MAX_TRACE_SEGMENTS,
   POLICY_VERSION,
   createDecisionTraceWriter,
   decisionTraceEnabled,
@@ -526,6 +528,98 @@ check('the writer rotates to .1 at maxBytes and read spans both segments', () =>
   assert.ok(existsSync(`${writer.file}.1`), 'the oversized segment was rotated')
   assert.deepEqual(writer.read({ limit: 10 }).map((row) => row.traceId), ids, 'read keeps oldest-first across segments')
   assert.deepEqual(writer.read({ limit: 2 }).map((row) => row.traceId), ids.slice(-2))
+  writer.close()
+})
+
+/** Record `count` traces in one buffered batch and flush (one rotation per call). */
+function flushBatch(writer, prefix, count = 2) {
+  const ids = []
+  for (let index = 0; index < count; index += 1) {
+    const trace = traceInput({ sessionId: `${prefix}-${index}` })
+    ids.push(trace.traceId)
+    assert.equal(writer.record(trace), true)
+  }
+  writer.flush()
+  return ids
+}
+
+check('the writer keeps maxSegments rotated segments and evicts the oldest', () => {
+  const dir = join(scratch, 'writer-rotate-3')
+  const writer = createDecisionTraceWriter({ dir, maxBytes: 64, maxSegments: 3 })
+  assert.equal(writer.maxSegments, 3)
+  // Five flushes with maxBytes 64: each flush rotates first, so the active file
+  // holds the batch just written and `.1`..`.3` hold the three before it.
+  const batches = []
+  for (let batch = 0; batch < 5; batch += 1) batches.push(flushBatch(writer, `seg-${batch}`))
+  assert.ok(existsSync(`${writer.file}.1`), '.1 exists')
+  assert.ok(existsSync(`${writer.file}.2`), '.2 exists')
+  assert.ok(existsSync(`${writer.file}.3`), '.3 exists')
+  assert.equal(existsSync(`${writer.file}.4`), false, 'no segment beyond maxSegments')
+  const retained = batches.slice(-4).flat()
+  assert.deepEqual(
+    writer.read({ limit: 100 }).map((row) => row.traceId),
+    retained,
+    'read returns oldest-first across .3/.2/.1/active with the oldest batch evicted',
+  )
+  // The first batch must be gone everywhere, including from the oldest segment.
+  assert.equal(readFileSync(writer.file, 'utf8').includes(batches[0][0]), false)
+  assert.equal(readFileSync(`${writer.file}.3`, 'utf8').includes(batches[0][0]), false, 'oldest segment was evicted, not merely shifted')
+  assert.equal(readFileSync(`${writer.file}.1`, 'utf8').includes(batches[3][0]), true, '.1 holds the newest rotated batch')
+  assert.equal(readFileSync(writer.file, 'utf8').includes(batches[4][0]), true, 'the active file holds the current batch')
+  assert.deepEqual(writer.read({ limit: 3 }).map((row) => row.traceId), retained.slice(-3), 'limit keeps the newest rows')
+  assert.deepEqual(writer.read({ limit: 0 }).map((row) => row.traceId), retained, 'an invalid limit falls back to the default')
+  writer.close()
+})
+
+check('maxSegments:1 retains only the .1 segment', () => {
+  const dir = join(scratch, 'writer-rotate-1')
+  const writer = createDecisionTraceWriter({ dir, maxBytes: 64, maxSegments: 1 })
+  assert.equal(writer.maxSegments, 1)
+  const batches = []
+  for (let batch = 0; batch < 3; batch += 1) batches.push(flushBatch(writer, `single-${batch}`))
+  assert.ok(existsSync(`${writer.file}.1`))
+  assert.equal(existsSync(`${writer.file}.2`), false, 'maxSegments 1 keeps exactly one rotated segment')
+  assert.deepEqual(writer.read({ limit: 10 }).map((row) => row.traceId), [...batches[1], ...batches[2]])
+  assert.equal(writer.read({ limit: 10 }).some((row) => batches[0].includes(row.traceId)), false, 'the oldest batch is evicted')
+  writer.close()
+})
+
+check('maxSegments is clamped 1..10 and defaults for invalid values', () => {
+  const dir = join(scratch, 'writer-segment-clamp')
+  const cases = [
+    [undefined, DEFAULT_TRACE_MAX_SEGMENTS],
+    [{}, DEFAULT_TRACE_MAX_SEGMENTS],
+    [{ maxSegments: 3 }, 3],
+    [{ maxSegments: 0 }, 1],
+    [{ maxSegments: -7 }, 1],
+    [{ maxSegments: MAX_TRACE_SEGMENTS + 5 }, MAX_TRACE_SEGMENTS],
+    [{ maxSegments: 2.5 }, DEFAULT_TRACE_MAX_SEGMENTS],
+    [{ maxSegments: '3' }, DEFAULT_TRACE_MAX_SEGMENTS],
+    [{ maxSegments: null }, DEFAULT_TRACE_MAX_SEGMENTS],
+  ]
+  cases.forEach(([option, expected], index) => {
+    const writer = createDecisionTraceWriter({ dir: join(dir, `case-${index}`), ...(option ?? {}) })
+    assert.equal(writer.maxSegments, expected, `maxSegments ${JSON.stringify(option)} -> ${expected}`)
+    writer.close()
+  })
+  assert.equal(DEFAULT_TRACE_MAX_SEGMENTS, 5)
+  assert.equal(MAX_TRACE_SEGMENTS, 10)
+})
+
+check('read never throws on a missing, torn or unreadable segment', () => {
+  const dir = join(scratch, 'writer-read-robust')
+  const writer = createDecisionTraceWriter({ dir, maxBytes: 64, maxSegments: 3 })
+  const ids = flushBatch(writer, 'robust')
+  // A missing segment (the default state) and an unreadable segment must both be
+  // skipped rather than turn a status/outcome read into an exception.
+  assert.deepEqual(writer.read({ limit: 5 }).map((row) => row.traceId), ids)
+  mkdirSync(`${writer.file}.2`, { recursive: true })
+  appendFileSync(`${writer.file}.1`, '{"torn":\n')
+  const rows = writer.read({ limit: 5 })
+  assert.deepEqual(rows.map((row) => row.traceId), ids, 'torn lines and unreadable segments are ignored')
+  assert.equal(writer.record(traceInput({ sessionId: 'robust-after' })), true)
+  writer.flush()
+  assert.doesNotThrow(() => writer.read({ limit: 50 }))
   writer.close()
 })
 

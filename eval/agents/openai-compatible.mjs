@@ -13,6 +13,7 @@
  */
 
 import { spawnSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -488,7 +489,14 @@ export async function runOpenAiCompatibleAgent({
 
     const { handlers, tools: registeredTools, disposers } = buildInProcessHarness(env)
     const memoryActive = isArmMemoryActive(env)
-    const session = { header: { id: `eval-${Date.now()}`, cwd: rootDir, origin: 'main' }, events: [] }
+    // A random suffix avoids the same-millisecond collision that two in-process
+    // attempts could otherwise produce, which would make their decision traces
+    // ambiguous in the offline outcome join. The id stays inside the safe
+    // `^eval-[A-Za-z0-9._:-]{1,120}$` pattern used by trace capture.
+    const session = {
+      header: { id: `eval-${Date.now()}-${randomBytes(3).toString('hex')}`, cwd: rootDir, origin: 'main' },
+      events: [],
+    }
 
     try {
       let userMessages = [{ role: 'user', content: effectivePrompt }]

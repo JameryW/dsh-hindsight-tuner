@@ -702,13 +702,18 @@ node eval/outcomes.mjs --report experiments/p2.json --json --out experiments/p2-
 
 The join attributes a row only when its session has exactly one trace; duplicate
 sessions are reported as ambiguous (never guessed) and rows without a session id
-are listed as unjoined. Output groups success, attempts, tokens, cost and
-duration by arm × action, but it is **descriptive only**: with propensity fixed
-at 1 and no randomized assignment it cannot identify off-policy/causal effects,
-it is not a promotion gate, and the output says `counterfactual:false`. Capture
-works only for the in-process openai-compatible preset — the default `claude`
-CLI emits no session id, so its rows stay unjoined. See
-[eval/README.md](eval/README.md) for the capture/join details and caveats.
+are listed as unjoined. Session ids carry a random suffix, so two attempts cannot
+collide in the same millisecond. Traces are retained as the active file plus up
+to five rotated 1 MB segments (~5 MB default), and the loader reads a bounded
+older window, reporting `segments {read, available, truncated}` (a truncated read
+warns on stderr rather than silently shrinking the join). Output groups success,
+attempts, tokens, cost and duration by arm × action, but it is **descriptive
+only**: with propensity fixed at 1 and no randomized assignment it cannot
+identify off-policy/causal effects, it is not a promotion gate, and the output
+says `counterfactual:false`. Capture works only for the in-process
+openai-compatible preset — the default `claude` CLI emits no session id, so its
+rows stay unjoined. See [eval/README.md](eval/README.md) for the capture/join
+details and caveats.
 
 ## Verifying a restart
 

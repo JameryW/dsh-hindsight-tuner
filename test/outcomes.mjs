@@ -4,11 +4,13 @@
  *
  * What this pins:
  *
- * - `loadDecisionTraces()`: a directory (`decisions.jsonl.1` + active, oldest
- *   first), a single JSONL file, `limit` keeping the newest N, tolerant parsing
+ * - `loadDecisionTraces()`: a directory's bounded rotation window
+ *   (`decisions.jsonl.9` ... `.1` + active, oldest first, gaps tolerated), a
+ *   single JSONL file, `limit` keeping the newest N, tolerant parsing
  *   (torn/malformed lines counted, schema-invalid traces skipped with reasons),
- *   actionable failures for a missing path / empty trace directory, and the
- *   1 MB per-segment read bound.
+ *   actionable failures for a missing path / empty trace directory, the 1 MB
+ *   per-segment cap and the overall read budget with explicit
+ *   `segments:{read,available,truncated}` coverage.
  * - `joinAttempts()`: a unique trace attaches exactly
  *   `{traceId, action, viewId, propensity, policyVersion}` without mutating the
  *   report rows or traces; rows with a sessionId but no trace are counted as
@@ -33,7 +35,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
@@ -51,6 +53,8 @@ delete process.env.HINDSIGHT_TUNER_DECISION_TRACE
 const {
   DEFAULT_TRACE_LIMIT,
   MAX_TRACE_SEGMENT_BYTES,
+  MAX_TRACE_SEGMENTS,
+  MAX_TRACE_TOTAL_BYTES,
   OUTCOMES_SCHEMA,
   formatOutcomesText,
   joinAttempts,
@@ -184,6 +188,7 @@ check('loadDecisionTraces reads a directory oldest-first across .1 and active, k
   assert.equal(loaded.skipped, 0)
   assert.deepEqual(loaded.errors, [])
   assert.equal(loaded.path, resolve(dir))
+  assert.deepEqual(loaded.segments, { read: 2, available: 2, truncated: false })
   const limited = loadDecisionTraces({ path: dir, limit: 2 })
   assert.deepEqual(limited.traces.map((trace) => trace.traceId), [second.traceId, third.traceId])
   assert.equal(DEFAULT_TRACE_LIMIT, 5000)
@@ -199,6 +204,7 @@ check('loadDecisionTraces reads one JSONL file directly', () => {
   assert.equal(loaded.traces.length, 1)
   assert.equal(loaded.traces[0].traceId, trace.traceId)
   assert.equal(loaded.path, resolve(file))
+  assert.deepEqual(loaded.segments, { read: 1, available: 1, truncated: false })
 })
 
 check('loadDecisionTraces counts torn and malformed lines without failing', () => {
@@ -213,6 +219,7 @@ check('loadDecisionTraces counts torn and malformed lines without failing', () =
   assert.equal(loaded.skipped, 2)
   assert.equal(loaded.errors.length, 2)
   assert.match(loaded.errors.join('\n'), /torn or malformed JSON line/)
+  assert.deepEqual(loaded.segments, { read: 1, available: 1, truncated: false })
 })
 
 check('loadDecisionTraces skips schema-invalid traces and reports why', () => {
@@ -237,12 +244,14 @@ check('loadDecisionTraces fails actionably for a missing path or an empty trace 
   assert.equal(missing.ok, false)
   assert.match(missing.errors.join('\n'), /not found or unreadable/)
   assert.deepEqual(missing.traces, [])
+  assert.deepEqual(missing.segments, { read: 0, available: 0, truncated: false })
 
   const emptyDir = uniqueDir('empty-traces')
   const empty = loadDecisionTraces({ path: emptyDir })
   assert.equal(empty.ok, false)
   assert.match(empty.errors.join('\n'), /no decision traces found/)
   assert.match(empty.errors.join('\n'), /capture traces with --trace-dir/)
+  assert.deepEqual(empty.segments, { read: 0, available: 0, truncated: false })
 })
 
 check('loadDecisionTraces bounds each segment to 1 MB', () => {
@@ -259,6 +268,97 @@ check('loadDecisionTraces bounds each segment to 1 MB', () => {
   assert.equal(loaded.ok, true)
   assert.deepEqual(loaded.traces.map((trace) => trace.sessionId), ['eval-bounded-1'])
   assert.equal(loaded.skipped, 1, 'the line cut by the 1 MB bound is counted as torn')
+  assert.deepEqual(
+    loaded.segments,
+    { read: 1, available: 1, truncated: true },
+    'a segment over the per-segment cap reports truncation instead of silently dropping its tail',
+  )
+})
+
+check('loadDecisionTraces reads .1/.2/.3 oldest-first and keeps the newest limit', () => {
+  const seg3 = makeTrace({ sessionId: 'eval-seg-3' })
+  const seg2 = makeTrace({ sessionId: 'eval-seg-2' })
+  const seg1 = makeTrace({ sessionId: 'eval-seg-1' })
+  const active = makeTrace({ sessionId: 'eval-seg-0' })
+  const dir = uniqueDir('traces/multiseg')
+  writeFileSync(join(dir, 'decisions.jsonl.3'), `${JSON.stringify(seg3)}\n`, 'utf8')
+  writeFileSync(join(dir, 'decisions.jsonl.2'), `${JSON.stringify(seg2)}\n`, 'utf8')
+  writeFileSync(join(dir, 'decisions.jsonl.1'), `${JSON.stringify(seg1)}\n`, 'utf8')
+  writeFileSync(join(dir, 'decisions.jsonl'), `${JSON.stringify(active)}\n`, 'utf8')
+  const loaded = loadDecisionTraces({ path: dir })
+  assert.deepEqual(
+    loaded.traces.map((trace) => trace.sessionId),
+    ['eval-seg-3', 'eval-seg-2', 'eval-seg-1', 'eval-seg-0'],
+    'segments concatenate oldest-first',
+  )
+  assert.deepEqual(loaded.segments, { read: 4, available: 4, truncated: false })
+  const newest = loadDecisionTraces({ path: dir, limit: 2 })
+  assert.deepEqual(newest.traces.map((trace) => trace.sessionId), ['eval-seg-1', 'eval-seg-0'])
+})
+
+check('loadDecisionTraces tolerates gaps in the rotated segments', () => {
+  const seg3 = makeTrace({ sessionId: 'eval-gap-3' })
+  const seg1 = makeTrace({ sessionId: 'eval-gap-1' })
+  const active = makeTrace({ sessionId: 'eval-gap-active' })
+  const dir = uniqueDir('traces/gaps')
+  writeFileSync(join(dir, 'decisions.jsonl.3'), `${JSON.stringify(seg3)}\n`, 'utf8')
+  writeFileSync(join(dir, 'decisions.jsonl.1'), `${JSON.stringify(seg1)}\n`, 'utf8')
+  writeFileSync(join(dir, 'decisions.jsonl'), `${JSON.stringify(active)}\n`, 'utf8')
+  const loaded = loadDecisionTraces({ path: dir })
+  assert.deepEqual(loaded.traces.map((trace) => trace.sessionId), ['eval-gap-3', 'eval-gap-1', 'eval-gap-active'])
+  assert.deepEqual(loaded.segments, { read: 3, available: 3, truncated: false })
+})
+
+check('loadDecisionTraces reports overall-budget truncation instead of dropping evidence silently', () => {
+  assert.equal(MAX_TRACE_TOTAL_BYTES, 10_000_000)
+  const dir = uniqueDir('traces/budget')
+  const files = [
+    ['decisions.jsonl.3', makeTrace({ sessionId: 'eval-b3' })],
+    ['decisions.jsonl.2', makeTrace({ sessionId: 'eval-b2' })],
+    ['decisions.jsonl.1', makeTrace({ sessionId: 'eval-b1' })],
+    ['decisions.jsonl', makeTrace({ sessionId: 'eval-b0' })],
+  ]
+  for (const [name, trace] of files) writeFileSync(join(dir, name), `${JSON.stringify(trace)}\n`, 'utf8')
+  const size = (name) => statSync(join(dir, name)).size
+  const newestTwo = size('decisions.jsonl') + size('decisions.jsonl.1')
+  const capped = loadDecisionTraces({ path: dir, maxSegmentBytes: 100_000, maxTotalBytes: newestTwo })
+  assert.deepEqual(capped.segments, { read: 2, available: 4, truncated: true })
+  assert.deepEqual(
+    capped.traces.map((trace) => trace.sessionId),
+    ['eval-b1', 'eval-b0'],
+    'the newest contiguous window is kept (the report limit is newest-N anyway)',
+  )
+  const tiny = loadDecisionTraces({ path: dir, maxSegmentBytes: 100_000, maxTotalBytes: 1 })
+  assert.equal(tiny.segments.read, 1)
+  assert.equal(tiny.segments.truncated, true)
+  assert.deepEqual(tiny.traces.map((trace) => trace.sessionId), ['eval-b0'], 'the newest segment is always read')
+  assert.throws(
+    () => loadDecisionTraces({ path: dir, maxSegmentBytes: 0 }),
+    /maxSegmentBytes must be a positive safe integer/,
+  )
+  assert.throws(
+    () => loadDecisionTraces({ path: dir, maxTotalBytes: 0 }),
+    /maxTotalBytes must be a positive safe integer/,
+  )
+})
+
+check('loadDecisionTraces reads the .9 boundary and ignores .10', () => {
+  assert.equal(MAX_TRACE_SEGMENTS, 9)
+  const nine = makeTrace({ sessionId: 'eval-bound-9' })
+  const ten = makeTrace({ sessionId: 'eval-bound-10' })
+  const active = makeTrace({ sessionId: 'eval-bound-active' })
+  const dir = uniqueDir('traces/boundary')
+  writeFileSync(join(dir, 'decisions.jsonl.10'), `${JSON.stringify(ten)}\n`, 'utf8')
+  writeFileSync(join(dir, 'decisions.jsonl.9'), `${JSON.stringify(nine)}\n`, 'utf8')
+  writeFileSync(join(dir, 'decisions.jsonl'), `${JSON.stringify(active)}\n`, 'utf8')
+  const loaded = loadDecisionTraces({ path: dir })
+  assert.deepEqual(loaded.segments, { read: 2, available: 2, truncated: false })
+  assert.deepEqual(loaded.traces.map((trace) => trace.sessionId), ['eval-bound-9', 'eval-bound-active'])
+  assert.equal(
+    loaded.traces.some((trace) => trace.sessionId === 'eval-bound-10'),
+    false,
+    '.10 is outside the bounded read window',
+  )
 })
 
 // ---------------------------------------------------------------------------
@@ -440,11 +540,55 @@ check('summarizeOutcomes can optionally split by delivered-view presence', () =>
   assert.equal(split.byView, true)
 })
 
+check('summarizeOutcomes echoes deterministic trace-source coverage additively', () => {
+  const rows = [makeRow({ sessionId: 'a' })]
+  const joinedResult = joinAttempts({ rows, traces: [makeTrace({ sessionId: 'a' })] })
+  const coverage = { loaded: 7, segments: { read: 3, available: 5, truncated: true }, skippedLines: 2 }
+  const summary = summarizeOutcomes({ rows, joined: joinedResult, coverage })
+  assert.deepEqual(summary.traces, {
+    loaded: 7,
+    segments: { read: 3, available: 5, truncated: true },
+    skippedLines: 2,
+  })
+  assert.deepEqual(
+    summarizeOutcomes({ rows, joined: joinedResult, coverage }).traces,
+    summary.traces,
+    'coverage is deterministic',
+  )
+  assert.deepEqual(
+    summarizeOutcomes({ rows, joined: joinedResult }).traces,
+    null,
+    'no coverage supplied is distinguishable from complete coverage',
+  )
+  assert.deepEqual(summary.groups.map((group) => [group.arm, group.action, group.n]), [['A3', 'inject-view', 1]])
+  assert.deepEqual(summary.caveats.map((caveat) => caveat.code), [
+    'observational',
+    'propensity-fixed-one',
+    'no-randomization',
+  ])
+  assert.equal(summary.counterfactual, false)
+  assert.equal(summary.totals.joined, 1)
+
+  // A raw loader result is accepted too, so callers can pass `loaded` straight
+  // through without rebuilding the coverage object.
+  const dir = uniqueDir('traces/coverage')
+  writeFileSync(join(dir, 'decisions.jsonl.1'), `${JSON.stringify(makeTrace({ sessionId: 'cov-1' }))}\n`, 'utf8')
+  writeFileSync(join(dir, 'decisions.jsonl'), `${JSON.stringify(makeTrace({ sessionId: 'cov-0' }))}\n`, 'utf8')
+  const loaded = loadDecisionTraces({ path: dir })
+  const fromLoader = summarizeOutcomes({ rows: [], joined: [], coverage: loaded })
+  assert.deepEqual(fromLoader.traces, {
+    loaded: 2,
+    segments: { read: 2, available: 2, truncated: false },
+    skippedLines: 0,
+  })
+})
+
 check('formatOutcomesText always states the observational caveats', () => {
   const rows = [makeRow({ sessionId: 'a' })]
   const joinedResult = joinAttempts({ rows, traces: [makeTrace({ sessionId: 'a' })] })
   const summary = summarizeOutcomes({ rows, joined: joinedResult })
   const text = formatOutcomesText({
+    ...summary,
     schema: OUTCOMES_SCHEMA,
     report: { path: '/tmp/report.json', rows: 1 },
     traces: { path: '/tmp/traces', loaded: 1, skipped: 0, errors: [] },
@@ -455,7 +599,6 @@ check('formatOutcomesText always states the observational caveats', () => {
       unjoined: joinedResult.unjoined.length,
       missingTraces: joinedResult.missingTraces,
     },
-    ...summary,
   })
   assert.match(text, /observational only — not causal/)
   assert.match(text, /counterfactual: false/)
@@ -498,6 +641,7 @@ check('the CLI text report joins a report to a trace directory', () => {
   assert.match(result.stdout, /\bnone\b/)
   assert.match(result.stdout, /caveats: observational, propensity-fixed-one, no-randomization · counterfactual: false/)
   assert.match(result.stdout, /1 without sessionId/)
+  assert.match(result.stdout, /segments 2\/2 read/)
   assert.match(result.stderr, /skipped 1 malformed or invalid trace entry/)
   assert.match(result.stderr, /1 attempt row\(s\) have no usable sessionId/)
 })
@@ -521,6 +665,12 @@ check('the CLI --json emits the outcomes@1 schema and counts', () => {
   assert.equal(parsed.traces.path, resolve(traceDir))
   assert.equal(parsed.traces.loaded, 2)
   assert.equal(parsed.traces.skipped, 0)
+  assert.deepEqual(parsed.traces.segments, { read: 1, available: 1, truncated: false })
+  assert.deepEqual(parsed.coverage, {
+    loaded: 2,
+    segments: { read: 1, available: 1, truncated: false },
+    skippedLines: 0,
+  })
   assert.equal(parsed.limit, DEFAULT_TRACE_LIMIT)
   assert.deepEqual(parsed.join, { joined: 2, ambiguities: 0, unjoined: 1, missingTraces: 0 })
   assert.deepEqual(parsed.totals, { rows: 3, joined: 2, groups: 2, arms: 1, success: 1, successRate: 0.5 })
@@ -531,6 +681,9 @@ check('the CLI --json emits the outcomes@1 schema and counts', () => {
     'no-randomization',
   ])
   assert.equal(parsed.counterfactual, false)
+  const repeat = runCli(['--report', reportPath, '--json'])
+  assert.equal(repeat.status, 0, repeat.stderr)
+  assert.deepEqual(JSON.parse(repeat.stdout).coverage, parsed.coverage, 'coverage is deterministic across runs')
 })
 
 check('the CLI --out writes the same JSON result and creates parent directories', () => {

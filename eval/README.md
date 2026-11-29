@@ -297,13 +297,19 @@ unlocks); a plan lists every arm's `hint`/`requires`.
      `node eval/ab.mjs … --agent-preset deepseek --trace-dir experiments/p1-traces --report experiments/p1.json`.
      The report then carries `trace: {dir, env, captureErrors}` and every
      attempt row that captured a session id carries `sessionId`; missing ids
-     never fail a run and are counted instead.
+     never fail a run and are counted instead. Session ids include a random
+     suffix, so two attempts cannot collide in the same millisecond.
   2. Join offline:
      `node eval/outcomes.mjs --report experiments/p1.json [--traces experiments/p1-traces] [--json] [--out outcomes.json]`.
-     It reads rotated `decisions.jsonl.1` then `decisions.jsonl` (1 MB/segment,
-     newest-N), accepts only a **unique** trace per session (duplicates are
-     reported as ambiguous, never picked arbitrarily), and groups success,
-     attempts, tokens, cost and duration by arm × action.
+     The writer keeps the active `decisions.jsonl` plus up to five rotated
+     segments (`.1`…`.5`, ~1 MB each, ~5 MB total by default); the loader reads
+     bounded segments (`.1`…`.9`, 1 MB/segment, 10 MB overall, newest window
+     kept) and reports `segments {read, available, truncated}` — a truncated
+     read warns on stderr instead of silently shrinking the join. It accepts
+     only a **unique** trace per session (duplicates are reported as ambiguous,
+     never picked arbitrarily), and groups success, attempts, tokens, cost and
+     duration by arm × action. The output's `traces` coverage block states how
+     many segments were loaded and whether any were dropped.
   3. Treat the result as **observational**: propensity is fixed at 1, actions
      are deterministic, and assignment is not randomized. The output says
      `counterfactual:false` and must not be used as a promotion gate or as a

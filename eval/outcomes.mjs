@@ -31,14 +31,21 @@
  * trace arbitrarily — a wrong attribution is worse than a missing one.
  *
  * ── Trace reading ───────────────────────────────────────────────────────────
- * `loadDecisionTraces({path})` accepts a directory (`decisions.jsonl` plus the
- * rotated `decisions.jsonl.1`, oldest segment first) or a single JSONL file.
- * Each segment is read up to MAX_TRACE_SEGMENT_BYTES (1 MB, matching the trace
- * writer's rotation threshold) so a foreign/huge file cannot exhaust memory; a
- * line cut by that bound is counted as torn. Parsing is tolerant: a torn or
- * malformed line is skipped and counted, and a parsed object is accepted only if
- * `validateDecisionTrace` (the plugin's own boundary) accepts it. `limit`
- * returns the newest N valid traces. The reader never writes.
+ * `loadDecisionTraces({path})` accepts a trace directory or a single JSONL file.
+ * A directory is read across a bounded rotation window — `decisions.jsonl.9`
+ * ... `.1` then active `decisions.jsonl`, gaps tolerated, `.10` ignored — one
+ * segment at a time, oldest-first, so trace order stays chronological. Each
+ * segment is capped at MAX_TRACE_SEGMENT_BYTES (1 MB, matching the writer's
+ * rotation threshold) and the whole load at MAX_TRACE_TOTAL_BYTES (10 MB); when
+ * a crafted/foreign directory does not fit, the reader keeps the newest
+ * contiguous segments (the `limit` is newest-N anyway) and returns
+ * `segments: {read, available, truncated}` so coverage loss is explicit instead
+ * of silent. A line cut by a cap is counted as torn. Parsing is tolerant: a torn
+ * or malformed line is skipped and counted, and a parsed object is accepted only
+ * if `validateDecisionTrace` (the plugin's own boundary) accepts it. `limit`
+ * returns the newest N valid traces. The reader never writes; the CLI echoes the
+ * same coverage next to the joined outcome (JSON `traces.segments`/`coverage`,
+ * text `segments R/A read`).
  *
  * ── CLI ─────────────────────────────────────────────────────────────────────
  *   node eval/outcomes.mjs --report <report.json> [--traces <dir|file>]
@@ -69,6 +76,23 @@ export const DEFAULT_TRACE_LIMIT = 5000
  * is a safety bound, not a truncation policy for normal files.
  */
 export const MAX_TRACE_SEGMENT_BYTES = 1_000_000
+
+/**
+ * Highest numbered rotated segment the loader will discover (`.1` ... `.9`).
+ * Deliberately independent of the writer's own retention setting: a reader can
+ * be pointed at a directory written by a newer build (or a hand-assembled trace
+ * archive), so it looks through a fixed bounded window and tolerates gaps.
+ */
+export const MAX_TRACE_SEGMENTS = 9
+
+/**
+ * Overall read budget for one load (10 MB). The default writer keeps at most
+ * `maxSegments × 1 MB` (~5 MB), so the budget covers a normal full retention
+ * window with headroom; when a crafted/foreign directory is larger, the reader
+ * keeps the newest contiguous segments and reports `segments.truncated` instead
+ * of silently dropping evidence.
+ */
+export const MAX_TRACE_TOTAL_BYTES = 10_000_000
 
 /** Name of the active trace segment inside a trace directory. */
 const DECISIONS_FILE = 'decisions.jsonl'
@@ -130,6 +154,39 @@ function normalizeLimit(limit) {
   return limit
 }
 
+/**
+ * Normalize the trace-source coverage for `summarizeOutcomes`.
+ *
+ * `null` means "the caller did not supply coverage" (e.g. a hand-built join), so
+ * a report can distinguish "not captured" from "captured and complete". The
+ * canonical shape is `{loaded, segments: {read, available, truncated},
+ * skippedLines}`; for convenience a raw `loadDecisionTraces()` result is also
+ * accepted (its `traces`/`skipped` fields are read), and the returned object is
+ * always a fresh copy so the summary cannot alias the loader result.
+ */
+function normalizeCoverage(coverage) {
+  if (!coverage || typeof coverage !== 'object' || Array.isArray(coverage)) return null
+  const segments = coverage.segments && typeof coverage.segments === 'object' ? coverage.segments : {}
+  const loaded = Number.isSafeInteger(coverage.loaded) && coverage.loaded >= 0
+    ? coverage.loaded
+    : Array.isArray(coverage.traces)
+      ? coverage.traces.length
+      : null
+  const read = Number.isSafeInteger(segments.read) && segments.read >= 0 ? segments.read : null
+  const available = Number.isSafeInteger(segments.available) && segments.available >= 0 ? segments.available : null
+  if (loaded === null || read === null || available === null) return null
+  const skippedLines = Number.isSafeInteger(coverage.skippedLines) && coverage.skippedLines >= 0
+    ? coverage.skippedLines
+    : Number.isSafeInteger(coverage.skipped) && coverage.skipped >= 0
+      ? coverage.skipped
+      : null
+  return {
+    loaded,
+    segments: { read, available, truncated: segments.truncated === true },
+    skippedLines,
+  }
+}
+
 /** Read at most `maxBytes` from the start of a file (bounded-memory segment read). */
 function readBoundedText(file, maxBytes) {
   const size = statSync(file).size
@@ -156,29 +213,125 @@ function errorDetail(error) {
   return String(error)
 }
 
+/** Positive byte-cap option (per segment / overall read budget). */
+function normalizeByteCap(value, label, fallback) {
+  if (value === undefined) return fallback
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new TypeError(`${label} must be a positive safe integer (got ${JSON.stringify(value)})`)
+  }
+  return value
+}
+
+/**
+ * Existing segments for a trace directory, oldest-first: `.9` ... `.1`, active.
+ *
+ * Gaps are tolerated (a missing `.7` is skipped), `.10` and above are outside
+ * the bounded window and never discovered, and the active file is last so the
+ * reader's segment order is chronological even when older segments have been
+ * evicted by the writer's retention limit.
+ */
+function discoverDirectorySegments(dir) {
+  const found = []
+  for (let number = MAX_TRACE_SEGMENTS; number >= 1; number -= 1) {
+    const file = join(dir, `${DECISIONS_FILE}.${number}`)
+    if (existsSync(file)) found.push({ file, number })
+  }
+  const active = join(dir, DECISIONS_FILE)
+  if (existsSync(active)) found.push({ file: active, number: 0 })
+  return found
+}
+
+/**
+ * Decide which discovered segments fit the overall read budget.
+ *
+ * Each segment keeps its per-segment bound (`readBytes`); `oversized` flags a
+ * file whose tail the cap already drops. The overall budget is applied to the
+ * NEWEST contiguous window (active, then `.1`, ...), because `limit` returns the
+ * newest traces anyway: dropping old segments loses less evidence than dropping
+ * the run's recent decisions. The newest segment is always read (bounded by the
+ * per-segment cap) even if it alone exceeds the budget, so a tiny injected
+ * budget cannot make a readable directory look empty. `truncated` makes any
+ * dropped segment (or per-segment tail) explicit instead of silent.
+ */
+function planSegments(found, maxSegmentBytes, maxTotalBytes) {
+  const descriptors = found.map((segment) => {
+    let size = 0
+    try {
+      size = statSync(segment.file).size
+    } catch {
+      size = 0
+    }
+    return {
+      ...segment,
+      readBytes: Math.min(size, maxSegmentBytes),
+      oversized: size > maxSegmentBytes,
+    }
+  })
+  const selected = []
+  let remaining = maxTotalBytes
+  for (let index = descriptors.length - 1; index >= 0; index -= 1) {
+    const segment = descriptors[index]
+    if (selected.length === 0) {
+      selected.unshift(segment)
+      remaining -= segment.readBytes
+      continue
+    }
+    if (segment.readBytes > remaining) break
+    selected.unshift(segment)
+    remaining -= segment.readBytes
+  }
+  return {
+    selected,
+    truncated: selected.length < descriptors.length || descriptors.some((segment) => segment.oversized),
+  }
+}
+
 /**
  * Load persisted decision traces from a trace directory or a JSONL file.
  *
- * Read order is oldest-first: for a directory, the rotated `decisions.jsonl.1`
- * then the active `decisions.jsonl` (the same order the writer's `read()` uses);
- * a plain file is read as one segment. Each segment is capped at
- * `MAX_TRACE_SEGMENT_BYTES`; `limit` then keeps the newest N valid traces.
+ * A directory is read oldest-first across the bounded rotation window:
+ * `decisions.jsonl.9` ... `.1` (gaps tolerated, `.10` ignored) and finally the
+ * active `decisions.jsonl`. A plain file is read as one segment. Each segment is
+ * capped at `maxSegmentBytes` (default 1 MB) and the whole load at
+ * `maxTotalBytes` (default 10 MB); when not every available segment fits, the
+ * newest contiguous window is kept and the result reports
+ * `segments: {read, available, truncated}` — never a silent drop. `limit` then
+ * keeps the newest N valid traces.
+ *
  * Malformed/torn lines and schema-invalid objects are counted in `skipped` and
  * summarized in `errors` (capped), never fatal. A missing/unreadable path or a
- * directory without a decisions file yields `ok: false` with an actionable
- * `errors` entry.
+ * directory without any decisions file yields `ok: false` with an actionable
+ * `errors` entry. The reader never writes.
  *
- * @param {{path: string, limit?: number}} options
+ * @param {{path: string, limit?: number, maxSegmentBytes?: number,
+ *   maxTotalBytes?: number}} options `maxSegmentBytes`/`maxTotalBytes` are
+ *   injectable caps for tests and constrained hosts; production uses the
+ *   exported defaults.
  * @returns {{ok: boolean, traces: object[], skipped: number, errors: string[],
- *   path: string}}
+ *   path: string, segments: {read: number, available: number,
+ *   truncated: boolean}}}
  */
-export function loadDecisionTraces({ path, limit = DEFAULT_TRACE_LIMIT } = {}) {
+export function loadDecisionTraces({
+  path,
+  limit = DEFAULT_TRACE_LIMIT,
+  maxSegmentBytes = MAX_TRACE_SEGMENT_BYTES,
+  maxTotalBytes = MAX_TRACE_TOTAL_BYTES,
+} = {}) {
   if (typeof path !== 'string' || path.trim() === '') {
     throw new TypeError('loadDecisionTraces: path must be a non-empty string')
   }
   const maxEntries = normalizeLimit(limit)
+  const segmentCap = normalizeByteCap(maxSegmentBytes, 'maxSegmentBytes', MAX_TRACE_SEGMENT_BYTES)
+  const totalBudget = normalizeByteCap(maxTotalBytes, 'maxTotalBytes', MAX_TRACE_TOTAL_BYTES)
   const target = resolve(path.trim())
-  const result = { ok: false, traces: [], skipped: 0, errors: [], path: target }
+  const result = {
+    ok: false,
+    traces: [],
+    skipped: 0,
+    errors: [],
+    path: target,
+    segments: { read: 0, available: 0, truncated: false },
+  }
 
   const pushError = (message) => {
     if (result.errors.length < MAX_REPORTED_ERRORS) result.errors.push(message)
@@ -188,13 +341,20 @@ export function loadDecisionTraces({ path, limit = DEFAULT_TRACE_LIMIT } = {}) {
     pushError(message)
   }
 
-  let segments
+  let found
   try {
     const stats = statSync(target)
     if (stats.isDirectory()) {
-      segments = [join(target, `${DECISIONS_FILE}.1`), join(target, DECISIONS_FILE)]
+      found = discoverDirectorySegments(target)
+      if (found.length === 0) {
+        pushError(
+          `no decision traces found in ${target}: expected ${DECISIONS_FILE} or a rotated ` +
+            `${DECISIONS_FILE}.1 ... .${MAX_TRACE_SEGMENTS}; capture traces with --trace-dir`,
+        )
+        return result
+      }
     } else if (stats.isFile()) {
-      segments = [target]
+      found = [{ file: target, number: null }]
     } else {
       pushError(`traces path is neither a file nor a directory: ${target}`)
       return result
@@ -204,23 +364,23 @@ export function loadDecisionTraces({ path, limit = DEFAULT_TRACE_LIMIT } = {}) {
     return result
   }
 
+  const plan = planSegments(found, segmentCap, totalBudget)
   const traces = []
-  let foundSegment = false
-  for (const segment of segments) {
-    if (!existsSync(segment)) continue
-    foundSegment = true
+  let readSegments = 0
+  for (const segment of plan.selected) {
     let text
     try {
-      text = readBoundedText(segment, MAX_TRACE_SEGMENT_BYTES)
+      text = readBoundedText(segment.file, segmentCap)
     } catch (error) {
-      pushError(`could not read trace segment ${segment}: ${errorDetail(error)}`)
+      pushError(`could not read trace segment ${segment.file}: ${errorDetail(error)}`)
       continue
     }
+    readSegments += 1
     const lines = text.split('\n')
     for (let index = 0; index < lines.length; index += 1) {
       const line = lines[index]
       if (!line.trim()) continue
-      const label = `${segment}:${index + 1}`
+      const label = `${segment.file}:${index + 1}`
       let parsed
       try {
         parsed = JSON.parse(line)
@@ -238,16 +398,16 @@ export function loadDecisionTraces({ path, limit = DEFAULT_TRACE_LIMIT } = {}) {
     }
   }
 
-  if (!foundSegment) {
-    pushError(
-      `no decision traces found in ${target}: expected ${DECISIONS_FILE} ` +
-        '(or a rotated decisions.jsonl.1); capture traces with --trace-dir',
-    )
-    return result
+  const segments = {
+    read: readSegments,
+    available: found.length,
+    // A segment kept but unreadable, a budget-evicted segment, or a per-segment
+    // tail dropped by the cap all mean the reader did not see all available
+    // bytes; say so instead of pretending the trace set is complete.
+    truncated: plan.truncated || readSegments < found.length,
   }
-
   const newest = maxEntries >= traces.length ? traces : traces.slice(traces.length - maxEntries)
-  return { ...result, ok: newest.length > 0, traces: newest }
+  return { ok: newest.length > 0, traces: newest, skipped: result.skipped, errors: result.errors, path: target, segments }
 }
 
 /**
@@ -348,13 +508,19 @@ export function joinAttempts({ rows, traces } = {}) {
  * only defensible split is whether a MemoryView was delivered (`view`) or not
  * (`none`); the group carries `view` only then.
  *
+ * `coverage` is optional trace-source coverage from `loadDecisionTraces`
+ * (`{loaded, segments: {read, available, truncated}, skippedLines}`); when
+ * supplied it is echoed additively as `traces` so a report states how complete
+ * the trace set was. It never changes grouping, join semantics or caveats.
+ *
  * The returned `caveats` and `counterfactual: false` are not decoration: the
  * groups are observational (see the module header) and must never be reported as
  * treatment effects.
  *
- * @param {{rows: object[], joined: object[]|object, byView?: boolean}} input
+ * @param {{rows: object[], joined: object[]|object, byView?: boolean,
+ *   coverage?: object}} input
  */
-export function summarizeOutcomes({ rows, joined, byView = false } = {}) {
+export function summarizeOutcomes({ rows, joined, byView = false, coverage = null } = {}) {
   if (!Array.isArray(rows)) throw new TypeError('summarizeOutcomes: rows must be an array')
 
   let joinedRows
@@ -476,6 +642,8 @@ export function summarizeOutcomes({ rows, joined, byView = false } = {}) {
   return {
     schema: OUTCOMES_SCHEMA,
     byView: useView,
+    // Additive coverage: null when the caller did not pass loader coverage.
+    traces: normalizeCoverage(coverage),
     groups,
     totals,
     unmatched,
@@ -498,8 +666,18 @@ export function formatOutcomesText(result) {
   const lines = []
   lines.push('eval outcomes join (observational only — not causal)')
   lines.push(`  report: ${result.report.path} (${result.report.rows} attempt row(s))`)
+  const coverage = result.coverage ?? (result.traces ? {
+    loaded: result.traces.loaded,
+    segments: result.traces.segments,
+    skippedLines: result.traces.skipped,
+  } : null)
+  const segmentText = coverage && coverage.segments
+    ? `, segments ${coverage.segments.read}/${coverage.segments.available} read` +
+      `${coverage.segments.truncated ? ' (TRUNCATED)' : ''}`
+    : ''
   lines.push(
-    `  traces: ${result.traces.path} (${result.traces.loaded} trace(s) loaded, ${result.traces.skipped} skipped)`,
+    `  traces: ${result.traces.path} (${result.traces.loaded} trace(s) loaded, ` +
+      `${result.traces.skipped} skipped${segmentText})`,
   )
   lines.push(
     `  join: ${result.join.joined} joined · ${result.join.ambiguities} ambiguous · ` +
@@ -549,13 +727,15 @@ export function formatOutcomesText(result) {
 const USAGE = `Usage: node eval/outcomes.mjs --report <report.json> [--traces <dir|file>] [options]
 
 Join eval attempt rows (report.rows[].sessionId) to governor decision traces
-(decisions.jsonl / decisions.jsonl.1) and summarize outcomes by arm and the
-action the governor recorded. Observational only: no counterfactual claim.
+(decisions.jsonl plus rotated decisions.jsonl.1 ... .9) and summarize outcomes by
+arm and the action the governor recorded. Observational only: no counterfactual
+claim. The loader reads a bounded segment window and reports coverage
+(segments read/available, truncated) with the result.
 
 Options:
   --report <file>   eval report written by \`eval/ab.mjs --report\` (required)
-  --traces <path>   trace directory (decisions.jsonl + rotated .1) or one JSONL
-                    file; defaults to the report's trace.dir metadata
+  --traces <path>   trace directory (decisions.jsonl + rotated .1 ... .9) or one
+                    JSONL file; defaults to the report's trace.dir metadata
   --out <file>      write the JSON result to this file
   --json            print the JSON result instead of the text table
   --limit <n>       newest N valid traces to read (default ${DEFAULT_TRACE_LIMIT})
@@ -685,6 +865,12 @@ function runJoin({ reportPath, tracesPath, limit, io = {} }) {
   if (loaded.skipped > 0) {
     warn(`skipped ${loaded.skipped} malformed or invalid trace entr${loaded.skipped === 1 ? 'y' : 'ies'}`)
   }
+  if (loaded.segments.truncated) {
+    warn(
+      `trace reading was truncated: read ${loaded.segments.read} of ${loaded.segments.available} ` +
+        'segment(s); some older decision traces may be missing (see coverage in the report)',
+    )
+  }
   if (loaded.traces.length === 0) {
     const detail = loaded.errors.length > 0 ? loaded.errors.join('; ') : 'no valid decision traces found'
     throw new Error(`could not load decision traces from ${loaded.path}: ${detail}`)
@@ -712,7 +898,15 @@ function runJoin({ reportPath, tracesPath, limit, io = {} }) {
     )
   }
 
-  const summary = summarizeOutcomes({ rows, joined: joinResult })
+  // Loader coverage is echoed in the summary under `traces` and in the CLI
+  // result under `coverage`, so a reader can tell a complete trace set from a
+  // budget-truncated one without inspecting the reader.
+  const coverage = {
+    loaded: loaded.traces.length,
+    segments: { ...loaded.segments },
+    skippedLines: loaded.skipped,
+  }
+  const summary = summarizeOutcomes({ rows, joined: joinResult, coverage })
   return {
     schema: OUTCOMES_SCHEMA,
     report: { path: resolvedReport, rows: rows.length },
@@ -721,7 +915,9 @@ function runJoin({ reportPath, tracesPath, limit, io = {} }) {
       loaded: loaded.traces.length,
       skipped: loaded.skipped,
       errors: loaded.errors.slice(),
+      segments: { ...loaded.segments },
     },
+    coverage: summary.traces,
     limit,
     join: {
       joined: joinResult.joined.length,

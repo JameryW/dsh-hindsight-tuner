@@ -313,6 +313,7 @@ changing the memory backend.
 | 0.27 | fact provenance bridge: anchors `[[fact:<id>]]`, verified-fact seeding into Hindsight documents with stable ids, MemoryView real-fact attribution, explicit `hindsight_fact seed` / `/hindsight facts seed`, P3 A4/A5 protocol docs | explicit-only P3 experiment plumbing; anchors are identity hints, not proof; P3 real runs decide whether fact seeding helps |
 | 0.28 | fact seed reconciliation: durable local seed state, changed-fact upserts, tombstone deletes for invalidated/missing facts, `mode=reconcile` / command default, `facts seed-status`, status lifecycle counters | explicit-only; no background sync; state is local bookkeeping, delete is backend-dependent; P3 unchanged |
 | 0.29 | outcome attribution (observational): eval session ids in attempt rows, `--trace-dir` decision-trace capture, `eval/outcomes.mjs` join/grouping CLI with fixed-propensity caveats | observational only — no randomization, no counterfactuals, no gate changes; capture requires the in-process openai-compatible preset |
+| 0.30 | trace durability: bounded multi-segment rotation (5×1 MB default), random-suffixed eval session ids, multi-segment outcomes loading with explicit coverage/truncation reporting | retention is a bounded evidence window, not an archive; no gate/scoring/observational-semantics change |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -758,6 +759,50 @@ cannot identify off-policy effects, cannot replace randomization, and must not b
 used to promote a policy; default agent paths emit no session id; the join is
 only as complete as trace capture; duplicate sessions reduce coverage rather than
 being guessed; and no gate or default retrieval decision changed in this release.
+
+## 18. v0.30 trace durability and evidence coverage
+
+v0.29 could join traces to outcomes, but the writer kept only one 1 MB rotated
+segment: a real multi-arm eval run produces more traces than that and silently
+lost the oldest evidence. v0.30 makes retention and loading bounded but explicit,
+without changing any decision, gate, or observational caveat.
+
+- **Bounded multi-segment retention (`lib/observability/trace.js`).**
+  `createDecisionTraceWriter` now keeps the active `decisions.jsonl` plus
+  `maxSegments` rotated segments (`DEFAULT_TRACE_MAX_SEGMENTS=5`,
+  `MAX_TRACE_SEGMENTS=10`, internal writer option, no config key). Rotation
+  deletes `.maxSegments`, shifts `.maxSegments-1 → .maxSegments` … `.1 → .2`,
+  then active → `.1`, so disk use is bounded at about `maxSegments × 1 MB`
+  (~5 MB default, ≤10 MB at the clamp). Moves are rename-first with a Windows
+  unlink+retry fallback; a failed move never throws or drops the active rows
+  (the next flush retries). `writer.read({limit})` reads segments oldest-first
+  (`.maxSegments … .1`, then active) under a bounded byte budget and returns the
+  newest `limit` rows.
+- **Crash window.** A crash during a shift can lose one older rotated segment;
+  acknowledged rows in the active file are never dropped, and a torn trailing
+  line is ignored by readers rather than failing the load.
+- **Coverage-aware loading (`eval/outcomes.mjs`).**
+  `loadDecisionTraces` discovers the active file plus `.1`…`.9` (gaps
+  tolerated), reads oldest-first (`.9 → .1 → active`), caps each segment at
+  1 MB and the whole read at 10 MB, and keeps the newest contiguous window
+  because `limit` is newest-N. It returns additive
+  `segments: {read, available, truncated}`; `truncated` is true when any present
+  segment was not read or a segment tail was cut, and the CLI warns on stderr
+  rather than silently shrinking the join. `summarizeOutcomes` reports a
+  `traces {loaded, segments, skippedLines}` coverage block, so an outcomes
+  report states how complete its trace evidence was.
+- **Session ids.** The in-process eval agent now appends a random 3-byte hex
+  suffix (`eval-<ms>-<hex>`), removing the same-millisecond collision that made
+  two attempts' traces ambiguous; multi-turn sessions can still produce
+  multiple traces and remain explicitly ambiguous rather than guessed.
+- **Honest limits.** Retention is a bounded recent-evidence window, not an
+  archive: old traces are evicted by design. The writer allows up to ten
+  segments internally while the outcomes loader reads at most nine, so a custom
+  writer with `maxSegments: 10` can create a `.10` the loader ignores; the
+  shipped default is five, so this cannot occur without an internal option.
+  Budget truncation drops the oldest traces first (newest kept) and is surfaced
+  in `segments`/stderr. No gate, scoring, join semantics or `counterfactual:false`
+  claim changed; a larger trace window does not make observational data causal.
 
 The one-line summary: **Hindsight stores memory, the tuner governs memory,
 Budgeted View improves information per token, and real task A/B runs decide what
