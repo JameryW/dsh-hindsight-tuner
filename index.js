@@ -35,7 +35,7 @@ import {
   stopLocalDaemon,
   surveyCodebase,
   triggerConsolidation,
-} from './lib/client.js'
+} from './lib/http-client.js'
 import {
   appliedPaths,
   applyTuning,
@@ -82,6 +82,7 @@ import {
 } from './lib/format.js'
 import { createGovernor } from './lib/governor.js'
 import { isLoopbackUrl } from './lib/local-api.js'
+import { buildDashboardSnapshot } from './lib/dashboard.js'
 import { flushJournal, record, summarizeTunerJournal } from './lib/log.js'
 import {
   createMemoryLane,
@@ -592,6 +593,83 @@ export function apply(ctx, rawConfig) {
       })
     : null
 
+  function attachDashboardRoute() {
+    if (typeof ctx.inject !== 'function') return null
+    return ctx.inject(['webServer', 'connection'], (webCtx) => {
+      const server = webCtx?.webServer
+      if (!server || typeof server.register !== 'function') return
+      // The browser half fetches this same-origin route because the local
+      // daemon does not send CORS headers. Keep it read-only and secret-free.
+      webCtx.effect(() => server.register({
+        kind: 'exact',
+        path: '/api/hindsight-tuner/snapshot',
+        handler: async (req, res) => {
+          if (req.method !== 'GET') {
+            res.statusCode = 405
+            res.setHeader('allow', 'GET')
+            res.end()
+            return
+          }
+          if (rejectUnauthenticated(webCtx, req, res)) return
+          const url = new URL(String(req.url), 'http://localhost')
+          const cwd = url.searchParams.get('cwd') || sessionCwd(webCtx, url.searchParams.get('sessionId')) || process.cwd()
+          const sessionId = url.searchParams.get('sessionId')
+          try {
+            const snapshot = await buildDashboardSnapshot({ cwd, sessionId })
+            sendJson(res, 200, snapshot)
+          } catch (error) {
+            sendJson(res, 500, {
+              ok: false,
+              generatedAt: new Date().toISOString(),
+              error: String(error?.message ?? error).slice(0, 300),
+            })
+          }
+        },
+      }), 'hindsight-tuner: GET /api/hindsight-tuner/snapshot')
+    })
+  }
+
+  function rejectUnauthenticated(webCtx, req, res) {
+    try {
+      const connection = webCtx.connection ?? Reflect.get(webCtx, 'connection') ?? Reflect.get(ctx, 'connection')
+      if (connection && typeof connection.requestRejection === 'function') {
+        const rejection = connection.requestRejection(req)
+        if (rejection !== undefined) {
+          res.statusCode = rejection
+          res.end()
+          return true
+        }
+        return false
+      }
+    } catch { /* fall through to the loopback check */ }
+    const address = req.socket?.remoteAddress
+    if (address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1') return false
+    res.statusCode = 403
+    res.end()
+    return true
+  }
+
+  function sessionCwd(webCtx, sessionId) {
+    if (typeof sessionId !== 'string' || sessionId === '') return null
+    try {
+      const sessions = Reflect.get(webCtx, 'sessions') ?? Reflect.get(ctx, 'sessions')
+      const session = sessions?.get?.(sessionId)
+      const cwd = session?.header?.cwd ?? session?.cwd
+      return typeof cwd === 'string' && cwd !== '' ? cwd : null
+    } catch {
+      return null
+    }
+  }
+
+  function sendJson(res, status, payload) {
+    res.statusCode = status
+    res.setHeader('content-type', 'application/json; charset=utf-8')
+    res.setHeader('cache-control', 'no-store')
+    res.end(JSON.stringify(payload))
+  }
+
+  const disposeDashboard = attachDashboardRoute()
+
   function prewarmDaemon(agent) {
     if (settings.prewarmDaemon !== true || resolveActiveLane(settings) !== 'builtin') return
     const cwd = agent?.session?.header?.cwd
@@ -644,6 +722,7 @@ export function apply(ctx, rawConfig) {
     try { disposeTurnEnd?.() } catch { /* already gone */ }
     try { disposeSessionEnd?.() } catch { /* already gone */ }
     try { disposeDisposed?.() } catch { /* already gone */ }
+    try { disposeDashboard?.() } catch { /* already gone */ }
     governor.dispose()
     flushJournal()
   })

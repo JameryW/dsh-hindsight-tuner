@@ -12,7 +12,7 @@ remains the backend (Git cold start, Pages, Recall, consolidation and history
 stay there). Instead, `@jameryw/dsh-hindsight-tuner` owns the complete DSH-side
 lane and governance control plane in modular `lib/` units:
 
-- **standalone memory lane** (`lib/client.js`, `lib/memory-lane.js`): direct
+- **standalone memory lane** (`lib/http-client.js`, `lib/memory-lane.js`): direct
   Hindsight v1 REST client for `pages`/`recall`/`reflect` injection, native
   `hindsight_*` tools, and `/hindsight seed` when no external integration bundle
   is enabled (`memoryLane: auto`);
@@ -30,7 +30,8 @@ Agent / orchestrator (planner, workers, retries, DAG)
         │  claims messages, asks for memory / tools
         ▼
 dsh-hindsight-tuner — standalone lane + governance
-   lib/client · lib/memory-lane · lib/governor · lib/envelope · lib/view
+   lib/http-client · lib/memory-lane · lib/governor · lib/envelope · lib/view
+   lib/dashboard · lib/ui-client (read-only Web dashboard)
         │  pages / recall / reflect / retain (direct HTTP or wrapping external hook)
         ▼
 Hindsight Server — backend
@@ -66,7 +67,7 @@ governance bugs were fixed would have measured noise.
 
 | Concern | Mechanism | Status |
 | --- | --- | --- |
-| Standalone Hindsight lane | zero-dependency REST client (`lib/client.js` + `lib/git-fs.js`, with Hindsight v1 wire parity, `/knowledge-base` unrouted-404 fallback, live 401 token refresh, page-body LRU cache, singleflight GET dedupe, transient gateway retry, bank stats/import sync, `/documents` listing + document/page pruning, `/consolidate` + `/operations` inspection, portable `bank-snapshot@1` export/import, idempotent cold-bank manifest + core page bootstrap, pure-FS `.git` object/packfile-v2/index incremental `sinceSha` sync via locked `sync-state.json`, zero-LLM static `codebaseSurvey`, & `hindsight-embed`/`uvx` daemon start/stop) + `lib/memory-lane.js` (`pages`/`recall`/`reflect` injection, automatic DSH `turn-stopping` session turn retention with expanded PEM/URL/API-key redaction, automatic daemon wake across hooks & tools, 11 native `hindsight_*` tools including `hindsight_sync_status`, `hindsight_diagnose` & `hindsight_survey_codebase`, `/hindsight config|init|sync|survey|docs|forget|consolidate|ops|export|import|daemon|stats|pages|read|recall|reflect|retain|seed`) when external bundle is absent/disabled (`memoryLane: auto`) | shipped |
+| Standalone Hindsight lane | zero-dependency REST client (`lib/http-client.js` + `lib/git-fs.js`, with Hindsight v1 wire parity, `/knowledge-base` unrouted-404 fallback, live 401 token refresh, page-body LRU cache, singleflight GET dedupe, transient gateway retry, bank stats/import sync, `/documents` listing + document/page pruning, `/consolidate` + `/operations` inspection, portable `bank-snapshot@1` export/import, idempotent cold-bank manifest + core page bootstrap, pure-FS `.git` object/packfile-v2/index incremental `sinceSha` sync via locked `sync-state.json`, zero-LLM static `codebaseSurvey`, & `hindsight-embed`/`uvx` daemon start/stop) + `lib/memory-lane.js` (`pages`/`recall`/`reflect` injection, automatic DSH `turn-stopping` session turn retention with expanded PEM/URL/API-key redaction, automatic daemon wake across hooks & tools, 11 native `hindsight_*` tools including `hindsight_sync_status`, `hindsight_diagnose` & `hindsight_survey_codebase`, `/hindsight config|init|sync|survey|docs|forget|consolidate|ops|export|import|daemon|stats|pages|read|recall|reflect|retain|seed`) when external bundle is absent/disabled (`memoryLane: auto`) | shipped |
 | Hard per-turn cap | outermost `agent/pre-step` (`lib/governor.js`), re-registered on `agents` mount and `agent/created` / `agent/session-start` | shipped |
 | Budget across messages | weighted water-filling (`allocateBudget`): equal share by default, query-relevance weights keep task evidence before unrelated text; no hidden floor | shipped |
 | Over-budget payload | parent-preserving query-aware section selection rendered in original document order (prefix-cache safe, memoized section counts), then structure-aware single-pass trim that names the dropped sections and recovery tools; zero-allocation fenced-code `fast` estimator and built-in zero-dependency single-pass `calibrated` BPE estimator | shipped |

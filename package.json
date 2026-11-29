@@ -15,7 +15,8 @@
   },
   "exports": {
     ".": "./index.js",
-    "./client": "./lib/client.js",
+    "./client": "./lib/ui-client.js",
+    "./http-client": "./lib/http-client.js",
     "./git-fs": "./lib/git-fs.js",
     "./tokens": "./lib/tokens.js",
     "./eval/openai-compatible": "./eval/agents/openai-compatible.mjs",
@@ -39,6 +40,15 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
+      ],
+      "platform": "web"
     }
   }
 }

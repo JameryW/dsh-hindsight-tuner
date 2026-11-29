@@ -699,7 +699,7 @@ try {
   assert.equal(serverRequests.length, requestsBefore, 'built-in lane did not hit server when recall was already injected')
 
   // 6. Client caching, singleflight GET deduplication, and transient 503 retry
-  const { requestHindsight, invalidatePagesCache } = await import('../lib/client.js')
+  const { requestHindsight, invalidatePagesCache } = await import('../lib/http-client.js')
   invalidatePagesCache()
   const beforeCacheReads = serverRequests.filter((r) => r.pathname.endsWith('/pages/page-budget-02')).length
   await callTool('hindsight_read_page', { id: 'page-budget-02' })

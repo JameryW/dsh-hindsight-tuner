@@ -3255,7 +3255,7 @@ try {
   }
 
   // Upstream client helpers & aborted-signal governor guard.
-  const { resolveRetainScopes, documentIdForTitle, DEFAULT_DAEMON_PROFILE } = await import('../lib/client.js')
+  const { resolveRetainScopes, documentIdForTitle, DEFAULT_DAEMON_PROFILE } = await import('../lib/http-client.js')
   assert.equal(
     DEFAULT_DAEMON_PROFILE,
     'coding-agent',
@@ -3331,7 +3331,7 @@ try {
 
   // The local-only policy lives below every caller: a remote URL must not even
   // reach fetch, whether it arrives through the REST client or the probe.
-  const { requestHindsight } = await import('../lib/client.js')
+  const { requestHindsight } = await import('../lib/http-client.js')
   const { validateConfig: validatePolicyConfig } = await import('../lib/validate.js')
   const realFetch = globalThis.fetch
   let cloudFetchCalls = 0
@@ -3387,7 +3387,7 @@ try {
   )
 
   // Static codebase surveyor works offline with zero LLM dependencies and reads full modules (>16KB)
-  const { buildCodebaseSurvey, resolveGitHead } = await import('../lib/client.js')
+  const { buildCodebaseSurvey, resolveGitHead } = await import('../lib/http-client.js')
   const repoHead = resolveGitHead(root)
   assert.match(String(repoHead ?? ''), /^[0-9a-f]{40}$/, 'pure-FS resolveGitHead resolves 40-char SHA for repo')
   const survey = buildCodebaseSurvey({ cwd: root })
@@ -3395,7 +3395,7 @@ try {
   assert.ok(survey.fileCount >= 20, `survey indexed repo files (${survey.fileCount})`)
   assert.ok(survey.markdown.includes('`lib/governor.js`'), 'survey includes module paths')
   assert.ok(survey.markdown.includes('`createGovernor`'), 'survey extracts exported symbols')
-  assert.ok(survey.markdown.includes('`surveyCodebase`'), 'survey reads past 16KB to extract late exports in lib/client.js')
+  assert.ok(survey.markdown.includes('`surveyCodebase`'), 'survey reads past 16KB to extract late exports in lib/http-client.js')
   assert.ok(survey.markdown.includes('`probeServer`'), 'survey reads past 16KB to extract late exports in lib/diagnostics.js')
   assert.ok(survey.markdown.includes('`lib/tokens.js` — Token accounting'), 'survey extracts >800-char top JSDoc in lib/tokens.js')
   assert.ok(survey.markdown.includes('`lib/view.js` — Budgeted View'), 'survey extracts >800-char top JSDoc in lib/view.js')
@@ -3509,7 +3509,7 @@ try {
 // --- pure-FS Git engine (loose + packfile v2 + delta + tag + .git/index) -----
 {
   const { resolveGitHeadFs, readGitCommitFs, readGitCommitTimeFs, walkGitLogFs, readGitIndexFilesFs } = await import('../lib/git-fs.js')
-  const { buildCodebaseSurvey, seedBankFromGit } = await import('../lib/client.js')
+  const { buildCodebaseSurvey, seedBankFromGit } = await import('../lib/http-client.js')
   const gitFsRepo = join(scratch, 'git-fs-repo')
   mkdirSync(join(gitFsRepo, 'lib'), { recursive: true })
   const runGit = (args, extraEnv = {}) => execFileSync('git', args, {
@@ -3622,7 +3622,16 @@ assert.ok(pkg.engines?.node?.includes('>=22'), 'declares a Node floor the tests 
 assert.equal(pkg.license, 'MIT')
 assert.ok(pkg.files.includes('docs'), 'docs ship with the bundle')
 assert.ok(pkg.scripts?.test, 'package exposes the test command CI runs')
-assert.equal(pkg.exports['./client'], './lib/client.js', 'exports standalone Hindsight client subpath')
+assert.equal(pkg.exports['./client'], './lib/ui-client.js', 'exports the browser client bundle subpath')
+assert.equal(pkg.exports['./http-client'], './lib/http-client.js', 'exports standalone Hindsight HTTP client subpath')
+assert.equal(pkg.dsh?.client?.platform, 'web', 'declares the browser half for the DSH web client')
+assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-conversation'), 'browser half injects the conversation UI package')
+assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-sidebar-right'), 'browser half injects the right-sidebar UI package')
+const uiBundle = readFileSync(join(root, 'lib/ui-client.js'), 'utf8')
+assert.ok(uiBundle.includes('window.__ModuleLoader__.load'), 'browser bundle registers with the DSH client module loader')
+assert.ok(uiBundle.includes("ctx.slots.inject('conversation.view'"), 'browser bundle contributes the conversation view tab')
+assert.ok(uiBundle.includes("ctx.slots.inject('sidebar.right.pane.tab'"), 'browser bundle contributes the right-sidebar panel')
+assert.ok(!uiBundle.includes("from 'node:"), 'browser bundle has no Node imports')
 assert.equal(pkg.exports['./git-fs'], './lib/git-fs.js', 'exports pure-FS git engine subpath')
 assert.equal(pkg.exports['./tokens'], './lib/tokens.js', 'exports zero-dependency tokens subpath')
 

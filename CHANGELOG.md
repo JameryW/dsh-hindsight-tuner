@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **Read-only Web dashboard** (`lib/ui-client.js`, `lib/dashboard.js`): the
+  plugin now contributes a Hindsight conversation tab and a right-sidebar panel
+  to DSH Web/desktop. It shows daemon health, bank inventory, pending/failed
+  operations, 24h injection budget usage, page freshness, and the last failure;
+  it refreshes every 15 seconds through the authenticated same-origin
+  `/api/hindsight-tuner/snapshot` route, so the local daemon does not need CORS.
+- **Client module split**: the Node-side REST client moved to
+  `lib/http-client.js` / the `./http-client` export. The `./client` export is now
+  the browser bundle required by `dsh.client`; internal imports and tests were
+  updated.
+
 ## 0.20.0
 
 - **A3-C screening preflight** (`eval/cluster-preflight.mjs`): an offline
