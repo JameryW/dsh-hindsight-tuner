@@ -1,5 +1,5 @@
 /**
- * Status insights regression test (v0.26.0).
+ * Status insights regression test (v0.26.0, extended v0.28.0).
  *
  * `status` aggregates two different journals: the Hindsight integration's
  * `diag.jsonl` (read by summarizeActivity) and this plugin's own `tuner.jsonl`
@@ -15,7 +15,10 @@
  *      old-only journal still serialises byte-identically;
  *   3. `formatStatus` adds at most three lines when (and only when) the data
  *      exists, in the existing label alignment, and never prints claim text;
- *   4. malformed journal lines are ignored and nothing is written outside the
+ *   4. the v0.28 seed/reconcile lifecycle (fact_seed_ok/dry_run/failed/
+ *      reconcile) is counted additively in `insights.facts.{seeded,removed,
+ *      seedFailed,dryRuns,lastSeed}` and appended to the facts line;
+ *   5. malformed journal lines are ignored and nothing is written outside the
  *      scratch DSH_HOME.
  *
  * Scratch DSH_HOME/HOME/diag paths only. Zero dependencies; run with
@@ -106,6 +109,9 @@ const MIXED_DIAG = [
   { ts: iso(19_000), harness: 'dsh', event: 'retrieval_policy', action: 'recall', reason: 'diagnostic prompt', policyVersion: 'p@1', mode: 'pages' },
   { ts: iso(18_000), harness: 'dsh', event: 'memory_decision', traceId: 'trace-x', action: 'inject-full', propensity: 1, viewId: VIEW_FULL },
   { ts: iso(17_000), harness: 'dsh', event: 'fact_added', factId: 'fact-a', status: 'candidate' },
+  { ts: iso(13_500), harness: 'dsh', event: 'fact_seed_ok', count: 2 },
+  { ts: iso(13_000), harness: 'dsh', event: 'fact_seed_reconcile', upserted: 1, removed: 1 },
+  { ts: iso(12_500), harness: 'dsh', event: 'fact_seed_failed', status: 500 },
   { ts: iso(16_000), harness: 'dsh', event: 'trace_invalid', errors: ['bad trace'] },
   { ts: iso(15_000), harness: 'dsh', event: 'trace_failed', error: 'disk full' },
   { ts: iso(14_000), harness: 'dsh', event: 'retrieval_deadline', budget: 7000, elapsed: 100, expired: false, source: 'pages' },
@@ -122,7 +128,7 @@ const MIXED_CLASSES = {
   retrieval: 2,
   view: 1,
   decision: 1,
-  fact: 1,
+  fact: 4,
   traceError: 2,
 }
 
@@ -147,9 +153,19 @@ const MIXED_TUNER = [
   { ts: iso(28_000), event: 'fact_promoted', session: 'session-1', factId: 'fact-aaaa', revision: 2, type: 'convention', status: 'verified', projectId: 'repo' },
   { ts: iso(27_000), event: 'fact_invalidated', session: 'session-1', factId: 'fact-bbbb', revision: 3, type: 'decision', status: 'invalidated', projectId: 'repo' },
   { ts: iso(26_000), event: 'fact_superseded', session: 'session-1', oldFactId: 'fact-old', newFactId: 'fact-bbbb' },
+  // v0.27/v0.28 seed + reconcile lifecycle (bank-scoped, never claim text).
+  { ts: iso(24_000), event: 'fact_seed_ok', bank: 'project-a', count: 3, bytes: 1200, status: 200, operationId: 'op-1' },
+  { ts: iso(23_500), event: 'fact_seed_ok', bank: 'project-a', count: 2, bytes: 800, status: 200 },
+  { ts: iso(23_000), event: 'fact_seed_dry_run', bank: 'project-a', count: 4, bytes: 1500 },
+  { ts: iso(22_500), event: 'fact_seed_failed', bank: 'project-a', status: 500, error: 'claim text should never leak' },
+  { ts: iso(22_000), event: 'fact_seed_reconcile', bank: 'project-a', upserted: 2, unchanged: 5, removed: 1, failed: 0, bytes: 900 },
+  { ts: iso(30_500), event: 'fact_seed_reconcile', bank: 'project-a', upserted: 9, removed: 9, dryRun: true },
+  { ts: iso(21_500), event: 'fact_seed_ok', bank: 'other-bank', count: 99, bytes: 9999, status: 200 },
+  { ts: iso(21_400), event: 'fact_seed_ok', session: 'eval-20261129', count: 99, bytes: 9999, status: 200 },
   { ts: iso(25_000), event: 'fact_added', session: 'eval-20261129', factId: 'fact-eval', revision: 1, type: 'hypothesis', status: 'candidate' },
   // Outside the 24h window: must never contribute counts or "last" values.
   { ts: iso(48 * 3_600_000), event: 'memory_view', viewId: 'old-view', session: 'session-1', mode: 'full', tokens: 999, hash: 'old', sequence: 99 },
+  { ts: iso(48 * 3_600_000), event: 'fact_seed_ok', bank: 'project-a', count: 50, bytes: 10, status: 200 },
 ]
 
 // --- 1. old-only journals: identical classes, empty insights ---------------
@@ -169,7 +185,18 @@ check('an old-only journal produces the exact pre-v0.26 classes and empty insigh
     views: { count: 0, last: null },
     decisions: { count: 0, last: null },
     traceErrors: { invalid: 0, failed: 0 },
-    facts: { added: 0, promoted: 0, invalidated: 0, superseded: 0, last: null },
+    facts: {
+      added: 0,
+      promoted: 0,
+      invalidated: 0,
+      superseded: 0,
+      seeded: 0,
+      removed: 0,
+      seedFailed: 0,
+      dryRuns: 0,
+      last: null,
+      lastSeed: null,
+    },
   })
   assert.equal(activity.exists, true)
   assert.equal(activity.scanned, 4)
@@ -186,6 +213,10 @@ check('classifyMoveEvent maps the new families without retargeting old events', 
   assert.equal(classifyMoveEvent('fact_promoted'), 'fact')
   assert.equal(classifyMoveEvent('fact_invalidated'), 'fact')
   assert.equal(classifyMoveEvent('fact_superseded'), 'fact')
+  assert.equal(classifyMoveEvent('fact_seed_ok'), 'fact')
+  assert.equal(classifyMoveEvent('fact_seed_dry_run'), 'fact')
+  assert.equal(classifyMoveEvent('fact_seed_failed'), 'fact', 'seed failures are fact-family, not generic failed')
+  assert.equal(classifyMoveEvent('fact_seed_reconcile'), 'fact')
   assert.equal(classifyMoveEvent('trace_invalid'), 'traceError')
   assert.equal(classifyMoveEvent('trace_failed'), 'traceError', 'trace errors beat the generic _failed suffix')
   // Pre-existing mappings are unchanged.
@@ -234,8 +265,52 @@ check('insights aggregate the new families with bank and eval-session filtering'
     promoted: 1,
     invalidated: 1,
     superseded: 1,
+    seeded: 7,
+    removed: 1,
+    seedFailed: 1,
+    dryRuns: 2,
     last: { event: 'fact_superseded', factId: 'fact-bbbb', status: null, ts: iso(26_000) },
+    lastSeed: {
+      event: 'fact_seed_reconcile',
+      count: null,
+      upserted: 2,
+      unchanged: 5,
+      removed: 1,
+      failed: 0,
+      bytes: 900,
+      status: null,
+      dryRun: false,
+      ts: iso(22_000),
+    },
   })
+})
+
+check('the seed/reconcile lifecycle is counted additively and stays claim-free', () => {
+  for (const event of ['fact_seed_ok', 'fact_seed_dry_run', 'fact_seed_failed', 'fact_seed_reconcile']) {
+    assert.equal(classifyMoveEvent(event), 'fact')
+  }
+  const insights = summarizeJournalInsights({ bank: 'project-a', now: NOW })
+  assert.equal(insights.facts.seeded, 7, 'successful seed counts sum (fact_seed_ok + reconcile upserted)')
+  assert.equal(insights.facts.removed, 1, 'reconcile removals sum')
+  assert.equal(insights.facts.seedFailed, 1, 'failed runs are counted')
+  assert.equal(insights.facts.dryRuns, 2, 'dry runs are counted; a dry-run reconcile plans but never seeds or removes')
+  assert.deepEqual(insights.facts.lastSeed, {
+    event: 'fact_seed_reconcile',
+    count: null,
+    upserted: 2,
+    unchanged: 5,
+    removed: 1,
+    failed: 0,
+    bytes: 900,
+    status: null,
+    dryRun: false,
+    ts: iso(22_000),
+  }, 'the newest seed/reconcile event is exposed with its bounded fields')
+  assert.equal(insights.facts.last.event, 'fact_superseded', 'registry `last` is not replaced by seed events')
+  // A seeded fact count is journal-derived bookkeeping, never claim text.
+  const serialized = JSON.stringify(insights)
+  assert.equal(serialized.includes('claim text should never leak'), false, 'seed error text is never exposed')
+  assert.equal(serialized.includes('verified fact claim'), false)
 })
 
 check('without a bank filter only eval traffic is dropped', () => {
@@ -244,6 +319,8 @@ check('without a bank filter only eval traffic is dropped', () => {
   assert.equal(insights.views.count, 2, 'eval-* sessions never look like live views')
   assert.equal(insights.decisions.count, 2)
   assert.equal(insights.facts.added, 2, 'the eval fact row is dropped')
+  assert.equal(insights.facts.seeded, 106, 'the other bank seed row is included without a filter; eval stays dropped')
+  assert.equal(insights.facts.removed, 1)
 })
 
 check('insights are deterministic, windowed and bounded', () => {
@@ -288,6 +365,49 @@ check('summarizeTunerJournal still works on the mixed journal (log.js is unchang
   assert.equal(typeof summary.path, 'string')
   assert.equal(summary.exists, true)
   assert.equal(typeof summary.capped, 'number')
+})
+
+check('a dry-run-only journal counts dry runs without claiming seeds', () => {
+  writeJournal(TUNER, [
+    ...OLD_TUNER,
+    { ts: iso(5_000), event: 'fact_seed_dry_run', bank: 'project-a', count: 4, bytes: 1500 },
+  ])
+  const insights = summarizeJournalInsights({ now: NOW })
+  assert.equal(insights.facts.dryRuns, 1)
+  assert.equal(insights.facts.seeded, 0, 'a dry run must not claim successful seeds')
+  assert.equal(insights.facts.removed, 0)
+  assert.equal(insights.facts.seedFailed, 0)
+  assert.deepEqual(insights.facts.lastSeed, {
+    event: 'fact_seed_dry_run',
+    count: 4,
+    upserted: null,
+    unchanged: null,
+    removed: null,
+    failed: null,
+    bytes: 1500,
+    status: null,
+    dryRun: true,
+    ts: iso(5_000),
+  })
+  assert.deepEqual(formatStatusInsights(insights), ['  facts    +0 added · 0 verified · 0 invalidated · seeded 0 · dry runs 1'])
+})
+
+check('seed failures are counted with a bounded status and no error text', () => {
+  const longError = `claim body ${'x'.repeat(500)}`
+  writeJournal(TUNER, [
+    ...OLD_TUNER,
+    { ts: iso(4_000), event: 'fact_seed_failed', bank: 'project-a', status: 503, error: longError },
+  ])
+  const insights = summarizeJournalInsights({ now: NOW })
+  assert.equal(insights.facts.seedFailed, 1)
+  assert.equal(insights.facts.seeded, 0)
+  assert.equal(insights.facts.lastSeed.event, 'fact_seed_failed')
+  assert.equal(insights.facts.lastSeed.status, '503', 'a numeric HTTP status is exposed as bounded text')
+  assert.equal(insights.facts.lastSeed.failed, 1)
+  assert.equal(insights.facts.lastSeed.bytes, null)
+  const serialized = JSON.stringify(insights)
+  assert.equal(serialized.includes('claim body'), false, 'failure error text never reaches status')
+  assert.deepEqual(formatStatusInsights(insights), ['  facts    +0 added · 0 verified · 0 invalidated · seeded 0 · seed failed 1'])
 })
 
 // --- 3. additive status lines ---------------------------------------------
@@ -381,7 +501,7 @@ check('formatStatusInsights emits three aligned additive lines only when data ex
   assert.deepEqual(formatStatusInsights(insights), [
     '  routing  last hybrid first turn: pages first with recall fallback (dsh-hindsight-tuner/retrieval-policy@1) · 2 routed · 2 deadline(s), 1 expired, max ~7400ms',
     `  views    2 (last delta, ~120 tok, ${VIEW_DELTA.slice(0, 8)}) · decisions 2 (last inject-delta, propensity 1)`,
-    '  facts    +2 added · 1 verified · 1 invalidated · 1 superseded',
+    '  facts    +2 added · 1 verified · 1 invalidated · 1 superseded · seeded 7 · removed 1 · dry runs 2 · seed failed 1',
   ])
   assert.deepEqual(formatStatusInsights(emptyInsights()), [], 'zero shape prints nothing')
   assert.deepEqual(formatStatusInsights(null), [])
@@ -412,6 +532,26 @@ check('formatStatusInsights degrades gracefully for partial data and sanitises t
   const supersededOnly = emptyInsights()
   supersededOnly.facts.superseded = 1
   assert.deepEqual(formatStatusInsights(supersededOnly), ['  facts    +0 added · 0 verified · 0 invalidated · 1 superseded'])
+
+  const seedOnly = emptyInsights()
+  seedOnly.facts.seeded = 3
+  seedOnly.facts.lastSeed = { event: 'fact_seed_ok', count: 3, upserted: null, unchanged: null, removed: null, failed: null, bytes: 1200, status: '200', dryRun: false, ts: iso(1000) }
+  assert.deepEqual(formatStatusInsights(seedOnly), ['  facts    +0 added · 0 verified · 0 invalidated · seeded 3'])
+
+  const reconcileOnly = emptyInsights()
+  reconcileOnly.facts.removed = 2
+  reconcileOnly.facts.lastSeed = { event: 'fact_seed_reconcile', count: null, upserted: 0, unchanged: 4, removed: 2, failed: 0, bytes: 700, status: null, dryRun: false, ts: iso(1000) }
+  assert.deepEqual(formatStatusInsights(reconcileOnly), ['  facts    +0 added · 0 verified · 0 invalidated · seeded 0 · removed 2'])
+
+  const dryRunOnly = emptyInsights()
+  dryRunOnly.facts.dryRuns = 1
+  dryRunOnly.facts.lastSeed = { event: 'fact_seed_dry_run', count: 4, upserted: null, unchanged: null, removed: null, failed: null, bytes: 1500, status: null, dryRun: true, ts: iso(1000) }
+  assert.deepEqual(formatStatusInsights(dryRunOnly), ['  facts    +0 added · 0 verified · 0 invalidated · seeded 0 · dry runs 1'])
+
+  const seedFailedOnly = emptyInsights()
+  seedFailedOnly.facts.seedFailed = 1
+  seedFailedOnly.facts.lastSeed = { event: 'fact_seed_failed', count: null, upserted: null, unchanged: null, removed: null, failed: 1, bytes: null, status: '500', dryRun: false, ts: iso(1000) }
+  assert.deepEqual(formatStatusInsights(seedFailedOnly), ['  facts    +0 added · 0 verified · 0 invalidated · seeded 0 · seed failed 1'])
 
   // Journal-derived labels are untrusted input: control characters and line
   // breaks must never break the status layout.

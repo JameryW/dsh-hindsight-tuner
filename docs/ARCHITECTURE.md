@@ -311,6 +311,7 @@ changing the memory backend.
 | 0.25 | evidence-checked facts: explicit Fact Registry (durable store, revisions/CAS), Validator Registry (Git/File/recorded-test/Human), per-type promotion policy, version-aware invalidation | must (governance foundation; explicit-only, never auto-extracts or injects); P3 still decides whether verified facts may be injected |
 | 0.26 | utility context compiler: observable-feature scoring, per-token priority with configurable alpha/weights, no forced fill, status insights for retrieval/view/decision/fact families, survey-cap regression fix | opt-in `viewPolicy: utility` / `A3-U` pending a real P2R ablation; status insights are journal-derived diagnostics, not a learning signal |
 | 0.27 | fact provenance bridge: anchors `[[fact:<id>]]`, verified-fact seeding into Hindsight documents with stable ids, MemoryView real-fact attribution, explicit `hindsight_fact seed` / `/hindsight facts seed`, P3 A4/A5 protocol docs | explicit-only P3 experiment plumbing; anchors are identity hints, not proof; P3 real runs decide whether fact seeding helps |
+| 0.28 | fact seed reconciliation: durable local seed state, changed-fact upserts, tombstone deletes for invalidated/missing facts, `mode=reconcile` / command default, `facts seed-status`, status lifecycle counters | explicit-only; no background sync; state is local bookkeeping, delete is backend-dependent; P3 unchanged |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -657,6 +658,55 @@ tombstones; claim text is rendered as fact content (bounded, URI-redacted);
 `runtime-trace`/`formal-proof` validators are still unimplemented; and no
 verified fact is injected unless an operator seeds it into a bank — even then,
 P3, not seeding, is the gate.
+
+## 16. v0.28 fact seed reconciliation (tombstones)
+
+v0.27 could publish verified facts into the bank, but a fact that later became
+invalidated, superseded, expired or removed left its seeded document behind
+forever — a stale-trap with a provenance marker. v0.28 adds explicit
+reconciliation; it still does not run on any turn.
+
+- **Durable local seed state (`lib/facts/seed-state.js`).** Reconciliation needs
+  to know which documents this machine published, for which fact and revision.
+  `seed-state@1` stores per-bank entries `{factId, documentId, revision,
+  statusAtSeed, contentHash, seededAt, updatedAt}` — an allow-list, so claim,
+  evidence or credential text can never be persisted. Bounds are 50 banks /
+  2000 entries with deterministic oldest-first pruning; writes are atomic
+  temp+fsync+rename with mode 0600 on POSIX and never throw. Reads are
+  all-or-nothing: a missing file is empty with no error, while corrupt JSON,
+  wrong schema, unknown fields, invalid entries or permission errors return
+  **empty banks plus an error**, never a partially trusted set. That is what
+  disables deletions when bookkeeping is damaged.
+- **Planning (`planFactSeed`) and reconciliation (`reconcileFactSeeds`).** The
+  plan is deterministic: a fact that is new, has a new revision, renders to a
+  different content hash, or maps to a different document id → upsert; the same
+  revision/hash/id → unchanged; a tracked entry whose fact is missing or whose
+  status is no longer in the selected seedable set → removal
+  (`fact-missing`, `status-invalidated`, …). With no state, there are no
+  removals. Dry-run plans only: zero HTTP and zero state writes. A real run
+  upserts one document per changed fact (so failures map to entries), then
+  deletes only when the upsert phase is fully clean; a successful upsert records
+  state, a failed upsert records nothing, and a failed delete keeps its entry
+  for a retry. A DELETE returning 404 is treated as a failure, not “already
+  gone”, because the backend contract is not assumed. Failures are values, not
+  exceptions.
+- **Surfaces.** The `hindsight_fact` tool gains `mode: 'upsert'|'reconcile'`
+  (default `upsert`, so v0.27 callers are unchanged); the explicit
+  `/hindsight facts seed` command defaults to `reconcile`. Both journal
+  `fact_seed_reconcile` (bank, counts, bytes, dryRun, no claims) or the
+  unchanged `fact_seed_ok`/`fact_seed_failed` rows. `/hindsight facts
+  seed-status [--json]` reads the local state for the current bank and lists
+  tracked entries/document ids without contacting the server. `status` adds
+  journal-derived `seeded`/`removed`/`seed failed` counters — activity trace,
+  not state truth; `seed-status` is the state view.
+- **Honest limits.** Reconciliation is explicit-only: invalidation without a
+  later re-seed leaves the document in place. State pruning can drop the oldest
+  tombstones beyond 2000 managed facts, after which those documents fall outside
+  reconciliation. Deletes depend on `DELETE /documents/:id` semantics and a 404
+  is retried rather than ignored; one POST per changed fact is slower than the
+  v0.27 batch path but gives precise failure attribution. The state file is local
+  bookkeeping, not proof that the backend content matches it, and P3 still
+  decides whether seeded facts help at all.
 
 The one-line summary: **Hindsight stores memory, the tuner governs memory,
 Budgeted View improves information per token, and real task A/B runs decide what

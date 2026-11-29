@@ -73,6 +73,11 @@ import {
   createFactRegistry,
   createFileFactStore,
   evaluateValidity,
+  getBankState,
+  readSeedState,
+  reconcileFactSeeds,
+  seedReconcileSummary,
+  seedStatePath,
   seedSummary,
   seedVerifiedFacts,
 } from './lib/facts/index.js'
@@ -1775,11 +1780,52 @@ export function apply(ctx, rawConfig) {
       // back.
       const parts = String(options.query ?? '').trim().split(/\s+/).filter(Boolean)
       const sub = (parts.shift() || 'list').toLowerCase()
-      if (!['list', 'show', 'get', 'stale', 'seed'].includes(sub)) {
-        return `Refused: unknown facts action "${sub}"; use list, show <factId>, stale, or seed [--dry-run].`
+      if (!['list', 'show', 'get', 'stale', 'seed', 'seed-status'].includes(sub)) {
+        return `Refused: unknown facts action "${sub}"; use list, show <factId>, stale, seed [reconcile|upsert] [--dry-run], or seed-status.`
       }
       const store = createFileFactStore()
       const registry = createFactRegistry({ store })
+      if (sub === 'seed-status') {
+        // Read-only bookkeeping view: which fact documents this machine has
+        // published into the current bank. It reads the local seed state (not
+        // the server), so it stays useful when Hindsight is down.
+        const target = resolveRuntimeTarget(cwd)
+        const statePath = seedStatePath()
+        const state = readSeedState({ path: statePath })
+        const bankState = getBankState(state, target.resolution.bank)
+        const entries = bankState && bankState.entries && typeof bankState.entries === 'object'
+          ? Object.values(bankState.entries)
+          : []
+        const facts = registry.list()
+        const verifiedCount = facts.filter((fact) => fact.status === 'verified').length
+        if (options.json === true) {
+          return JSON.stringify({
+            bank: target.resolution.bank,
+            path: statePath,
+            updatedAt: bankState?.updatedAt ?? null,
+            tracked: entries.length,
+            verified: verifiedCount,
+            facts: facts.length,
+            stateError: state.error ?? null,
+            entries,
+          }, null, 2)
+        }
+        const lines = [
+          `Fact seed state · bank ${target.resolution.bank} · ${entries.length} tracked document(s)` +
+            ` · registry ${verifiedCount}/${facts.length} verified` +
+            (bankState?.updatedAt ? ` · updated ${bankState.updatedAt}` : ''),
+          `state: ${statePath}${state.error ? ` · read error: ${state.error}` : ''}`,
+        ]
+        if (entries.length === 0) {
+          lines.push('No seeded fact documents tracked for this bank yet. Run /hindsight facts seed to publish verified facts.')
+        } else {
+          for (const entry of entries.slice(0, 20)) {
+            lines.push(`- ${entry.factId} rev ${entry.revision ?? '?'} · ${entry.statusAtSeed ?? '?'} · ${entry.documentId}`)
+          }
+          if (entries.length > 20) lines.push(`  …+${entries.length - 20} more`)
+        }
+        return lines.join('\n')
+      }
       if (sub === 'seed') {
         if (settings.allowMemoryRetain === false) {
           return 'Refused: memory retention is disabled (allowMemoryRetain: false).'
@@ -1798,6 +1844,66 @@ export function apply(ctx, rawConfig) {
         const dryRun = options.dryRun === true
         const tags = resolveRetainTags(target, settings, [...FACT_SEED_TAGS])
         const scopes = target.effective.observationScopes ?? settings.observationScopes
+        // `reconcile` (the command default) also tombstones documents for facts
+        // that are no longer seedable; `upsert` is the v0.27 publish-only path.
+        const requestedMode = parts[0] && ['upsert', 'reconcile'].includes(String(parts[0]).toLowerCase())
+          ? String(parts.shift()).toLowerCase()
+          : 'reconcile'
+        if (parts.length > 0) {
+          return `Refused: unknown seed option "${parts[0]}"; use /hindsight facts seed [reconcile|upsert] [--dry-run].`
+        }
+        if (requestedMode === 'reconcile') {
+          const statePath = seedStatePath()
+          const seedState = readSeedState({ path: statePath })
+          try {
+            const result = await withDaemonWake(target, 10_000, () => reconcileFactSeeds({
+              apiUrl: target.server.apiUrl,
+              apiToken: target.server.token,
+              tokenProvider: liveTokenProvider(target.cwd),
+              bankId: target.resolution.bank,
+              facts: registry.snapshot(),
+              state: seedState,
+              path: statePath,
+              dryRun,
+              statuses: ['verified'],
+              tags,
+              observationScopes: scopes,
+              timeoutMs: 10_000,
+            }))
+            const failedUpserts = Array.isArray(result.failedUpserts) ? result.failedUpserts.length : 0
+            const failedRemovals = Array.isArray(result.failedRemovals) ? result.failedRemovals.length : 0
+            record({
+              event: 'fact_seed_reconcile',
+              bank: target.resolution.bank,
+              dryRun,
+              upserted: result.upserted,
+              unchanged: result.unchanged,
+              removed: result.removed,
+              failedUpserts,
+              failedRemovals,
+              failed: failedUpserts + failedRemovals,
+              bytes: result.bytes,
+            })
+            if (!result.ok) {
+              record({
+                event: 'fact_seed_failed',
+                bank: target.resolution.bank,
+                status: result.status ?? 0,
+                error: String(result.error ?? result.stateError ?? 'reconcile failed').slice(0, 200),
+              })
+              return `fact seed reconcile failed: ${result.error ?? result.stateError ?? 'unknown error'}`
+            }
+            return seedReconcileSummary(result)
+          } catch (error) {
+            record({
+              event: 'fact_seed_failed',
+              bank: target.resolution.bank,
+              status: 0,
+              error: String(error?.message ?? error).slice(0, 200),
+            })
+            return `fact seed reconcile failed: ${String(error?.message ?? error)}`
+          }
+        }
         try {
           const result = await withDaemonWake(target, 10_000, () => seedVerifiedFacts({
             apiUrl: target.server.apiUrl,
@@ -2321,7 +2427,7 @@ export function apply(ctx, rawConfig) {
     try {
       commandCtx.commands.register({
         name: 'hindsight',
-        description: 'Hindsight memory: status [--json] | stats [--json] | facts [list|show <id>|stale|seed [--dry-run]] [--json] | config [key [val]] [--unset] [--dry-run] [--json] | init [--limit N] | sync [--limit N] [--json] | survey [--dry-run] [--json] | docs [query] [--limit N] [--json] | forget <doc_id|page:id> [--json] | consolidate [--json] | ops [status|active] [--limit N] [--json] | export <file> [--json] | import <file> [--json] | daemon [status|start|stop] [--json] | pages [query] [--limit N] | read <page_id|title|path> [--json] | recall <query> [--limit N] | reflect <query> | retain <note> [--global] | seed [--limit N] | tune [--dry-run] [--overwrite] [--cap N] | revert [--dry-run] | probe | suggest | enable | disable',
+        description: 'Hindsight memory: status [--json] | stats [--json] | facts [list|show <id>|stale|seed [reconcile|upsert] [--dry-run]|seed-status] [--json] | config [key [val]] [--unset] [--dry-run] [--json] | init [--limit N] | sync [--limit N] [--json] | survey [--dry-run] [--json] | docs [query] [--limit N] [--json] | forget <doc_id|page:id> [--json] | consolidate [--json] | ops [status|active] [--limit N] [--json] | export <file> [--json] | import <file> [--json] | daemon [status|start|stop] [--json] | pages [query] [--limit N] | read <page_id|title|path> [--json] | recall <query> [--limit N] | reflect <query> | retain <note> [--global] | seed [--limit N] | tune [--dry-run] [--overwrite] [--cap N] | revert [--dry-run] | probe | suggest | enable | disable',
         async handler(invocation) {
           const parts = String(invocation?.rawInput ?? '').trim().split(/\s+/).filter(Boolean)
           const action = parts.shift() || 'status'
@@ -2364,7 +2470,7 @@ export function apply(ctx, rawConfig) {
               query: flags.positional.join(' '),
               json: flags.json === true,
             })
-            const isError = /^(?:Refused:|Config failed:|Init failed|Sync failed|Survey failed|Docs failed|Forget failed|Consolidate failed|Ops failed|Read failed|Export failed|Import failed|Daemon failed|Seed failed:|Pages failed|Recall failed|Reflect failed|Retain failed|Stats failed|Facts failed|fact seed failed)/.test(text)
+            const isError = /^(?:Refused:|Config failed:|Init failed|Sync failed|Survey failed|Docs failed|Forget failed|Consolidate failed|Ops failed|Read failed|Export failed|Import failed|Daemon failed|Seed failed:|Pages failed|Recall failed|Reflect failed|Retain failed|Stats failed|Facts failed|fact seed (?:reconcile )?failed)/.test(text)
             return { kind: isError ? 'error' : 'success', text }
           } catch (error) {
             return { kind: 'error', text: String(error?.message ?? error) }

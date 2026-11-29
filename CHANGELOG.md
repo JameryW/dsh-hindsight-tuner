@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.28.0
+
+- **Fact seed reconciliation — invalidated facts are tombstoned from the bank**
+  (`lib/facts/seed-state.js`, `lib/facts/seed.js`, `lib/facts/index.js`,
+  `lib/memory-lane.js`, `index.js`, `test/fact-reconcile.mjs`): v0.27 could
+  publish verified facts but had no lifecycle: a fact that later became
+  invalidated/superseded/expired, or disappeared, left its seeded document in
+  the bank forever. Reconciliation closes that gap, still explicit-only:
+  - **Durable local state.** `fact-seed-state@1` lives at
+    `<facts>/seed-state.json` (bounds 50 banks / 2000 entries, atomic
+    temp+fsync+rename, 0600 on POSIX, deterministic pruning) and records only
+    `factId/documentId/revision/statusAtSeed/contentHash/seededAt/updatedAt`.
+    Reads are all-or-nothing: missing is empty, while corrupt/wrong-schema/
+    permission errors return empty banks **plus an error** — damaged bookkeeping
+    never authorizes a delete.
+  - **Reconcile plan.** New/changed revision, rendered-content hash or document
+    id → upsert; same revision/hash/id → unchanged; a tracked entry whose fact
+    is missing or no longer in the selected statuses → removal; no state → no
+    removals. Dry-run performs zero HTTP and writes no state.
+  - **Apply.** Upserts one document per changed fact (precise failure mapping),
+    then deletes via `deleteDocument` only after a clean upsert phase; success
+    records state, failed upserts record nothing, failed deletes keep their
+    entry for retry (a 404 is treated as failure, not “already gone”). All
+    failures are returned values; `ok:false` only when writes/state failed, with
+    partial counts.
+  - **Surfaces.** `hindsight_fact action="seed"` gains
+    `mode: 'upsert'|'reconcile'` (default `upsert`, byte-compatible with v0.27);
+    `/hindsight facts seed` defaults to reconcile and accepts
+    `seed [reconcile|upsert] [--dry-run]`. `/hindsight facts seed-status
+    [--json]` shows tracked entries/document ids per current bank from local
+    state only (no server, no claims). Journal rows are
+    `fact_seed_reconcile` (bank/upserted/unchanged/removed/failed/bytes/dryRun)
+    or the unchanged `fact_seed_ok`/`fact_seed_failed`; no claim or evidence
+    text is journaled.
+- **Status lifecycle counters** (`lib/diagnostics.js`, `lib/format.js`,
+  `test/status-insights.mjs`): seed events join the lazy `fact` class and
+  `activity.insights.facts` gains additive `seeded` (successful publish counts,
+  excluding dry runs), `removed` (reconcile tombstones), `seedFailed`, `dryRuns`
+  and `lastSeed {event,count,upserted,unchanged,removed,failed,bytes,status,
+  dryRun,ts}`. The human `facts` line appends `· seeded S`, `· removed R`,
+  `· dry runs N`, `· seed failed F` only when those exist; journals with only
+  old events stay byte-identical. These are journal-derived activity counters,
+  not seed-state truth — `facts seed-status` is the state view.
+- **Docs/tests.** ARCHITECTURE §16 + 0.28 roadmap, README reconcile/
+  seed-status/tombstone docs, eval P3 protocol re-seed note; `test/fact-reconcile.mjs`
+  (22 checks) joins `npm test` and the 3-OS × 2-Node CI matrix; version pins move
+  to 0.28.0. Honest limits: no background sync, pruning can drop old tombstones
+  beyond 2000 managed facts, delete semantics depend on the backend route, and
+  P3 still decides whether seeded facts help. No default turn behavior changed.
+
 ## 0.27.0
 
 - **Fact provenance bridge — verified facts can now be seeded into the bank and

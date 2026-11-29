@@ -482,9 +482,9 @@ context by itself. `factRegistry: true` (default) enables:
 hindsight_fact action="add"    fact={type, claim, scope, evidenceRefs:[...]}
 hindsight_fact action="verify" factId="fact-…"     # validators -> verified/quarantined/unverified
 hindsight_fact action="stale"                       # re-check every fact against HEAD (writes)
-hindsight_fact action="seed"  [dryRun=true]         # publish verified facts into the current bank
+hindsight_fact action="seed"  [mode="upsert"|"reconcile"] [dryRun=true]  # publish; reconcile tombstones
 hindsight_fact action="list" | "get" | "invalidate" | "supersede"
-/hindsight facts [list|show <factId>|stale|seed [--dry-run]] [--json]
+/hindsight facts [list|show <factId>|stale|seed [reconcile|upsert] [--dry-run]|seed-status] [--json]
 ```
 
 A fact is stored under `<DSH_HOME>/storages/dsh-hindsight-tuner/facts/facts.json`
@@ -528,8 +528,25 @@ fact. It is explicit-only and never runs on a turn:
   or credentials; claim/URI text is anchor-defanged and bounded. Limits: 100
   facts, 8 KB per document, 200 KB per batch.
 - Only `verified` facts are seedable by default; candidates/unverified are
-  skipped and reported. There is no tombstoning: when a fact later degrades,
-  re-seed or clean the bank explicitly.
+  skipped and reported.
+- **Reconciliation (`mode="reconcile"`, command default):** a change in a fact's
+  revision/content, or a fact that becomes invalidated/superseded/stale or
+  disappears, is handled by re-publishing the changed document and **deleting
+  the tracked document** for a no-longer-seedable fact. Deleting relies on the
+  local seed state (`<facts>/seed-state.json`, < 50 banks / 2000 entries,
+  atomic, no claim text) and only ever removes a document that this machine
+  recorded as published; a corrupt or missing state never authorizes a delete.
+  Dry-run performs zero HTTP and writes no state. Partial failures keep the
+  affected state entry for a later retry (a 404 delete is treated as a failure,
+  not "already gone"); failed upserts defer that run's deletions. Reconciliation
+  is explicit-only — there is no background sync, so re-run seed after
+  invalidation.
+- `mode="upsert"` is the v0.27 publish-only path (no deletion); the agent tool
+  defaults to it for compatibility, while `/hindsight facts seed` defaults to
+  reconcile. `/hindsight facts seed-status [--json]` shows the tracked state
+  (entry count, bank, last updated, per-fact document ids) without reading the
+  server or printing claims; `status` also shows journal-derived `seeded` /
+  `removed` counters.
 - The bank is still ordinary memory: seeding is not evidence of benefit. The P3
   A4/A5 protocol in [eval/README.md](eval/README.md) explains how to build the
   oracle fact set, seed the A4 bank (dry-run first), prepare A5 from raw session
@@ -543,9 +560,10 @@ trusting it.
 
 Honest boundaries: no automatic extraction, no AST/runtime/formal validators, no
 command-executing test validator, no cryptographic human attestation, and no
-automatic seeding or injection of facts into prompts — the seed is an explicit
-P3 experiment action, and whether verified facts help remains the P3 real-task
-gate (`A4`/`A5`), which has not been run.
+automatic seeding/sync/injection of facts into prompts — a seed (and its
+reconcile tombstones) is an explicit P3 experiment action, its seed state is
+local bookkeeping rather than proof of backend content, and whether verified
+facts help remains the P3 real-task gate (`A4`/`A5`), which has not been run.
 
 ## A/B evaluation
 

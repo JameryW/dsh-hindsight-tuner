@@ -375,12 +375,16 @@ pollution causes measurable harm, and only a completed A4/A5 run answers it.
 2. **Seed the A4 bank** with those verified facts:
    `/hindsight facts seed --dry-run` first (prints the planned
    `factdoc-fact-…` document ids and zero HTTP), then `/hindsight facts seed`
-   (or the tool's `action="seed"`). Each document carries the exact
-   `[[fact:<id>]]` anchor, the claim, validity and only evidence metadata
+   (or the tool's `action="seed" mode="reconcile"`). Each document carries the
+   exact `[[fact:<id>]]` anchor, the claim, validity and only evidence metadata
    (type/path/commit/hash prefix/result) — never file bodies or credentials.
-   The ids are stable, so re-seeding the same registry is an upsert, not an
-   append (backend permitting); there is **no tombstoning**, so when a fact
-   later degrades, re-seed or clean the bank explicitly.
+   The ids are stable, so re-seeding an unchanged registry is an upsert, not an
+   append (backend permitting). Reconcile mode also **deletes the tracked
+   document for a fact that is no longer verified/seedable** using the local
+   seed state; because there is no background sync, re-run seed after a fact
+   degrades and record the `removed` count with the seed summary. Use
+   `/hindsight facts seed-status` to inspect the tracked state, and remember
+   that it is local bookkeeping, not proof of backend content.
 3. **Build the A5 bank** through the ordinary raw-retain / Git-seed path, with
    no registry involvement.
 4. **Freeze each bank separately** (`--fingerprint-out` once per bank; never one

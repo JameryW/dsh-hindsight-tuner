@@ -50,6 +50,7 @@ jobs:
         run: |
           node test/fact-seed.mjs
           node test/fact-link.mjs
+          node test/fact-reconcile.mjs
       - name: Strict memory snapshot and durable retain outbox
         run: |
           node test/snapshot.mjs
