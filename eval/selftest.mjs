@@ -2704,7 +2704,7 @@ const spawnModule = await import('node:child_process')
 // Main
 // ---------------------------------------------------------------------------
 
-const ENV_KEYS = ['HINDSIGHT_API_URL', 'HINDSIGHT_BANK_ID', 'HINDSIGHT_API_TOKEN']
+const ENV_KEYS = ['HINDSIGHT_API_URL', 'HINDSIGHT_BANK_ID', 'HINDSIGHT_API_TOKEN', 'DSH_HOME']
 const savedEnv = new Map(ENV_KEYS.map((key) => [key, process.env[key]]))
 for (const key of ENV_KEYS) delete process.env[key]
 
@@ -2716,6 +2716,7 @@ const tempRoot = mkdtempSync(join(tmpdir(), 'dsh-eval-selftest-'))
 // status/verify-live count test traffic as live memory activity.
 const savedDshHome = process.env.DSH_HOME
 evalDshHome = join(tempRoot, 'dsh-home')
+mkdirSync(evalDshHome, { recursive: true })
 process.env.DSH_HOME = evalDshHome
 let setupFailure = null
 

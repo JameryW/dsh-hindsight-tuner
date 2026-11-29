@@ -1059,6 +1059,45 @@ try {
     assert.match(wokeViaTool, /Auto-woken daemon memory fact/, 'native tool hindsight_recall auto-wakes stopped daemon')
     const stopAfterTool = await cmd.handler({ rawInput: 'daemon stop', agent: { session } })
     assert.equal(stopAfterTool.kind, 'success')
+
+    // 9b. Racing wakes must share one spawn. Two sessions opening during a cold
+    // start used to each issue `daemon start`, and each start hard-kills the
+    // instance the previous attempt had just launched.
+    const raceFinder = createServer()
+    await new Promise((r) => raceFinder.listen(0, '127.0.0.1', r))
+    const racePort = raceFinder.address().port
+    await new Promise((r) => raceFinder.close(r))
+
+    const spawnLog = join(scratch, 'race-daemon-spawns.log')
+    const slowDaemon = join(scratch, 'mock-slow-embed.mjs')
+    writeFileSync(slowDaemon, [
+      "import { appendFileSync } from 'node:fs'",
+      "import { createServer } from 'node:http'",
+      `appendFileSync(${JSON.stringify(spawnLog)}, 'spawn\\n')`,
+      'const idx = process.argv.indexOf("--port")',
+      'const port = Number(process.argv[idx + 1])',
+      'setTimeout(() => {',
+      '  const srv = createServer((req, res) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ status: "ok" })) })',
+      '  srv.listen(port, "127.0.0.1", () => { const timer = setTimeout(() => process.exit(0), 8000); timer.unref() })',
+      '}, 900)',
+    ].join('\n'))
+
+    const { ensureDaemonAwake } = await import(pathToFileURL(join(root, 'lib', 'http-client.js')).href)
+    const wakeAfter = (delayMs) => new Promise((resolveWake) => {
+      setTimeout(() => {
+        resolveWake(ensureDaemonAwake({
+          apiUrl: `http://127.0.0.1:${racePort}`,
+          apiPort: racePort,
+          embedPackagePath: slowDaemon,
+          waitMs: 5000,
+        }))
+      }, delayMs)
+    })
+    const [wakeA, wakeB] = await Promise.all([wakeAfter(0), wakeAfter(60)])
+    assert.ok(wakeA.ok && wakeB.ok, `both racing wakes reach a healthy daemon (${wakeA.error ?? 'ok'} / ${wakeB.error ?? 'ok'})`)
+    const spawnCount = readFileSync(spawnLog, 'utf8').trim().split('\n').filter(Boolean).length
+    assert.equal(spawnCount, 1, 'racing wakes spawn the daemon exactly once')
+    assert.ok(wakeA.joined === true || wakeB.joined === true, 'the racing caller joins the in-flight attempt')
   } finally {
     writeFileSync(process.env.HINDSIGHT_CONFIG, JSON.stringify(baseCfg, null, 2))
   }

@@ -627,6 +627,19 @@ try {
   const afterCrashRevert = revertTuning()
   assert.deepEqual(afterCrashRevert.reverted, [], 'explicit removed=true and had=true null-restore both settle pending state')
   assert.equal(readConfigFile().config.keptNull, null)
+
+  // A default this plugin wrote follows a changed preset; a user edit still wins.
+  writeFileSync(process.env.HINDSIGHT_CONFIG, JSON.stringify({}, null, 2))
+  writeFileSync(join(isoStateDir, 'state.json'), JSON.stringify({ applied: {} }))
+  applyTuning({ preset: [['autoInject', 'pages']] })
+  assert.equal(readConfigFile().config.autoInject, 'pages')
+  const refreshedDefault = applyTuning({ preset: [['autoInject', 'recall']] })
+  assert.deepEqual(refreshedDefault.changed.map((entry) => entry.path), ['autoInject'], 'an unedited default follows the preset')
+  assert.equal(readConfigFile().config.autoInject, 'recall')
+  assert.equal(applyTuning({ preset: [['autoInject', 'recall']], dryRun: true }).changed.length, 0, 'dry run reads the recorded state')
+  writeFileSync(process.env.HINDSIGHT_CONFIG, JSON.stringify({ autoInject: 'reflect' }, null, 2))
+  assert.equal(applyTuning({ preset: [['autoInject', 'recall']] }).changed.length, 0, 'a user edit still needs overwrite')
+  assert.equal(readConfigFile().config.autoInject, 'reflect')
 } finally {
   process.env.DSH_HOME = savedDshHome
   process.env.HINDSIGHT_CONFIG = savedCfgFile

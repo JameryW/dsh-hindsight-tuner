@@ -259,6 +259,30 @@ function integrationCompatibility(integration) {
   }
 }
 
+function numberOrNull(value) {
+  const n = Number(value)
+  return Number.isFinite(n) ? n : null
+}
+
+/** Compact view of the bank's operational counters (`/stats`). */
+function summarizeHealth(stats) {
+  if (!stats || typeof stats !== 'object' || Array.isArray(stats)) return null
+  return {
+    nodes: numberOrNull(stats.total_nodes),
+    documents: numberOrNull(stats.total_documents),
+    operations: {
+      failed: numberOrNull(stats.failed_operations),
+      pending: numberOrNull(stats.pending_operations),
+    },
+    consolidation: {
+      pending: numberOrNull(stats.pending_consolidation),
+      failed: numberOrNull(stats.failed_consolidation),
+    },
+    pausedMentalModels: numberOrNull(stats.paused_mental_models),
+    lastWriteAt: typeof stats.last_memory_write_at === 'string' ? stats.last_memory_write_at : null,
+  }
+}
+
 async function buildStatus(settings, stats, governor, cwd = process.cwd(), sessionId = null, { skipProbe = false } = {}) {
   const target = resolveRuntimeTarget(cwd)
   const { file, project, resolution, layers, effective, isOptedOut, server } = target
@@ -274,6 +298,17 @@ async function buildStatus(settings, stats, governor, cwd = process.cwd(), sessi
         bankId: resolution.bank,
         timeoutMs: 4000,
       })
+    : null
+  // A reachable daemon says nothing about the bank behind it: extraction can be
+  // failing and consolidation can be backed up for days while `/health` stays
+  // green. Surface the server's own counters next to the probe.
+  const bankStats = shouldProbe && probe?.ok
+    ? await fetchBankStats({
+        apiUrl: server.apiUrl,
+        apiToken: server.token,
+        bankId: resolution.bank,
+        timeoutMs: 2500,
+      }).catch(() => null)
     : null
 
   const session = governor.session(sessionId)
@@ -323,6 +358,7 @@ async function buildStatus(settings, stats, governor, cwd = process.cwd(), sessi
     bank: resolution.bank,
     bankSource: resolution.source,
     bankBase: resolution.base ?? null,
+    health: bankStats?.ok ? summarizeHealth(bankStats.stats) : null,
     project,
     bundles: bundles.bundles,
     bundleProfile: bundles.profile,
@@ -1782,7 +1818,19 @@ export function apply(ctx, rawConfig) {
       }
       if (sub === 'start') {
         const res = await ensureDaemonAwake({ ...baseOpts, waitMs: 3000 })
-        if (!res.ok) return `Daemon failed to start: ${res.error}`
+        if (!res.ok) {
+          // A cold daemon loads its local models for ~1 min before it answers
+          // /health; reporting that window as a failure sent users into a
+          // restart loop that killed the instance they had just started.
+          if (res.starting) {
+            if (res.spawned) record({ event: 'daemon_started', harness: 'dsh', apiUrl: target.server.apiUrl })
+            if (options.json === true) return JSON.stringify({ action: 'start', apiUrl: target.server.apiUrl, ...res }, null, 2)
+            return res.spawned
+              ? `Hindsight daemon starting at ${target.server.apiUrl} — a cold start loads local models (about a minute). Run /hindsight daemon status to check readiness.`
+              : `Hindsight daemon is still starting at ${target.server.apiUrl}. Run /hindsight daemon status to check readiness.`
+          }
+          return `Daemon failed to start: ${res.error}`
+        }
         if (res.spawned) record({ event: 'daemon_started', harness: 'dsh', apiUrl: target.server.apiUrl })
         if (options.json === true) return JSON.stringify({ action: 'start', apiUrl: target.server.apiUrl, ...res }, null, 2)
         return res.spawned

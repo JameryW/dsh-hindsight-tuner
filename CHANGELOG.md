@@ -2,6 +2,44 @@
 
 ## 0.20.1
 
+- **Daemon wake no longer kills the daemon it wakes** (`lib/http-client.js`,
+  `index.js`, `test/integration.mjs`): a cold `hindsight-api` refuses
+  connections for 35-60 s while it loads its embedding and reranker models, and
+  the wake path treated a 400 ms `/health` miss as death. Every session open
+  could then issue `hindsight-embed daemon start`, which replaces the running
+  instance — 13 daemon starts on 2026-11-29 with no graceful shutdown anywhere
+  in the log, and 42 `ECONNREFUSED` entries in the tuner journal inside the same
+  windows. Wake now probes with a 2 s budget, shares one attempt per endpoint
+  across concurrent callers, and treats an endpoint as "starting" for a 120 s
+  cold-boot window during which it waits for health instead of spawning again.
+  `/hindsight daemon start` reports "starting" rather than "failed" during that
+  window, and `daemon stop` clears the wake state so an explicit restart still
+  works immediately. Verified by a new integration case that races two wakes and
+  asserts exactly one spawn.
+- **Status shows the bank, not just the port** (`index.js`, `lib/format.js`):
+  a green `/health` hid a bank with 443 failed operations, 34 pending
+  consolidations and 5/5 stale pages. `status` now reads `/stats` next to the
+  probe and prints `health   nodes … · ops failed … · consolidation pending …`.
+- **Honest tuning hints** (`lib/format.js`): the `drift` line promised that
+  `/hindsight tune` applies the preset, but `tune` is fill-missing-only unless
+  `--overwrite` is passed, so a key that already had a value produced a drift
+  line the suggested command could never clear.
+- **Auto-tune converges on its own defaults** (`lib/config-file.js`): a key the
+  plugin introduced (absent before it wrote one) and that nobody edited since is
+  still the plugin's default, so a changed preset now refreshes it without
+  `--overwrite`. Values a user or another harness set keep the old behaviour.
+  On this machine that clears the permanent `autoInject pages ≠ recall` drift:
+  the shared config had held `pages` from an older preset while the bundle asked
+  for `recall`, and the file layer wins, so every turn injected a 6.7 k-token
+  page snapshot that the budget cut to 2.4 k. `--dry-run` now reads the same
+  recorded state, so it no longer reports "no change" for an edit the real run
+  would make.
+- **Self-test isolation** (`eval/selftest.mjs`): the self-test runs the real
+  injection path, and it appended its `eval-*` sessions to the user's production
+  journal under `$DSH_HOME/storages/dsh-hindsight-tuner`. It now points
+  `DSH_HOME` at its temporary root; verified by comparing journal size across a
+  run (0 bytes written).
+
 - **Multi-page payload and stricter evidence anchors** (`lib/memory-lane.js`,
   `lib/view.js`): `composePageSections` now appends every hydrated page under a
   generous payload guard instead of stopping at the first page that exceeds
