@@ -1,5 +1,79 @@
 # Changelog
 
+## 0.25.0
+
+- **Evidence-checked Fact Registry foundation** (`lib/facts/model.js`,
+  `store.js`, `registry.js`, `conflict.js`, `promotion.js`, `invalidation.js`,
+  `index.js`, `test/facts.mjs`): Hindsight memories are prose and cannot say
+  whether a claim is still true or what proves it. This release adds a separate
+  governance metadata layer on top of Hindsight — explicit-only, advisory, and
+  with no automatic extraction, promotion or injection. A fact is
+  `{factId, revision, type, claim, scope, validity, evidenceRefs,
+  sourceMemoryIds, status, verificationMethod, verifiedAt, supersedes}` with
+  seven types (`preference`, `convention`, `architecture-fact`, `experience`,
+  `procedure`, `decision`, `hypothesis`) and six statuses; stable ids come from
+  project+type+claim hash, duplicates within a scope are rejected by the same
+  hash, and supersede links are validated against self-reference and cycles. The
+  durable store is `fact-registry@1` at
+  `<DSH_HOME>/storages/dsh-hindsight-tuner/facts/facts.json`
+  (`HINDSIGHT_TUNER_FACT_DIR` for tests): atomic temp+fsync+rename, a sidecar
+  lock with dead-pid takeover and bounded wait, file-level and per-fact CAS
+  revisions, corruption detection that refuses to overwrite silently, and
+  500-fact / 2 MiB bounds. Promotion is validator-only: every evidence ref must
+  pass and the per-type policy must be satisfied (preference → user
+  confirmation; convention/architecture-fact → Git/File; experience → recorded
+  test result; decision → Git/formal/human; hypothesis never auto-promoted); a
+  failed ref quarantines, missing/unknown evidence leaves `unverified` with
+  reasons, and **task success is not evidence**. Version-aware invalidation is
+  on demand: expiry, an evidence commit that is no longer an ancestor of HEAD, a
+  changed evidence path, or a workspace content-hash mismatch invalidates a
+  fact; facts without version-checkable evidence, or a missing git, report
+  `unknown` rather than silently valid. The 50-check suite covers CAS/conflict,
+  concurrent child writers, lock recovery, corrupt stores, promotion
+  pass/fail/unknown/quarantine, expiry, and real temporary-Git-repo drift.
+
+- **Validator Registry with explicit coverage gaps** (`lib/validators/registry.js`,
+  `git.js`, `file.js`, `test.js`, `human.js`, `index.js`,
+  `test/validators.mjs`): `supports(fact)` + `validate(fact, context) →
+  pass|fail|unknown`. GitValidator proves a commit exists, an optional path
+  exists at it, and an optional blob sha256 matches; FileValidator proves a
+  repo-contained workspace file hashes to the stored sha256 (rejecting absolute
+  paths, traversal, symlink escapes and oversized files); TestValidator accepts
+  a **recorded** pass/fail and never executes a command (arbitrary execution is
+  deliberately out of scope); HumanValidator accepts a non-empty confirmation
+  reference without claiming cryptographic attestation. `runtime-trace` and
+  `formal-proof` are reported as unimplemented and can never promote a fact;
+  `coverageGaps()` exposes the honest matrix. `validateAll()` reports per-ref
+  coverage (a ref passes only when at least one validator passes and none
+  fail/remain unknown), deterministic ordering, JSON-safe results, and
+  containment of throwing validators. 53 checks cover real temp-Git evidence,
+  hash mismatch, injected no-git, traversal/symlink/oversize rejection, recorded
+  test results, human confirmation, mixed coverage and git-absence skips.
+
+- **Explicit tool and command surface** (`lib/memory-lane.js`, `index.js`,
+  `lib/validate.js`, `scripts/config-reference.mjs`, `cordis.patch.yml`,
+  `README.md`): `factRegistry` (default `true`, env
+  `HINDSIGHT_TUNER_FACT_REGISTRY`) enables a new native `hindsight_fact` tool
+  (`list/get/add/verify/stale/invalidate/supersede`, JSON schema, journal rows
+  `fact_added`/`fact_promoted`/`fact_invalidated`/`fact_superseded`/… without
+  claim bodies) and a read-only `/hindsight facts [list|show <id>|stale]
+  [--json]` command. Writes happen only on explicit calls: `add` stores a
+  candidate, `verify` runs the validator registry and the promotion policy
+  against the current cwd/HEAD, `stale` applies version-aware invalidations, and
+  the command previews staleness without persisting. Nothing is injected into a
+  prompt; promotion into context remains the P3 (A4/A5) real-task gate. The
+  integration test's native-tool contract grows to 13 entries, the generated
+  configuration table covers 70 fields / 28 shipped keys, and the README,
+  `docs/ARCHITECTURE.md` §13, and `eval/README.md` state the gaps explicitly: no
+  AST/runtime/formal validator, no command-executing tests, no cryptographic
+  human attestation, no fact-to-MemoryView id link, and no automatic promotion.
+
+- **Release/CI** (`package.json`, `.github/workflows/test.yml`, `test/smoke.mjs`):
+  `npm test` and the 3-OS × 2-Node CI matrix run `test/facts.mjs` and
+  `test/validators.mjs`; the package contract pins 0.25.0. Still deferred, per
+  the roadmap: injection of verified facts (P3), the utility context compiler
+  (PR-11), policy learning, and multi-agent fact coordination.
+
 ## 0.24.0
 
 - **A turn's retrieval can no longer overrun its budget: one absolute deadline**

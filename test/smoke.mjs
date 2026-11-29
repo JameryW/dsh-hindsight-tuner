@@ -2989,6 +2989,7 @@ try {
       'hindsight_ingest_document',
       'hindsight_capture_initiative',
       'hindsight_survey_codebase',
+      'hindsight_fact',
     ],
     'standalone profile registers hindsight_tuner first followed by all built-in Hindsight tools',
   )
@@ -3697,7 +3698,7 @@ try {
 
 // --- package contract -------------------------------------------------------
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-assert.equal(pkg.version, '0.24.0', 'version matches this release')
+assert.equal(pkg.version, '0.25.0', 'version matches this release')
 assert.ok(pkg.engines?.node?.includes('>=22'), 'declares a Node floor the tests can rely on')
 assert.equal(pkg.license, 'MIT')
 assert.ok(pkg.files.includes('docs'), 'docs ship with the bundle')

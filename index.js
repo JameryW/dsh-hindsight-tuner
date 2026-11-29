@@ -68,6 +68,7 @@ import {
   projectName,
   summarizeActivity,
 } from './lib/diagnostics.js'
+import { createFactRegistry, createFileFactStore, evaluateValidity } from './lib/facts/index.js'
 import {
   ACCEPTED_INTEGRATION_LINES,
   TESTED_INTEGRATION,
@@ -83,6 +84,7 @@ import {
   staleProcess,
 } from './lib/format.js'
 import { createGovernor } from './lib/governor.js'
+import { resolveGitHeadFs } from './lib/git-fs.js'
 import { isLoopbackUrl } from './lib/local-api.js'
 import { buildDashboardSnapshot } from './lib/dashboard.js'
 import { flushJournal, record, summarizeTunerJournal } from './lib/log.js'
@@ -104,7 +106,7 @@ import { DEFAULT_VIEW_CONTEXT_MESSAGES } from './lib/view.js'
 const PLUGIN = 'hindsight-tuner'
 const ACTIONS = ['status', 'tune', 'revert', 'probe', 'suggest', 'enable', 'disable']
 const READ_ACTIONS = ['status', 'probe', 'suggest']
-const COMMAND_ACTIONS = [...ACTIONS, 'config', 'init', 'sync', 'survey', 'docs', 'forget', 'consolidate', 'ops', 'export', 'import', 'daemon', 'seed', 'pages', 'read', 'recall', 'reflect', 'retain', 'stats']
+const COMMAND_ACTIONS = [...ACTIONS, 'config', 'init', 'sync', 'survey', 'docs', 'forget', 'consolidate', 'ops', 'export', 'import', 'daemon', 'seed', 'pages', 'read', 'recall', 'reflect', 'retain', 'stats', 'facts']
 
 export const TUNER_ENV_KEYS = Object.freeze({
   viewPolicy: 'HINDSIGHT_TUNER_VIEW_POLICY',
@@ -125,6 +127,10 @@ export const TUNER_ENV_KEYS = Object.freeze({
   retrievalPolicy: 'HINDSIGHT_TUNER_RETRIEVAL_POLICY',
   unifiedDeadline: 'HINDSIGHT_TUNER_UNIFIED_DEADLINE',
   decisionTrace: 'HINDSIGHT_TUNER_DECISION_TRACE',
+  // v0.25 evidence-checked fact registry: explicit-only (no automatic
+  // extraction or injection), but an eval or a user profile must be able to pin
+  // it off/on through the same arm-env mechanism.
+  factRegistry: 'HINDSIGHT_TUNER_FACT_REGISTRY',
 })
 
 function envString(env, name) {
@@ -245,6 +251,7 @@ export function normalizeConfig(input, env = process.env) {
   const envRetrievalPolicy = envString(env, TUNER_ENV_KEYS.retrievalPolicy)
   const envUnifiedDeadline = envString(env, TUNER_ENV_KEYS.unifiedDeadline)
   const envDecisionTrace = envString(env, TUNER_ENV_KEYS.decisionTrace)
+  const envFactRegistry = envString(env, TUNER_ENV_KEYS.factRegistry)
 
   const rawTiers = raw.budgetTiers
   // An env override wins over the bundle row (same precedence as every other
@@ -274,6 +281,7 @@ export function normalizeConfig(input, env = process.env) {
   const retrievalPolicyRaw = envRetrievalPolicy ?? raw.retrievalPolicy
   const unifiedDeadlineRaw = envUnifiedDeadline !== undefined ? envBoolean(envUnifiedDeadline) : raw.unifiedDeadline
   const decisionTraceRaw = envDecisionTrace !== undefined ? envBoolean(envDecisionTrace) : raw.decisionTrace
+  const factRegistryRaw = envFactRegistry !== undefined ? envBoolean(envFactRegistry) : raw.factRegistry
 
   return {
     autoTune: raw.autoTune !== false,
@@ -306,6 +314,11 @@ export function normalizeConfig(input, env = process.env) {
     // only normalizes and validates it here so both features ship one config
     // surface instead of two competing spellings.
     decisionTrace: decisionTraceRaw === undefined ? true : decisionTraceRaw,
+    // v0.25 evidence-checked facts. On by default because the registry writes
+    // only when the user/agent explicitly adds or verifies a fact: it never
+    // extracts, promotes or injects anything automatically. It is a governance
+    // metadata layer, not a new memory source.
+    factRegistry: factRegistryRaw === undefined ? true : factRegistryRaw,
     // A cross-project preference block is evidence from other repositories, not
     // this project's rules, so it gets both a hard ceiling and a share of the
     // turn's tier budget: a global bank must never crowd out project recall.
@@ -630,6 +643,7 @@ export function apply(ctx, rawConfig) {
   if (issueFields.has('retrievalPolicy')) settings.retrievalPolicy = 'legacy'
   if (issueFields.has('unifiedDeadline')) settings.unifiedDeadline = true
   if (issueFields.has('decisionTrace')) settings.decisionTrace = true
+  if (issueFields.has('factRegistry')) settings.factRegistry = true
   if (issueFields.has('globalBankMaxTokens')) settings.globalBankMaxTokens = 600
   if (issueFields.has('globalBankMaxSharePct')) settings.globalBankMaxSharePct = 20
   if (issueFields.has('viewPolicy')) settings.viewPolicy = 'truncate'
@@ -1666,6 +1680,64 @@ export function apply(ctx, rawConfig) {
       }
       return formatBankStats(target.resolution.bank, statsRes, pagesRes)
     }
+    if (action === 'facts') {
+      if (settings.factRegistry === false) {
+        return 'Refused: the evidence-checked fact registry is disabled (factRegistry: false).'
+      }
+      // Read-only view over `<tunerDir>/facts/facts.json`. Writes (add/verify/
+      // invalidate/supersede) belong to the `hindsight_fact` tool so this command
+      // can never change a fact's status behind the user's back.
+      const parts = String(options.query ?? '').trim().split(/\s+/).filter(Boolean)
+      const sub = (parts.shift() || 'list').toLowerCase()
+      if (!['list', 'show', 'get', 'stale'].includes(sub)) {
+        return `Refused: unknown facts action "${sub}"; use list, show <factId>, or stale.`
+      }
+      const store = createFileFactStore()
+      const registry = createFactRegistry({ store })
+      if (sub === 'list') {
+        const facts = registry.list()
+        if (options.json === true) return JSON.stringify({ path: store.path, facts }, null, 2)
+        if (facts.length === 0) return `No facts in ${store.path} yet. Use the hindsight_fact tool (action: add) to store an explicit candidate.`
+        return [
+          `Facts (${facts.length}) · ${store.path}`,
+          ...facts.slice(0, 50).map((fact) => {
+            const evidence = Array.isArray(fact.evidenceRefs) ? fact.evidenceRefs.length : 0
+            const claim = typeof fact.claim === 'string' && fact.claim.length > 120
+              ? `${fact.claim.slice(0, 120)}…`
+              : fact.claim
+            return `- ${fact.factId} [${fact.type}/${fact.status}] rev ${fact.revision} · ${evidence} evidence · ${claim}`
+          }),
+        ].join('\n')
+      }
+      if (sub === 'show' || sub === 'get') {
+        const factId = parts.shift() ?? ''
+        if (!factId) return 'Refused: provide a fact id, e.g. /hindsight facts show fact-abc123.'
+        const fact = registry.get(factId)
+        if (!fact) return `Facts failed: no fact ${factId} in ${store.path}.`
+        return options.json === true ? JSON.stringify(fact, null, 2) : JSON.stringify(fact, null, 2)
+      }
+      // stale: preview only. `hindsight_fact action="stale"` is the write path
+      // that applies invalidations, so a read-only command cannot mutate state.
+      let headSha = null
+      try {
+        headSha = resolveGitHeadFs(cwd) || null
+      } catch {
+        headSha = null
+      }
+      const report = evaluateValidity(registry.snapshot(), { cwd, headSha })
+      if (options.json === true) return JSON.stringify({ ...report, applied: false }, null, 2)
+      const counts = report.counts ?? {}
+      const lines = [
+        `Facts validity preview (read-only) · ${counts.total ?? 0} fact(s) · valid ${counts.valid ?? 0}` +
+          ` · invalidated ${counts.invalidated ?? 0} · expired ${counts.expired ?? 0} · unknown ${counts.unknown ?? 0}` +
+          (report.gitAvailable === false ? ' · git unavailable' : ''),
+        'Run the hindsight_fact tool with action="stale" to persist invalidations.',
+      ]
+      for (const row of (report.results ?? []).filter((entry) => entry.status === 'invalidated' || entry.status === 'expired').slice(0, 12)) {
+        lines.push(`  ${row.factId}: ${row.status}${row.reasons?.[0] ? ` — ${row.reasons[0]}` : ''}`)
+      }
+      return lines.join('\n')
+    }
     if (action === 'docs') {
       const lane = resolveActiveLane(settings, findIntegration())
       if (lane === 'off') return 'Refused: memory governance is disabled (memoryLane: off).'
@@ -2103,14 +2175,14 @@ export function apply(ctx, rawConfig) {
     try {
       commandCtx.commands.register({
         name: 'hindsight',
-        description: 'Hindsight memory: status [--json] | stats [--json] | config [key [val]] [--unset] [--dry-run] [--json] | init [--limit N] | sync [--limit N] [--json] | survey [--dry-run] [--json] | docs [query] [--limit N] [--json] | forget <doc_id|page:id> [--json] | consolidate [--json] | ops [status|active] [--limit N] [--json] | export <file> [--json] | import <file> [--json] | daemon [status|start|stop] [--json] | pages [query] [--limit N] | read <page_id|title|path> [--json] | recall <query> [--limit N] | reflect <query> | retain <note> [--global] | seed [--limit N] | tune [--dry-run] [--overwrite] [--cap N] | revert [--dry-run] | probe | suggest | enable | disable',
+        description: 'Hindsight memory: status [--json] | stats [--json] | facts [list|show <id>|stale] [--json] | config [key [val]] [--unset] [--dry-run] [--json] | init [--limit N] | sync [--limit N] [--json] | survey [--dry-run] [--json] | docs [query] [--limit N] [--json] | forget <doc_id|page:id> [--json] | consolidate [--json] | ops [status|active] [--limit N] [--json] | export <file> [--json] | import <file> [--json] | daemon [status|start|stop] [--json] | pages [query] [--limit N] | read <page_id|title|path> [--json] | recall <query> [--limit N] | reflect <query> | retain <note> [--global] | seed [--limit N] | tune [--dry-run] [--overwrite] [--cap N] | revert [--dry-run] | probe | suggest | enable | disable',
         async handler(invocation) {
           const parts = String(invocation?.rawInput ?? '').trim().split(/\s+/).filter(Boolean)
           const action = parts.shift() || 'status'
           if (!COMMAND_ACTIONS.includes(action)) {
             return { kind: 'error', text: `Unknown action "${action}". Use ${COMMAND_ACTIONS.join(', ')}.` }
           }
-          const acceptsQuery = ['config', 'docs', 'forget', 'ops', 'pages', 'read', 'recall', 'reflect', 'retain', 'export', 'import', 'daemon'].includes(action)
+          const acceptsQuery = ['config', 'docs', 'forget', 'ops', 'pages', 'read', 'recall', 'reflect', 'retain', 'export', 'import', 'daemon', 'facts'].includes(action)
           const flags = parseCommandFlags(parts, { allowPositional: acceptsQuery })
           if (flags.unknown) {
             return { kind: 'error', text: `Unknown option "${flags.unknown}". Use --dry-run, --overwrite, --unset, --cap N, --limit N, or --json.` }
@@ -2130,8 +2202,8 @@ export function apply(ctx, rawConfig) {
           if (flags.dryRun && !['tune', 'revert', 'survey', 'config'].includes(action)) {
             return { kind: 'error', text: 'Option --dry-run is only valid for tune, revert, survey, or config.' }
           }
-          if (flags.json && !['status', 'stats', 'config', 'sync', 'survey', 'docs', 'forget', 'consolidate', 'ops', 'read', 'export', 'import', 'daemon'].includes(action)) {
-            return { kind: 'error', text: 'Option --json is only valid for status, stats, config, sync, survey, docs, forget, consolidate, ops, read, export, import, or daemon.' }
+          if (flags.json && !['status', 'stats', 'config', 'sync', 'survey', 'docs', 'forget', 'consolidate', 'ops', 'read', 'export', 'import', 'daemon', 'facts'].includes(action)) {
+            return { kind: 'error', text: 'Option --json is only valid for status, stats, config, sync, survey, docs, forget, consolidate, ops, read, export, import, daemon, or facts.' }
           }
           try {
             const text = await runAction(action, {
@@ -2146,7 +2218,7 @@ export function apply(ctx, rawConfig) {
               query: flags.positional.join(' '),
               json: flags.json === true,
             })
-            const isError = /^(?:Refused:|Config failed:|Init failed|Sync failed|Survey failed|Docs failed|Forget failed|Consolidate failed|Ops failed|Read failed|Export failed|Import failed|Daemon failed|Seed failed:|Pages failed|Recall failed|Reflect failed|Retain failed|Stats failed)/.test(text)
+            const isError = /^(?:Refused:|Config failed:|Init failed|Sync failed|Survey failed|Docs failed|Forget failed|Consolidate failed|Ops failed|Read failed|Export failed|Import failed|Daemon failed|Seed failed:|Pages failed|Recall failed|Reflect failed|Retain failed|Stats failed|Facts failed)/.test(text)
             return { kind: isError ? 'error' : 'success', text }
           } catch (error) {
             return { kind: 'error', text: String(error?.message ?? error) }

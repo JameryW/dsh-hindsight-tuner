@@ -466,8 +466,9 @@ try {
       'hindsight_ingest_document',
       'hindsight_capture_initiative',
       'hindsight_survey_codebase',
+      'hindsight_fact',
     ],
-    'standalone mode registers tuner + all 11 native Hindsight tools',
+    'standalone mode registers tuner + all 12 native Hindsight tools',
   )
 
   const standaloneEvents = []

@@ -337,6 +337,15 @@ flip the shipped `retrievalPolicy` default. The per-turn `retrieval_policy`
 journal row records the router action and `policyVersion`, and
 `decisions.jsonl` records the governor-side decision trace.
 
+**P3 is unchanged by v0.25.** A4/A5 still require two independently seeded banks
+and real downstream tasks; the new `hindsight_fact` registry is explicit-only and
+advisory, so it does not seed, promote or inject anything into an eval run. Do
+not claim fact-governance value from the registry's existence: the P3 question is
+whether *oracle-promoted* facts (A4) beat *raw session facts* (A5) and whether
+pollution causes measurable harm, and only a completed A4/A5 run answers it. The
+registry exists so that, once such a run shows harm, promotion has a real
+evidence gate to plug into.
+
 ### Task taxonomy
 
 Every task declares one of five prototypes (`eval/categories.mjs`). The mix is

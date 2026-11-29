@@ -422,6 +422,53 @@ Both are disabled by `decisionTrace: false` (or
 `memory_decision` rows when they are on. Recording never alters the returned
 messages, token accounting or existing journal order.
 
+## Evidence-checked facts (advisory)
+
+Hindsight memories are prose: useful to retrieve, but unable to answer "is this
+still true, and what proves it?". The plugin therefore ships a **separate fact
+governance layer** — explicit-only, advisory, and never injected into the model
+context by itself. `factRegistry: true` (default) enables:
+
+```text
+hindsight_fact action="add"    fact={type, claim, scope, evidenceRefs:[...]}
+hindsight_fact action="verify" factId="fact-…"     # validators -> verified/quarantined/unverified
+hindsight_fact action="stale"                       # re-check every fact against HEAD (writes)
+hindsight_fact action="list" | "get" | "invalidate" | "supersede"
+/hindsight facts [list|show <factId>|stale] [--json]  # read-only commands
+```
+
+A fact is stored under `<DSH_HOME>/storages/dsh-hindsight-tuner/facts/facts.json`
+(schema `fact-registry@1`, atomic writes, sidecar lock, per-fact revisions and
+CAS, 500-fact / 2 MiB bounds). Facts start as `candidate`; only validators can
+make one `verified`:
+
+| Your evidence ref | What is actually checked |
+| --- | --- |
+| `git-diff` or `source-code` with `commitSha` | commit exists, optional path exists at that commit, optional blob sha256 matches |
+| `source-code` / `config-value` without `commitSha` | the workspace file (inside the repo) hashes to the stored sha256 |
+| `test-result` with `result: "pass"` | the recorded result only — **commands are never executed** |
+| `user-confirmation` with a non-empty `uri` | the confirmation reference exists; identity is not cryptographically attested |
+| `runtime-trace`, `formal-proof` | not implemented: always unknown, can never promote |
+
+Promotion is per type and requires 100% evidence coverage: `preference` needs
+user confirmation; `convention`/`architecture-fact` need Git/File evidence;
+`experience` needs a recorded test result; `decision` needs Git/formal/human;
+`hypothesis` is never auto-promoted. A failed ref quarantines the fact; missing
+or unknown evidence leaves it `unverified` with reasons. **A successful task does
+not promote the explanations the agent formed during it** — every fact needs its
+own evidence.
+
+`stale` implements version awareness: an evidence commit that is no longer an
+ancestor of HEAD, an evidence path changed since its commit, a workspace content
+hash mismatch or an expired validity window invalidates the fact; facts with no
+version-checkable evidence, or a missing git, report `unknown` rather than
+"valid". Invalidation is on demand (tool/command), not on the turn path.
+
+Honest boundaries: no automatic extraction, no AST/runtime/formal validators, no
+command-executing test validator, no cryptographic human attestation, no
+fact-to-MemoryView id link yet, and no injection of verified facts into prompts —
+that remains the P3 real-task gate (`A4`/`A5`), which has not been run.
+
 ## A/B evaluation
 
 `eval/` is an experiment-grade, dependency-free harness: it runs each task in an
@@ -756,6 +803,7 @@ node scripts/check-config-docs.mjs --write    # regenerate this table
 | `prewarmDaemon` | `false` | `true` | Start a stopped local daemon as soon as a session opens, so the first turn does not pay the 15-20 s cold-start cost. |
 | `pageTriggerType` | — | `cron` | Keep the seeded pages fresh: `cron` (needs `pageTriggerCron`), `threshold` (refresh after consolidation), `manual`/`none` (never auto-refresh). Mapped to Hindsight's `page_default_trigger` and the page's own `trigger`. |
 | `pageTriggerCron` | — | `0 3 * * *` | Five-field UTC cron used when `pageTriggerType` is `cron`; when omitted, a cron trigger falls back to `0 3 * * *`. |
+| `factRegistry` | `true` | `true` | Enable the explicit, evidence-checked fact registry (`hindsight_fact` tool, `/hindsight facts`). It never extracts, promotes or injects facts automatically: a fact is stored only when asked for, and becomes `verified` only through the validator registry. |
 | `maxInjectTokens` | `3000` | `2400` | Per-turn ceiling for the summed `plugin:hindsight` messages; `0` disables the cap. |
 | `autoInject` | `pages` | `recall` | Wanted `autoInject` mode (`pages`, `recall`, `reflect`, `none`); the preset writes it into the shared config. |
 | `injectTimeoutMs` | `7000` | `7000` | Wanted inject deadline in milliseconds (1000..600000). |

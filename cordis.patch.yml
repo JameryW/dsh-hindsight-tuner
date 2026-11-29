@@ -62,6 +62,10 @@
         # later attribution. Recording is record-only: delivered messages and
         # governance decisions are unchanged.
         decisionTrace: true
+        # Explicit, evidence-checked fact registry (v0.25): the tool/command
+        # store facts only when asked for and verify them through real evidence
+        # validators. Nothing is extracted, promoted or injected automatically.
+        factRegistry: true
         # Keep the four seeded pages fresh. Hindsight skips a tick when nothing
         # changed, so a daily 03:00 UTC refresh costs one synthesis per changed
         # page per day instead of leaving every page stale forever.

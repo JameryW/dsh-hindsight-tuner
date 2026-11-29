@@ -232,6 +232,11 @@ export const CONFIG_REFERENCE = Object.freeze([
     meaning: 'Record one memory-view and decision-trace entry per governed turn for later attribution; recording never changes the delivered messages.',
   },
   {
+    field: 'factRegistry',
+    group: 'general',
+    meaning: 'Enable the explicit, evidence-checked fact registry (`hindsight_fact` tool, `/hindsight facts`). It never extracts, promotes or injects facts automatically: a fact is stored only when asked for, and becomes `verified` only through the validator registry.',
+  },
+  {
     field: 'allowAgentWrites',
     group: 'view',
     meaning: 'Expose `tune`/`revert`/`enable`/`disable` on the `hindsight_tuner` tool; without it the tool is read-only.',

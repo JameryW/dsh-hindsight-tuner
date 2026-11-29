@@ -308,6 +308,7 @@ changing the memory backend.
 | 0.22 | P1/P2 protocol tooling: task taxonomy, frozen screening/confirmation templates, weighted MIDR, `eval/gates.mjs` promote/opt-in/rollback | must (protocol and gate correctness); promotion itself only after the gates pass on real runs |
 | 0.23 | durable retain outbox (crash-recoverable writes, ACK reconciliation, capture/applied watermarks), strict content snapshot (page-body hashes + explicit coverage), unbiased cost/utility statistics, ancestry leak check | must (reliability and evidence correctness); no new retrieval or policy behaviour |
 | 0.24 | bounded adaptive retrieval: one absolute deadline per turn read, an opt-in deterministic retrieval router, MemoryView records and content-free decision traces | must (latency bound, record-only observability); adaptive routing is a candidate arm (A3-R), promoted only by a real-task gate |
+| 0.25 | evidence-checked facts: explicit Fact Registry (durable store, revisions/CAS), Validator Registry (Git/File/recorded-test/Human), per-type promotion policy, version-aware invalidation | must (governance foundation; explicit-only, never auto-extracts or injects); P3 still decides whether verified facts may be injected |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -460,8 +461,9 @@ Three additions, two of them record-only; no retrieval default changed.
   `decisions.jsonl` (context features as numbers, available/selected action,
   `propensity: 1`, `policyVersion`, latency, injected tokens, `outcome: null`).
   The journal gains `memory_view`, `memory_decision` and `retrieval_deadline`
-  rows. Honest limits: block ids are content-prefix hashes, not fact identity
-  (no Fact Registry yet); the registry is in-memory and bounded, so links can
+  rows. Honest limits: block ids are content-prefix hashes rather than fact
+  identity (the v0.25 Fact Registry exists but is not wired into view ids yet);
+  the registry is in-memory and bounded, so links can
   dangle after eviction; the policy is deterministic, so propensity 1 cannot
   support IPS/counterfactual estimates; the plugin never sees task success, so
   outcomes must be joined offline by `traceId`/`sessionId`.
@@ -469,6 +471,70 @@ Three additions, two of them record-only; no retrieval default changed.
 Deliberately deferred: the utility-based context compiler (PR-11) and any
 policy learning (bandit/counterfactual) until the P1/P2 (and A3-R) real-task
 runs produce the data that would justify them.
+
+## 13. v0.25 evidence-checked facts (advisory)
+
+Memory stored by Hindsight is prose. That is useful for retrieval but it cannot
+answer "is this still true, and what proves it?" — the gap between a memory
+system and memory infrastructure. v0.25 adds a **separate, explicit governance
+metadata layer** on top of Hindsight; it does not copy the bank, does not
+extract facts automatically, and does not inject them into the model context.
+
+- **Fact Registry (`lib/facts/`).** A fact is
+  `{factId, revision, type, claim, scope, validity, evidenceRefs,
+  sourceMemoryIds, status, verificationMethod, verifiedAt, supersedes}` with
+  seven types (`preference`, `convention`, `architecture-fact`, `experience`,
+  `procedure`, `decision`, `hypothesis`) and six statuses. Facts are created
+  only by an explicit `hindsight_fact action="add"` (or a future importer), start
+  as `candidate` revision 1, and live in
+  `<DSH_HOME>/storages/dsh-hindsight-tuner/facts/facts.json`
+  (`fact-registry@1`): atomic temp+fsync+rename, a sidecar lock with dead-pid
+  takeover, file-level and per-fact CAS revisions, 500-fact / 2 MiB bounds.
+  Duplicate facts in the same scope+type are rejected by claim hash; supersede
+  links are validated for self-reference and cycles.
+- **Validator Registry (`lib/validators/`).** A validator is
+  `supports(fact)` + `validate(fact, context) → pass|fail|unknown`. The honest
+  matrix in v0.25:
+
+  | Evidence | Validator | What is actually proven |
+  | --- | --- | --- |
+  | `git-diff` / `source-code` + `commitSha` | GitValidator | commit exists; optional path exists at that commit; optional blob sha256 matches |
+  | `source-code` / `config-value` without `commitSha` | FileValidator | workspace file inside the repo hashes to the stored sha256 (content only) |
+  | `test-result` | TestValidator | a recorded pass/fail; commands are **never executed** (arbitrary execution is a security boundary, not a v0.25 feature) |
+  | `user-confirmation` | HumanValidator | a non-empty confirmation reference; identity is not cryptographically attested |
+  | `runtime-trace`, `formal-proof` | — | explicitly unimplemented; always `unknown`, can never promote |
+
+  `validateAll()` reports per-evidence coverage; a ref is covered only when at
+  least one validator passes and none fail or remain unknown.
+- **Promotion is validator-only (`lib/facts/promotion.js`).** Every evidence ref
+  must pass, the type's policy must be satisfied, and coverage must be 100%:
+  `preference` needs user confirmation; `convention`/`architecture-fact` need
+  Git/File evidence; `experience` needs a recorded test result (or the
+  unimplemented runtime trace); `decision` needs Git/formal/human;
+  `hypothesis` is never auto-promoted. Any failed ref quarantines the fact;
+  missing/unknown evidence leaves it `unverified` with reasons. **Task success
+  is not evidence**: a passing test run does not promote the explanations the
+  agent invented during that run.
+- **Version-aware invalidation (`lib/facts/invalidation.js`).** `hindsight_fact
+  action="stale"` checks every fact against HEAD: expiry; evidence commit no
+  longer an ancestor (branch validity); evidence path changed between its commit
+  and HEAD; workspace content hash drift. It invalidates only on proven drift;
+  facts with no version-checkable evidence report `unknown`, and a missing git or
+  timeout is `unknown`, never silently valid. Invalidation is on demand, not on
+  the turn path, and the read-only `/hindsight facts stale` command previews it
+  without writing.
+- **Surface and gates.** `factRegistry: true` (default) enables the explicit
+  tool/command surface only: `hindsight_fact` (`list/get/add/verify/stale/
+  invalidate/supersede`) and `/hindsight facts [list|show|stale]`. Writes happen
+  only on explicit calls, and the verification result is advisory metadata — no
+  fact is injected into a prompt in v0.25. Promotion into model context remains
+  the P3 gate (`A4`/`A5` real runs), which has not been run.
+- **Known gaps, stated rather than implied.** No automatic extraction, no
+  AST/AST-symbol validator, no runtime-trace/formal validator, no command
+  execution for tests, no cryptographic attestation of human confirmation, no
+  fact-to-MemoryView identity link yet, and no conflict resolver beyond
+  duplicate/supersede detection. These are the next investments *if* P3 shows
+  pollution harm worth governing.
 
 The one-line summary: **Hindsight stores memory, the tuner governs memory,
 Budgeted View improves information per token, and real task A/B runs decide what
