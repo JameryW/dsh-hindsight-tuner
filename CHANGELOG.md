@@ -1,5 +1,58 @@
 # Changelog
 
+## 0.33.0
+
+- **Scope-aware facts: filtered seeding + branch-aware validity**
+  (`lib/facts/seed.js`, `lib/memory-lane.js`, `index.js`, `lib/git-fs.js`,
+  `lib/facts/invalidation.js`, `test/fact-seed-scope.mjs`,
+  `test/fact-branch.mjs`): v0.32 could refuse a multi-project registry but had
+  no way to publish one project's facts from it, and the fact model stored
+  `scope.branch` while validity ignored it. v0.33 adds both, read-safely:
+  - **Scope filter.** `matchesFactScope(fact, scope)` plus an optional exact
+    `scope` (`tenantId/projectId/branch/taskId`, trimmed, empty keys ignored,
+    empty filter = no filter) threaded through `selectSeedableFacts`,
+    `planFactSeed`, `seedVerifiedFacts` and `reconcileFactSeeds`. Non-matching
+    selected-status facts are skipped with reason `scope-mismatch`
+    (`skippedByScope`/`skipped.byScope`); plans echo the normalized scope.
+    `hindsight_fact action="seed"` gains an optional strict `scope` object; the
+    multi-project guard now refuses only without a scope filter and without
+    `allProjects:true`. `/hindsight facts seed --project <id>` wires
+    `scope:{projectId}`; the bypass still exists, and when both are supplied
+    the filter still applies. Journals add only `scopeFilterKeys` (plus the
+    existing `projectCount`), never claims.
+  - **Scoped reconcile safety.** Seed state intentionally has no scope, so a
+    filtered reconcile removes a tracked document only when the fact still
+    exists, matches the filter and its status is no longer seedable;
+    out-of-scope or missing trackers are preserved and counted in
+    `deferredRemovals` until an unfiltered reconcile runs. Without a filter,
+    v0.28–v0.32 removal behavior is unchanged; scoped state writes keep
+    deferred entries.
+  - **Branch-aware validity.** `lib/git-fs.js` gains `resolveGitBranchFs(cwd)`
+    (pure FS read of `<gitDir>/HEAD`, no child process/writes; detached
+    HEAD/non-repo → null; unborn branch reports its checked-out name, as
+    documented). `evaluateValidity` probes the branch once per batch
+    (`context.branch` injectable) and, for a fact with `scope.branch`, returns
+    `unknown` with `scope-branch-mismatch (scoped to <branch>)` on a known
+    different branch, or `unknown` with `git branch unavailable ...` when the
+    branch cannot be known. Matching/unscoped facts keep pre-v0.33 semantics;
+    expiry/terminal history keep precedence; the report gains additive
+    `branch`. Read-only: no fact status is written and a branch switch is not
+    refutation.
+  - **Tests/docs.** `test/fact-seed-scope.mjs` (14 checks: match/trim/
+    skipped-by-scope, filtered upsert/reconcile, deferred removals, guard vs
+    scope vs bypass, dry-run zero HTTP, claim-free journal) and
+    `test/fact-branch.mjs` (15 checks: FS branch probe, injection, mismatch/
+    unavailable precedence, unscoped unchanged, report additive, read-only
+    snapshot, git-absent skips) join `npm test`/CI. ARCHITECTURE §21 + 0.33
+    roadmap, README facts/validity notes, eval README scoped P3 seeding;
+    version 0.33.0. Config table unchanged.
+  - **Honest limits.** Scope matching is exact only (no globbing/hierarchy, no
+    automatic current-scope resolution); filtered reconciles defer
+    out-of-scope/missing tombstones until an unfiltered run; branch rename
+    reads as mismatch → unknown, detached HEAD/non-repo branch-scoped facts are
+    unknown, and a foreign `GIT_DIR` is honored by the FS probe. No retrieval,
+    gate or model default changed.
+
 ## 0.32.0
 
 - **P3 protocol harness + seed scope safety** (`eval/p3.mjs`, `lib/facts/seed.js`,

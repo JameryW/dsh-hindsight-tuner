@@ -512,7 +512,11 @@ own evidence.
 ancestor of HEAD, an evidence path changed since its commit, a workspace content
 hash mismatch or an expired validity window invalidates the fact; facts with no
 version-checkable evidence, or a missing git, report `unknown` rather than
-"valid". Invalidation is on demand (tool/command), not on the turn path.
+"valid". A fact scoped to a `scope.branch` is only considered on that branch: a
+mismatch (or detached HEAD/non-repo where the branch cannot be known) reports
+`unknown` with `scope-branch-mismatch`/`git branch unavailable` rather than
+`valid` or `invalidated`, and the validity report carries the current branch.
+Invalidation is on demand (tool/command), not on the turn path.
 
 ### Seeding verified facts (P3 protocol)
 
@@ -548,13 +552,17 @@ fact. It is explicit-only and never runs on a turn:
   server or printing claims; `status` also shows journal-derived `seeded` /
   `removed` counters.
 - **Scope safety:** the Fact Registry is shared per `DSH_HOME`, while a bank
-  belongs to one project. A seed (upsert, reconcile, or dry-run) therefore
-  refuses when the seedable facts span more than one distinct
-  `scope.projectId`, lists at most five scope ids/counts (never claims), and
-  journals `fact_seed_scope_refused` without touching state or the server; the
-  explicit bypass is `/hindsight facts seed --all-projects` or the tool's
-  `allProjects: true`. The guard is a gate, not a per-project filter: an
-  accepted seed still publishes every selected fact.
+  belongs to one project. A seed (upsert, reconcile, or dry-run) refuses when
+  the seedable facts span more than one distinct `scope.projectId`, lists at
+  most five scope ids/counts (never claims), and journals
+  `fact_seed_scope_refused` without touching state or the server. The normal
+  multi-project path is a scope filter: `/hindsight facts seed --project <id>`
+  (tool `scope: {projectId}`; `tenantId`/`branch`/`taskId` are also accepted by
+  the tool) publishes/reconciles only matching facts and reports
+  skipped-by-scope, with filtered reconciles deliberately deferring removals for
+  out-of-scope or missing tracked documents. `--all-projects` /
+  `allProjects: true` remains the explicit whole-registry bypass; if both are
+  supplied the filter still applies.
 - The bank is still ordinary memory: seeding is not evidence of benefit. The P3
   A4/A5 protocol in [eval/README.md](eval/README.md) explains how to build the
   oracle fact set, seed the A4 bank (dry-run first), prepare A5 from raw session

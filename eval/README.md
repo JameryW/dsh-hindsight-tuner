@@ -411,12 +411,16 @@ completed A4/A5 run answers it.
    the exact `[[fact:<id>]]` anchor, the claim, validity and only evidence
    metadata — never file bodies or credentials. The ids are stable, so
    re-seeding an unchanged registry is an upsert, not an append (backend
-   permitting). For the live-profile path, `/hindsight facts seed` now
-   **refuses a registry whose seedable facts span multiple project scopes**
-   unless `--all-projects` is passed (the tool equivalent is
-   `allProjects:true`); reconcile mode also tombstones documents for facts that
-   degrade, and `/hindsight facts seed-status` shows the local tracked state.
-   Seed state is local bookkeeping, not proof of backend content.
+   permitting). For the live-profile path, `/hindsight facts seed` refuses a
+   registry whose seedable facts span multiple project scopes; seed one project
+   with `--project <id>` (or the tool's
+   `scope: {projectId, branch?, taskId?, tenantId?}`) instead of the
+   `--all-projects`/`allProjects:true` whole-registry bypass. A scoped
+   reconcile only tombstones matching tracked facts — out-of-scope or
+   unidentifiable entries are deferred, so run a scoped reconcile per project
+   rather than expecting one filtered run to clean everything.
+   `/hindsight facts seed-status` shows the local tracked state. Seed state is
+   local bookkeeping, not proof of backend content.
 3. **Build the A5 bank** through the ordinary raw-retain / Git-seed path, with
    no registry involvement.
 4. **Freeze each bank separately** (`--fingerprint-out` once per bank; never one

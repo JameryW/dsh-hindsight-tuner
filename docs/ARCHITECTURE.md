@@ -316,6 +316,7 @@ changing the memory backend.
 | 0.30 | trace durability: bounded multi-segment rotation (5×1 MB default), random-suffixed eval session ids, multi-segment outcomes loading with explicit coverage/truncation reporting | retention is a bounded evidence window, not an archive; no gate/scoring/observational-semantics change |
 | 0.31 | trace retention controls: `decisionTraceSegments` config/env (1..10, default 5), governor writer wiring, read-only trace storage summary in `status` | bounded retention remains; only the segment count is configurable; status observes filesystem metadata, not row content; invalid values fall back to 5 |
 | 0.32 | P3 protocol harness (`eval/p3.mjs`): oracle JSON schema, isolated temp fact registry, verified-only seeding, claim-free report; seed scope guard refuses multi-project registries unless explicitly bypassed | validator checks are reference checks, not P3 benefit; the guard is not a filter; real A4/A5 gated runs still required |
+| 0.33 | scope-aware facts: exact-match `scope` filter for seed/reconcile (`--project`/tool `scope`), deferred removals for out-of-scope or missing trackers, branch-aware validity (`scope.branch` mismatch/detached -> unknown, no writes) | filter is a query, not automatic scope resolution; branch rename/detached yields unknown; no retrieval/gate change |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -895,6 +896,62 @@ refused. Neither change promotes facts into model context or alters any gate.
   transport text, never the oracle's claim/evidence text. P3 still requires the
   real gated A4/A5 runs with frozen fingerprints; nothing here is evidence of
   benefit, and no retrieval/governance default changed.
+
+## 21. v0.33 scope-aware facts: filtered seeding and branch validity
+
+The v0.32 guard refused multi-project seeding, but the only alternative was the
+whole-registry `allProjects` bypass — there was no way to publish one project's
+facts from a shared registry. Separately, the fact model stored
+`scope.branch` but validity ignored it. v0.33 closes both gaps read-safely; no
+retrieval, gate or model behavior changed.
+
+- **Exact-match scope filter (`lib/facts/seed.js`).** `matchesFactScope(fact,
+  scope)` and an optional `scope` object (`tenantId/projectId/branch/taskId`)
+  now flow through `selectSeedableFacts`, `planFactSeed`, `seedVerifiedFacts`
+  and `reconcileFactSeeds`. Supplied keys are trimmed and must match the fact
+  scope exactly; undefined/empty keys are ignored and an empty filter matches
+  all. Non-matching selected-status facts are reported as `scope-mismatch`
+  (`skippedByScope`/`skipped.byScope`); a scoped plan/reconcile echoes the
+  normalized filter. This is a query, not automatic resolution: it does not
+  infer the current project/branch, does not inherit from a parent scope, and
+  `{branch:'main'}` intentionally matches every project's main branch.
+- **Scoped reconcile safety.** Seed state deliberately does not store scope, so
+  a filtered reconcile cannot prove that an out-of-scope or missing tracked
+  entry belongs to the filtered scope. It therefore removes a tracked document
+  only when the fact still exists, matches the filter, and its status is no
+  longer selected; out-of-scope/missing trackers are preserved and reported as
+  `deferredRemovals` (a safety count, not a stale-document count) until an
+  unfiltered reconcile runs. State write keeps deferred entries. Without a
+  filter, removal behavior is byte-identical to v0.28–v0.32.
+- **Tool and command surfaces.** `hindsight_fact action="seed"` gains an
+  optional `scope` object (strict keys/strings, empty = no filter); the
+  multi-project guard refuses only when no scope filter and no `allProjects:
+  true` is supplied. `/hindsight facts seed --project <id>` passes
+  `scope:{projectId}`. An explicit scope does not need the bypass; the bypass
+  still exists and, if both are given, the filter applies. Journals record only
+  `scopeFilterKeys`/`projectCount` — never a claim.
+- **Branch-aware validity (`lib/git-fs.js` +
+  `lib/facts/invalidation.js`).** `resolveGitBranchFs(cwd)` reads
+  `<gitDir>/HEAD` directly (no child process, no writes, never throws; detached
+  HEAD/non-repo → null; an unborn branch reports its checked-out name as
+  documented). `evaluateValidity` probes the branch once per batch
+  (`context.branch` injectable as string or function) and, for a fact with a
+  non-empty `scope.branch`, returns `unknown` with
+  `scope-branch-mismatch (scoped to <branch>)` on a known different branch, or
+  `unknown` with `git branch unavailable ...` when the branch cannot be known
+  (detached/non-repo). Matching branch and unscoped facts keep pre-v0.33
+  semantics exactly; expiry and terminal invalidated/superseded keep
+  precedence. The report gains an additive `branch` field. This is read-only:
+  no fact status is written, and a branch switch is not treated as refutation.
+- **Honest limits.** Scope matching is exact per supplied field (no globbing or
+  hierarchy); filtered reconciles defer out-of-scope/missing tombstones
+  indefinitely without an unfiltered run; task/tenant scopes are caller
+  metadata (nothing verifies them); branch names are case-sensitive and a
+  branch rename reads as a mismatch → `unknown` until re-scoped; a foreign
+  `GIT_DIR` is honored by the filesystem probe; a branch-scoped fact becomes
+  `unknown` on detached HEAD even if its evidence would otherwise validate;
+  unscoped facts are unchanged. No retrieval/governance default changed and no
+  gate applies to validity.
 
 The one-line summary: **Hindsight stores memory, the tuner governs memory,
 Budgeted View improves information per token, and real task A/B runs decide what
