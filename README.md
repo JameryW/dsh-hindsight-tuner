@@ -494,15 +494,16 @@ the next DSH restart; the profile keeps its own copy of the row config.
 - `/hindsight enable` / `/hindsight disable` — turn the persistent auto-tune
   opt-out back on or off. `disable` leaves existing keys untouched.
 
-- **Web dashboard.** When DSH Web or the desktop client loads the plugin's
-  browser half, it contributes a **Hindsight** conversation tab and a matching
-  right-sidebar panel. The dashboard is read-only: daemon health, bank inventory,
-  pending/failed operations, 24-hour injection budget usage, page freshness, and
-  the last failure. It refreshes every 15 seconds through the same-origin
-  `/api/hindsight-tuner/snapshot` route, so the local daemon does not need CORS.
-  The route is connection-authenticated and exposes no token or raw config. A
-  plugin update that adds the browser half requires reloading the DSH page (or
-  restarting the desktop app) before the new client bundle is served.
+- **记忆系统面板.** When DSH Web or the desktop client loads the plugin's
+  browser half, it contributes a **记忆系统** conversation tab, a **记忆系统**
+  left-sidebar overview, and a matching right-sidebar panel. The dashboard is
+  read-only: daemon health, bank inventory, pending/failed operations, 24-hour
+  injection budget usage, page freshness, and the last failure. It refreshes
+  every 15 seconds through the same-origin `/api/hindsight-tuner/snapshot`
+  route, so the local daemon does not need CORS. The route is
+  connection-authenticated and exposes no token or raw config. A plugin update
+  that adds the browser half requires reloading the DSH page (or restarting the
+  desktop app) before the new client bundle is served.
 
 Control actions are exposed to the agent as the `hindsight_tuner` tool, and
 both call the same implementation. Its schema lists `status`, `probe` and
