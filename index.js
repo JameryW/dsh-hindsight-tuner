@@ -618,7 +618,15 @@ export function apply(ctx, rawConfig) {
             || process.cwd()
           const sessionId = url.searchParams.get('sessionId')
           try {
-            const snapshot = await buildDashboardSnapshot({ cwd, sessionId })
+            const snapshot = await buildDashboardSnapshot({
+              cwd,
+              sessionId,
+              settings,
+              runtime: {
+                session: sessionId && typeof governor.session === 'function' ? governor.session(sessionId) : null,
+                process: stats,
+              },
+            })
             sendJson(res, 200, snapshot)
           } catch (error) {
             sendJson(res, 500, {
