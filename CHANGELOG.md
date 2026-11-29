@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.32.0
+
+- **P3 protocol harness + seed scope safety** (`eval/p3.mjs`, `lib/facts/seed.js`,
+  `lib/facts/index.js`, `lib/memory-lane.js`, `index.js`, `test/p3.mjs`,
+  `test/fact-scope.mjs`): P3 could not start without hand-building an oracle
+  fact set, and the registry is shared per DSH_HOME while each bank belongs to
+  one project, so an explicit seed could publish another project's verified
+  claims. v0.32 makes A4 setup reproducible offline and refuses that
+  contamination visibly:
+  - **`eval/p3.mjs`** validates an oracle JSON file
+    (`p3-oracle-facts@1`: fact type/claim/scope/evidenceRefs, strict keys,
+    ≤500 facts, ≤8 refs, ≤2 MiB) in an **isolated temp fact registry**, adds and
+    promotes each fact with the default validators against `--repo`, and reports
+    total/verified/unverified/quarantined/invalid/duplicate counts plus
+    claim-free reason codes. It can seed **verified facts only** through
+    `seedVerifiedFacts` (tags `source:fact,p3-oracle,harness:eval`), with
+    `--dry-run` planning document ids and zero HTTP, loopback-only URLs,
+    verified-only docs, and a claim-free `p3-report@1` (counts/projectIds/seed
+    outcome/caveats; no claim or evidence body). Multi-project oracle sets are
+    refused for seeding unless `--allow-multiple-projects` is explicit; temp
+    registries are always cleaned up. CLI: `--facts/--repo/--out/--seed-bank/
+    --api-url/--api-token/--dry-run/--allow-multiple-projects/--help`.
+  - **Scope guard.** `lib/facts/seed.js` exports `summarizeSeedScopes`;
+    `hindsight_fact action="seed"` (upsert/reconcile/dry-run) and
+    `/hindsight facts seed` now compute seedable facts by `scope.projectId`
+    before any HTTP/state read. A multi-project registry is refused with up to
+    five sanitized `id (count)` pairs (never claims), journals
+    `fact_seed_scope_refused` with `{bank,multiProject,projectCount}`, and
+    performs no I/O; the explicit bypass is the tool's `allProjects: true` or
+    the command's new `--all-projects` flag. Single-project registries are
+    unchanged; the guard is a gate, not a filter, and reconcile inherits it.
+    Journal telemetry gains an additive `projectCount` on successful seed rows.
+  - **Tests/docs.** `test/p3.mjs` (19 checks: schema/limits, temp-git-repo
+    verified/unverified/quarantined/duplicate cases, verified-only seeded
+    anchors/tags via injected retain, dry-run zero HTTP, multi-project
+    refuse/allow, loopback refusal, CLI `--out`/exit codes, real mock-server
+    failure) and `test/fact-scope.mjs` (11 checks: scope summary shapes,
+    refusal with zero HTTP/state I/O, reconcile refusal, bypass, single-project
+    path) join `npm test`/CI. ARCHITECTURE §20 + 0.32 roadmap, README facts
+    scope notes, eval README P3 protocol rewritten around `eval/p3.mjs`,
+    config table unchanged (no new config key). Version 0.32.0.
+  - **Honest limits.** Validators are reference checks, so the harness proves an
+    artifact set, not truth or P3 benefit; the temp registry is isolated (no
+    live-profile install); the scope guard is project-level only and the bypass
+    is deliberate cross-project publishing; duplicate identities are registry
+    dedupe rather than explicit ids; real gated A4/A5 runs remain required. No
+    retrieval/governance default changed.
+
 ## 0.31.0
 
 - **Trace retention controls + storage visibility** (`index.js`,

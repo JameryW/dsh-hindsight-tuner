@@ -382,32 +382,41 @@ The alpha default (0.75) is a starting point, not an optimum — the P2R ablatio
 must pick it, and a nonzero `freshness`/`historical` weight is meaningless until
 the recall payload carries page/commit metadata.
 
-**P3 is unchanged by v0.25/v0.27.** A4/A5 still require two independently
+**P3 is unchanged by v0.25/v0.27/v0.32.** A4/A5 still require two independently
 seeded banks and real downstream tasks; the Fact Registry stays explicit-only,
 the seed bridge only runs when asked, and nothing is injected automatically. Do
-not claim fact-governance value from the registry or a seed: the P3 question is
-whether *oracle-promoted* facts (A4) beat *raw session facts* (A5) and whether
-pollution causes measurable harm, and only a completed A4/A5 run answers it.
+not claim fact-governance value from the registry, a seed, or the new protocol
+harness: the P3 question is whether *oracle-promoted* facts (A4) beat *raw
+session facts* (A5) and whether pollution causes measurable harm, and only a
+completed A4/A5 run answers it.
 
 ### P3 bank protocol (A4 vs A5)
 
-1. **Build the oracle fact set** in the plugin profile you will evaluate:
-   `hindsight_fact action="add"` for each claim with its evidence refs, then
-   `action="verify"`. Only `verified` facts are seedable; a candidate or
-   unverified fact is skipped (the seed summary reports skipped counts).
-2. **Seed the A4 bank** with those verified facts:
-   `/hindsight facts seed --dry-run` first (prints the planned
-   `factdoc-fact-…` document ids and zero HTTP), then `/hindsight facts seed`
-   (or the tool's `action="seed" mode="reconcile"`). Each document carries the
-   exact `[[fact:<id>]]` anchor, the claim, validity and only evidence metadata
-   (type/path/commit/hash prefix/result) — never file bodies or credentials.
-   The ids are stable, so re-seeding an unchanged registry is an upsert, not an
-   append (backend permitting). Reconcile mode also **deletes the tracked
-   document for a fact that is no longer verified/seedable** using the local
-   seed state; because there is no background sync, re-run seed after a fact
-   degrades and record the `removed` count with the seed summary. Use
-   `/hindsight facts seed-status` to inspect the tracked state, and remember
-   that it is local bookkeeping, not proof of backend content.
+1. **Build the oracle fact set as a JSON file** and verify it offline with the
+   harness. Schema `dsh-hindsight-tuner/p3-oracle-facts@1`:
+   `{schema, facts:[{type, claim, scope:{projectId, branch?, taskId?,
+   tenantId?}, evidenceRefs:[{type, uri, contentHash?, commitSha?, result?}]}]}`
+   (≤500 facts, ≤8 refs each, ≤2 MiB). The harness uses an **isolated temp fact
+   registry** (it does not install facts in the live profile), adds and promotes
+   each fact with the default validators against `--repo`, and prints
+   verified/unverified/quarantined/duplicate counts without any claim/evidence
+   text in its report:
+   `node eval/p3.mjs --facts oracle.json --repo /path/to/fixture --out p3-report.json`.
+   A multi-project oracle set is refused for seeding unless
+   `--allow-multiple-projects` is explicit.
+2. **Seed the A4 bank** with the verified facts:
+   `node eval/p3.mjs --facts oracle.json --repo /path/to/fixture --seed-bank A4 --dry-run`
+   first (planned `factdoc-fact-…` ids, zero HTTP), then the same command
+   without `--dry-run`. Only `verified` facts are sent, each document carries
+   the exact `[[fact:<id>]]` anchor, the claim, validity and only evidence
+   metadata — never file bodies or credentials. The ids are stable, so
+   re-seeding an unchanged registry is an upsert, not an append (backend
+   permitting). For the live-profile path, `/hindsight facts seed` now
+   **refuses a registry whose seedable facts span multiple project scopes**
+   unless `--all-projects` is passed (the tool equivalent is
+   `allProjects:true`); reconcile mode also tombstones documents for facts that
+   degrade, and `/hindsight facts seed-status` shows the local tracked state.
+   Seed state is local bookkeeping, not proof of backend content.
 3. **Build the A5 bank** through the ordinary raw-retain / Git-seed path, with
    no registry involvement.
 4. **Freeze each bank separately** (`--fingerprint-out` once per bank; never one

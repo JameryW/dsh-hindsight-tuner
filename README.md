@@ -547,10 +547,21 @@ fact. It is explicit-only and never runs on a turn:
   (entry count, bank, last updated, per-fact document ids) without reading the
   server or printing claims; `status` also shows journal-derived `seeded` /
   `removed` counters.
+- **Scope safety:** the Fact Registry is shared per `DSH_HOME`, while a bank
+  belongs to one project. A seed (upsert, reconcile, or dry-run) therefore
+  refuses when the seedable facts span more than one distinct
+  `scope.projectId`, lists at most five scope ids/counts (never claims), and
+  journals `fact_seed_scope_refused` without touching state or the server; the
+  explicit bypass is `/hindsight facts seed --all-projects` or the tool's
+  `allProjects: true`. The guard is a gate, not a per-project filter: an
+  accepted seed still publishes every selected fact.
 - The bank is still ordinary memory: seeding is not evidence of benefit. The P3
   A4/A5 protocol in [eval/README.md](eval/README.md) explains how to build the
   oracle fact set, seed the A4 bank (dry-run first), prepare A5 from raw session
-  facts, freeze two separate fingerprints, and run both arms.
+  facts, freeze two separate fingerprints, and run both arms. The offline
+  `eval/p3.mjs` harness validates an oracle JSON file against the repo in an
+  isolated temp registry (verified-only seeding, claim-free report) so the A4
+  setup is reproducible before the real gated run.
 
 Delivered memory views now record the real fact ids when recalled blocks carry
 `[[fact:…]]` anchors (plain lines keep their provisional content-hash ids;

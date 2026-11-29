@@ -315,6 +315,7 @@ changing the memory backend.
 | 0.29 | outcome attribution (observational): eval session ids in attempt rows, `--trace-dir` decision-trace capture, `eval/outcomes.mjs` join/grouping CLI with fixed-propensity caveats | observational only — no randomization, no counterfactuals, no gate changes; capture requires the in-process openai-compatible preset |
 | 0.30 | trace durability: bounded multi-segment rotation (5×1 MB default), random-suffixed eval session ids, multi-segment outcomes loading with explicit coverage/truncation reporting | retention is a bounded evidence window, not an archive; no gate/scoring/observational-semantics change |
 | 0.31 | trace retention controls: `decisionTraceSegments` config/env (1..10, default 5), governor writer wiring, read-only trace storage summary in `status` | bounded retention remains; only the segment count is configurable; status observes filesystem metadata, not row content; invalid values fall back to 5 |
+| 0.32 | P3 protocol harness (`eval/p3.mjs`): oracle JSON schema, isolated temp fact registry, verified-only seeding, claim-free report; seed scope guard refuses multi-project registries unless explicitly bypassed | validator checks are reference checks, not P3 benefit; the guard is not a filter; real A4/A5 gated runs still required |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -843,6 +844,57 @@ and one read-only observation; it does not change any decision or default.
   a host that bypasses normalization can still pass a larger value, which the
   writer clamps to 10. No gate, scoring, join semantics or
   `counterfactual:false` claim changed.
+
+## 20. v0.32 P3 protocol harness and seed scope safety
+
+P3 could not start without hand-building an oracle fact set, and the registry is
+shared per DSH_HOME while a bank belongs to one project — an explicit seed could
+therefore publish another project's verified claims into the current bank. v0.32
+makes A4 setup reproducible offline and makes that contamination visibly
+refused. Neither change promotes facts into model context or alters any gate.
+
+- **Oracle file and harness (`eval/p3.mjs`).** The oracle file is
+  `p3-oracle-facts@1`: `{schema, facts:[{type, claim, scope:{projectId,
+  branch?, taskId?, tenantId?}, evidenceRefs:[{type, uri, contentHash?,
+  commitSha?, result?}]}]}` with strict allow-listed keys, bounded to 500 facts,
+  8 refs each and 2 MiB. The harness creates a **temp file fact store**
+  (`createFileFactStore({dir})`), adds every fact, promotes it with the default
+  validator registry and `{cwd: repo, headSha}`, and returns counts
+  (total/verified/unverified/quarantined/invalid/duplicate), fact ids and
+  claim-free reason codes. `runP3Protocol` then offers optional seeding of
+  `verified` facts only via `seedVerifiedFacts` with tags
+  `source:fact,p3-oracle,harness:eval`; a `--dry-run` plans document ids with
+  zero HTTP, a missing `--seed-bank` performs no HTTP at all, and the target URL
+  must be loopback. The report `p3-report@1` carries counts, project ids and
+  the seed outcome with caveats (`verified-only`,
+  `observational-p3-still-required`) — never a claim or evidence body. Multi-
+  project oracle sets are refused for seeding unless
+  `--allow-multiple-projects` is explicit; the temp registry is always removed.
+- **Scope guard (`summarizeSeedScopes` + tool/command).** Facts carry a
+  `scope.projectId`, and the registry is shared. Before a dry-run, upsert or
+  reconcile — and before any seed-state read or HTTP — `hindsight_fact
+  action="seed"` and `/hindsight facts seed` summarize the seedable facts by
+  project. If more than one distinct project id is present, the operation is
+  refused with up to five sanitized `id (count)` pairs (never claims), journals
+  `fact_seed_scope_refused` with `{bank, multiProject, projectCount}`, and
+  performs no I/O. The explicit bypass is `allProjects: true` (tool) or
+  `--all-projects` (command); single-project registries are unchanged. This is
+  a gate, not a per-project filter: an accepted seed still publishes every
+  selected fact. Reconcile inherits the same guard, so a multi-project registry
+  cannot silently delete or publish across banks.
+- **Honest limits.** The default validators are reference checks
+  (user-confirmation checks a reference exists, test-result is recorded and
+  never executed, file evidence is a content hash), so the harness proves an
+  artifact set, not that the facts are true or beneficial. The temp registry is
+  deliberately isolated: it does not install facts in the live profile, and
+  persistence remains the explicit tool/command path. Duplicate oracle
+  identities are the registry's claim/type/scope dedupe (`duplicate`), not
+  explicit ids. The guard is project-level only (tenant/branch/task differences
+  do not count as separate projects), and an accepted seed through the bypass is
+  intentional cross-project publishing. A seed-failure string may carry backend
+  transport text, never the oracle's claim/evidence text. P3 still requires the
+  real gated A4/A5 runs with frozen fingerprints; nothing here is evidence of
+  benefit, and no retrieval/governance default changed.
 
 The one-line summary: **Hindsight stores memory, the tuner governs memory,
 Budgeted View improves information per token, and real task A/B runs decide what

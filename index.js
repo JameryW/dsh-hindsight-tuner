@@ -80,6 +80,7 @@ import {
   seedStatePath,
   seedSummary,
   seedVerifiedFacts,
+  summarizeSeedScopes,
 } from './lib/facts/index.js'
 import {
   ACCEPTED_INTEGRATION_LINES,
@@ -1873,6 +1874,25 @@ export function apply(ctx, rawConfig) {
             : 'Refused: Hindsight is disabled in the shared config (disabled: true).'
         }
         const dryRun = options.dryRun === true
+        // The fact store is shared per DSH_HOME while each bank belongs to one
+        // project: publishing every verified fact into one bank would leak one
+        // project's claims into another. Refuse visibly before any HTTP/state
+        // work; --all-projects is an explicit, recorded bypass.
+        const scopeSummary = summarizeSeedScopes(registry.snapshot(), { statuses: ['verified'] })
+        if (scopeSummary.multiProject && options.allProjects !== true) {
+          record({
+            event: 'fact_seed_scope_refused',
+            bank: target.resolution.bank,
+            multiProject: true,
+            projectCount: scopeSummary.projectCount ?? scopeSummary.projectIds.length,
+          })
+          const shown = scopeSummary.projectIds.slice(0, 5)
+            .map((id) => `${id} (${scopeSummary.countsByProject?.[id] ?? 0})`)
+            .join(', ')
+          return `Refused: verified facts span ${scopeSummary.projectIds.length} project scopes (${shown}` +
+            `${scopeSummary.projectIds.length > 5 ? ', …' : ''}); a seed would publish other projects' claims into this bank. ` +
+            'Pass --all-projects to seed the entire registry, or clean/scope the registry first. No documents were written.'
+        }
         const tags = resolveRetainTags(target, settings, [...FACT_SEED_TAGS])
         const scopes = target.effective.observationScopes ?? settings.observationScopes
         // `reconcile` (the command default) also tombstones documents for facts
@@ -2458,7 +2478,7 @@ export function apply(ctx, rawConfig) {
     try {
       commandCtx.commands.register({
         name: 'hindsight',
-        description: 'Hindsight memory: status [--json] | stats [--json] | facts [list|show <id>|stale|seed [reconcile|upsert] [--dry-run]|seed-status] [--json] | config [key [val]] [--unset] [--dry-run] [--json] | init [--limit N] | sync [--limit N] [--json] | survey [--dry-run] [--json] | docs [query] [--limit N] [--json] | forget <doc_id|page:id> [--json] | consolidate [--json] | ops [status|active] [--limit N] [--json] | export <file> [--json] | import <file> [--json] | daemon [status|start|stop] [--json] | pages [query] [--limit N] | read <page_id|title|path> [--json] | recall <query> [--limit N] | reflect <query> | retain <note> [--global] | seed [--limit N] | tune [--dry-run] [--overwrite] [--cap N] | revert [--dry-run] | probe | suggest | enable | disable',
+        description: 'Hindsight memory: status [--json] | stats [--json] | facts [list|show <id>|stale|seed [reconcile|upsert] [--dry-run] [--all-projects]|seed-status] [--json] | config [key [val]] [--unset] [--dry-run] [--json] | init [--limit N] | sync [--limit N] [--json] | survey [--dry-run] [--json] | docs [query] [--limit N] [--json] | forget <doc_id|page:id> [--json] | consolidate [--json] | ops [status|active] [--limit N] [--json] | export <file> [--json] | import <file> [--json] | daemon [status|start|stop] [--json] | pages [query] [--limit N] | read <page_id|title|path> [--json] | recall <query> [--limit N] | reflect <query> | retain <note> [--global] | seed [--limit N] | tune [--dry-run] [--overwrite] [--cap N] | revert [--dry-run] | probe | suggest | enable | disable',
         async handler(invocation) {
           const parts = String(invocation?.rawInput ?? '').trim().split(/\s+/).filter(Boolean)
           const action = parts.shift() || 'status'
@@ -2468,7 +2488,7 @@ export function apply(ctx, rawConfig) {
           const acceptsQuery = ['config', 'docs', 'forget', 'ops', 'pages', 'read', 'recall', 'reflect', 'retain', 'export', 'import', 'daemon', 'facts'].includes(action)
           const flags = parseCommandFlags(parts, { allowPositional: acceptsQuery })
           if (flags.unknown) {
-            return { kind: 'error', text: `Unknown option "${flags.unknown}". Use --dry-run, --overwrite, --unset, --cap N, --limit N, or --json.` }
+            return { kind: 'error', text: `Unknown option "${flags.unknown}". Use --dry-run, --overwrite, --unset, --cap N, --limit N, --all-projects, or --json.` }
           }
           if ((flags.overwrite || flags.cap !== undefined) && action !== 'tune') {
             return { kind: 'error', text: 'Options --overwrite and --cap are only valid for tune.' }
@@ -2478,6 +2498,9 @@ export function apply(ctx, rawConfig) {
           }
           if (flags.global && action !== 'retain') {
             return { kind: 'error', text: 'Option --global is only valid for retain.' }
+          }
+          if (flags.allProjects && action !== 'facts') {
+            return { kind: 'error', text: 'Option --all-projects is only valid for facts seed.' }
           }
           if (flags.limit !== undefined && !['init', 'sync', 'seed', 'pages', 'recall', 'docs', 'ops'].includes(action)) {
             return { kind: 'error', text: 'Option --limit is only valid for init, sync, seed, pages, recall, docs, or ops.' }
@@ -2493,6 +2516,7 @@ export function apply(ctx, rawConfig) {
               cwd: invocation?.agent?.session?.header?.cwd,
               sessionId: invocation?.agent?.session?.header?.id,
               dryRun: flags.dryRun === true,
+              allProjects: flags.allProjects === true,
               overwrite: flags.overwrite ? true : undefined,
               unset: flags.unset === true,
               global: flags.global === true,
@@ -2521,6 +2545,7 @@ function parseCommandFlags(parts, { allowPositional = false } = {}) {
     if (part === '--dry-run') flags.dryRun = true
     else if (part === '--overwrite') flags.overwrite = true
     else if (part === '--global') flags.global = true
+    else if (part === '--all-projects') flags.allProjects = true
     else if (part === '--unset') flags.unset = true
     else if (part === '--json') flags.json = true
     else if (part === '--cap') {
