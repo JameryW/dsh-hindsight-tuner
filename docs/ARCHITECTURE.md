@@ -322,6 +322,7 @@ changing the memory backend.
 | 0.36 | claim-bound artifact evidence: runtime-trace/formal-proof strict JSON envelopes + validators, `scripts/record-artifact.mjs` recorder, promotion policy now executable for experience/decision | self-asserted artifacts; proves hash/schema/claim binding/recorded pass only — no execution, replay, semantic proof or commit pinning; no gate/retrieval change |
 | 0.37 | terminal-fact pruning: `fact-prune-plan@1` planner, registry `prune()` (dry-run default, chain-safe, one revision/event per removal), `hindsight_fact prune` + `/hindsight facts prune [--days N] [--confirm]` | destructive but explicit-confirm; terminal statuses only; supersedes chains protected; seed documents/seed-state not cleaned (reconcile separately); no automatic schedule |
 | 0.38 | evidence integrity: `trace-view-audit@1` cross-checks decision traces' `deliveredViewId`/session against governor `memory_view` journal rows; `eval/outcomes.mjs --journal` adds additive `viewIntegrity` coverage | compares two local record-only sources; match is not backend delivery proof; missing can mean journal disabled/rotated/unflushed, not tampering; bounded tail window; no ids/content; no gate change |
+| 0.39 | seed bookkeeping integrity: `summarizeSeedOrphans` reports orphaned/degraded seed-state entries after prune/status drift in tool stats, `facts stats`, `facts seed-status` and `status` | local seed-state observations, not bank truth; prune creates orphans; no automatic cleanup — reconcile tombstones/deletes; bounded IDs; no claims |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1178,6 +1179,47 @@ level.
   concatenation), `duplicateViews` counts traces whose view id appeared more
   than once (not double delivery), and the audit does not change
   `counterfactual:false` or any gate/model default.
+
+## 27. v0.39 seed bookkeeping integrity
+
+Seed-state is the local record that lets reconcile delete only documents this
+machine published. v0.37 pruning can remove a factual record while its seed
+entry survives, and a fact can stop being verified without its entry changing —
+so a "tracked N documents" line could look healthy even when reconcile would
+tombstone or delete some of them. v0.39 exposes that drift without touching the
+bank.
+
+- **Summary (`lib/facts/reporting.js`).** `summarizeSeedOrphans(state, bankId,
+  factsSource)` accepts a full seed-state read, a bank state (entries object or
+  array) or corrupt/absent state, plus a registry snapshot/map/array/record. It
+  returns `{tracked, live, orphaned, degraded, orphanedIds, degradedIds,
+  errors}`: `orphaned` = tracked fact id absent from the registry (e.g. pruned);
+  `degraded` = present but `status !== 'verified'` (reconcile would tombstone,
+  including terminal facts); `live` includes degraded. IDs are sorted and capped
+  at 20, counts are complete, malformed input returns zeros with bounded errors
+  instead of throwing, and only seed `factId` + fact `factId`/`status` are read
+  (claim/evidence/document id/content hash never touched).
+- **Surfaces.** `hindsight_fact action="stats"`, `/hindsight facts stats`, and
+  `/hindsight facts seed-status` append ` · N orphaned · M degraded` only when
+  either count is non-zero; `seed-status` additionally hints at
+  `/hindsight facts seed --dry-run` for reconcile preview. `seed-status --json`
+  and stats JSON carry the counts plus bounded id lists. `status` builds the
+  same counters from the snapshot it already loads and renders
+  `seed N (X orphaned[, Y degraded])`; with zero drift every previous line is
+  byte-identical.
+- **Honest limits.** This is **local bookkeeping, not bank truth**: a live
+  entry does not prove the seeded document still exists, and an orphan does not
+  prove the bank document is gone (the state can be stale, partially written or
+  from another machine/profile). Nothing is cleaned automatically; reconcile
+  (`/hindsight facts seed`) is the explicit action that tombstones/deletes, and
+  it remains bounded by its own scope/state rules. The counters overlap by
+  design (`live = tracked − orphaned`, degraded ⊆ live), duplicate seed entries
+  are deduped by fact id, and no claim text is read or printed.
+- **Inherited repair.** `buildCodebaseSurvey()`'s `maxSymbolFiles` default was
+  raised 48 → 64: v0.37's committed `lib/facts/pruning.js` pushed the repo past
+  the old cap, dropping `lib/view.js` from the checked-in survey and failing the
+  smoke assertion. The intent of the cap is "every current lib module"; 64
+  restores it with headroom (survey markdown 18.9k under the fixed 20k cap).
 
 The one-line summary: **Hindsight stores memory, the tuner governs memory,
 Budgeted View improves information per token, and real task A/B runs decide what

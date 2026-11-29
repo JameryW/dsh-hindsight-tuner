@@ -267,6 +267,21 @@ check('the near-limit and seed-only variants stay one aligned line', () => {
   assert.deepEqual(seedOnly, ['  facts    seed 2'])
 })
 
+check('seed orphan/degraded drift adds a suffix only when counts are non-zero', () => {
+  assert.deepEqual(formatStatusFacts({
+    registry: null,
+    seed: { tracked: 2, orphaned: 0, degraded: 0 },
+  }), ['  facts    seed 2'])
+  assert.deepEqual(formatStatusFacts({
+    registry: null,
+    seed: { tracked: 2, orphaned: 1, degraded: 0 },
+  }), ['  facts    seed 2 (1 orphaned)'])
+  assert.deepEqual(formatStatusFacts({
+    registry: null,
+    seed: { tracked: 3, orphaned: 2, degraded: 1 },
+  }), ['  facts    seed 3 (2 orphaned, 1 degraded)'])
+})
+
 check('formatStatus appends the facts line additively and is byte-identical without it', () => {
   const base = statusStub()
   const without = formatStatus(base)

@@ -583,7 +583,11 @@ fact. It is explicit-only and never runs on a turn:
   reconcile. `/hindsight facts seed-status [--json]` shows the tracked state
   (entry count, bank, last updated, per-fact document ids) without reading the
   server or printing claims; `status` also shows journal-derived `seeded` /
-  `removed` counters.
+  `removed` counters. Seed status/stats also flag **orphaned** entries (tracked
+  fact ids that no longer exist in the registry, e.g. after pruning) and
+  **degraded** entries (still present but no longer `verified`); this is local
+  bookkeeping only — never bank truth — and reconcile is the explicit cleanup
+  (it tombstones/deletes those documents). There is no automatic cleanup.
 - **Scope safety:** the Fact Registry is shared per `DSH_HOME`, while a bank
   belongs to one project. A seed (upsert, reconcile, or dry-run) refuses when
   the seedable facts span more than one distinct `scope.projectId`, lists at

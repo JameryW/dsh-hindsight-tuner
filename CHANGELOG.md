@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.39.0
+
+- **Seed bookkeeping integrity** (`lib/facts/reporting.js`, `lib/facts/index.js`,
+  `lib/memory-lane.js`, `index.js`, `lib/format.js`, `test/fact-seed-orphans.mjs`,
+  `test/status-facts.mjs`): v0.37 pruning can remove a fact while its seed-state
+  entry survives, and a fact can stop being verified without its entry changing,
+  so "tracked N documents" could look healthy even when reconcile would
+  tombstone/delete some. v0.39 makes that drift visible without touching the
+  bank:
+  - **Summary.** `summarizeSeedOrphans(state, bankId, factsSource)` accepts a
+    full seed-state read, a bank state (entries object or array), corrupt/absent
+    state and a facts snapshot/map/array/record, returning
+    `{tracked, live, orphaned, degraded, orphanedIds, degradedIds, errors}`.
+    `orphaned` = tracked fact id absent from the registry (e.g. pruned);
+    `degraded` = present but `status !== 'verified'` (reconcile would tombstone,
+    including terminal); `live` includes degraded. IDs sorted/bounded to 20,
+    counts complete, malformed input returns zeros + bounded errors, and only
+    seed `factId` + fact `factId`/`status` are read (claim-free trap-getter
+    tested). Also fixed a latent catch-path `ReferenceError` in
+    `summarizeSeedStateForBank`.
+  - **Surfaces.** Tool stats, `/hindsight facts stats` and `facts seed-status`
+    append ` · N orphaned · M degraded` only when non-zero; seed-status adds a
+    reconcile-preview hint and `--json` carries counts + bounded ids; `status`
+    renders `seed N (X orphaned[, Y degraded])` from the snapshot it already
+    loads. With no drift, every previous line/output is byte-identical.
+  - **Inherited smoke repair.** `buildCodebaseSurvey()`'s `maxSymbolFiles`
+    default is raised 48 → 64 (with comment): v0.37's committed
+    `lib/facts/pruning.js` pushed the repo past the old cap, dropping
+    `lib/view.js` from the git-index survey and failing the smoke assertion.
+    No smoke assertion was weakened and no config key was added; the survey now
+    reports `symbolFiles: 64`, includes `lib/view.js`, and stays under the 20k
+    markdown cap.
+  - **Tests/docs.** `test/fact-seed-orphans.mjs` (12 checks: zero/corrupt/absent/
+    wrong-bank, object+array entries, live/orphaned/degraded/terminal, sorted
+    bounded ids, malformed tolerance, claim-free trap getters, determinism, tool
+    stats with/without suffix, byte/journal-unchanged) and a new status-line
+    drift check (13 total) join npm test/CI. README/ARCHITECTURE §27 + 0.39
+    roadmap, CHANGELOG; version 0.39.0.
+  - **Honest limits.** Orphan/degraded are local seed-state observations, **not
+    bank truth**: a live entry does not prove the bank document exists and an
+    orphan does not prove it is gone. Nothing is cleaned automatically;
+    `/hindsight facts seed` reconcile is the explicit cleanup (it may
+    tombstone/delete). Counters overlap by design (`live = tracked − orphaned`,
+    degraded ⊆ live), duplicates are deduped by fact id, and no claim text is
+    read/printed. No model/retrieval/gate default changed.
+
 ## 0.38.0
 
 - **Trace ↔ view-journal evidence integrity** (`lib/observability/trace-audit.js`

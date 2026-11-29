@@ -84,6 +84,7 @@ import {
   seedVerifiedFacts,
   formatFactPruneReport,
   summarizeFactRegistry,
+  summarizeSeedOrphans,
   summarizeSeedScopes,
   summarizeSeedStateForBank,
 } from './lib/facts/index.js'
@@ -590,9 +591,17 @@ async function buildStatus(settings, stats, governor, cwd = process.cwd(), sessi
     try {
       const factStore = createFileFactStore()
       const factRegistry = createFactRegistry({ store: factStore })
+      const factSnapshot = factRegistry.snapshot()
+      const seedState = readSeedState({ path: seedStatePath() })
+      const seedSummary = summarizeSeedStateForBank(seedState, resolution.bank)
+      const seedOrphans = summarizeSeedOrphans(seedState, resolution.bank, factSnapshot)
       factStatus = {
-        registry: summarizeFactRegistry(factRegistry.snapshot(), { branch: resolveGitBranchFs(cwd) }),
-        seed: summarizeSeedStateForBank(readSeedState({ path: seedStatePath() }), resolution.bank),
+        registry: summarizeFactRegistry(factSnapshot, { branch: resolveGitBranchFs(cwd) }),
+        seed: {
+          ...seedSummary,
+          orphaned: seedOrphans.orphaned,
+          degraded: seedOrphans.degraded,
+        },
       }
     } catch {
       factStatus = null
@@ -1867,19 +1876,29 @@ export function apply(ctx, rawConfig) {
       }
       if (sub === 'stats') {
         // Claim-free registry headroom: aggregates only, no server call.
-        const stats = summarizeFactRegistry(registry.snapshot(), { branch: resolveGitBranchFs(cwd) })
+        const snapshot = registry.snapshot()
+        const stats = summarizeFactRegistry(snapshot, { branch: resolveGitBranchFs(cwd) })
         const target = resolveRuntimeTarget(cwd)
-        const seed = summarizeSeedStateForBank(readSeedState({ path: seedStatePath() }), target.resolution.bank)
+        const seedState = readSeedState({ path: seedStatePath() })
+        const seed = summarizeSeedStateForBank(seedState, target.resolution.bank)
+        const orphans = summarizeSeedOrphans(seedState, target.resolution.bank, snapshot)
         if (options.json === true) {
           return JSON.stringify({
             path: store.path,
             bank: target.resolution.bank,
             stats,
-            seed,
+            seed: {
+              ...seed,
+              orphaned: orphans.orphaned,
+              degraded: orphans.degraded,
+              orphanedIds: orphans.orphanedIds,
+              degradedIds: orphans.degradedIds,
+            },
           }, null, 2)
         }
         const seedLine = seed.tracked > 0
-          ? `seed: ${seed.tracked} tracked document(s) in bank ${target.resolution.bank}${seed.updatedAt ? ` · updated ${seed.updatedAt}` : ''}`
+          ? `seed: ${seed.tracked} tracked document(s) in bank ${target.resolution.bank}${seed.updatedAt ? ` · updated ${seed.updatedAt}` : ''}` +
+            (orphans.orphaned > 0 || orphans.degraded > 0 ? ` · ${orphans.orphaned} orphaned · ${orphans.degraded} degraded` : '')
           : `seed: no tracked documents in bank ${target.resolution.bank}`
         return `${formatFactRegistryStats(stats)}\n${seedLine}`
       }
@@ -1896,6 +1915,7 @@ export function apply(ctx, rawConfig) {
           : []
         const facts = registry.list()
         const verifiedCount = facts.filter((fact) => fact.status === 'verified').length
+        const orphans = summarizeSeedOrphans(state, target.resolution.bank, registry.snapshot())
         if (options.json === true) {
           return JSON.stringify({
             bank: target.resolution.bank,
@@ -1904,19 +1924,33 @@ export function apply(ctx, rawConfig) {
             tracked: entries.length,
             verified: verifiedCount,
             facts: facts.length,
+            orphaned: orphans.orphaned,
+            degraded: orphans.degraded,
+            orphanedIds: orphans.orphanedIds,
+            degradedIds: orphans.degradedIds,
             stateError: state.error ?? null,
             entries,
           }, null, 2)
         }
+        const integrity = orphans.orphaned > 0 || orphans.degraded > 0
+          ? ` · ${orphans.orphaned} orphaned · ${orphans.degraded} degraded`
+          : ''
         const lines = [
           `Fact seed state · bank ${target.resolution.bank} · ${entries.length} tracked document(s)` +
             ` · registry ${verifiedCount}/${facts.length} verified` +
-            (bankState?.updatedAt ? ` · updated ${bankState.updatedAt}` : ''),
+            (bankState?.updatedAt ? ` · updated ${bankState.updatedAt}` : '') +
+            integrity,
           `state: ${statePath}${state.error ? ` · read error: ${state.error}` : ''}`,
         ]
         if (entries.length === 0) {
           lines.push('No seeded fact documents tracked for this bank yet. Run /hindsight facts seed to publish verified facts.')
         } else {
+          if (orphans.orphaned > 0) {
+            lines.push(`Orphaned: ${orphans.orphaned} tracked fact(s) no longer exist in the registry (e.g. pruned). Run /hindsight facts seed --dry-run to preview reconcile cleanup.`)
+          }
+          if (orphans.degraded > 0) {
+            lines.push(`Degraded: ${orphans.degraded} tracked fact(s) are no longer verified; reconcile tombstones those documents.`)
+          }
           for (const entry of entries.slice(0, 20)) {
             lines.push(`- ${entry.factId} rev ${entry.revision ?? '?'} · ${entry.statusAtSeed ?? '?'} · ${entry.documentId}`)
           }
