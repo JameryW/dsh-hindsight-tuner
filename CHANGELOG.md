@@ -1,5 +1,61 @@
 # Changelog
 
+## 0.36.0
+
+- **Claim-bound artifact evidence: runtime-trace and formal-proof validators**
+  (`lib/validators/artifact.js`, `lib/validators/registry.js`,
+  `lib/validators/index.js`, `scripts/record-artifact.mjs`,
+  `test/validators.mjs`, `test/artifact-validators.mjs`,
+  `test/artifact-recorder.mjs`): the promotion policy already named
+  `runtime-trace` for `experience` and `formal-proof` for `decision` facts, but
+  both evidence types were reported unimplemented, so no such fact could ever
+  promote. v0.36 makes the policy executable with a strict, self-asserted
+  trust model:
+  - **Envelopes.** `runtime-trace@1`: `{schema, claimHash:<64hex>,
+    outcome:'pass'|'fail', capturedAt:ISO, headSha?:40|64hex, summary?:<=500}`;
+    `formal-proof@1`: `{schema, claimHash, result:'pass'|'fail', checkedAt:ISO,
+    checker?:<=200, summary?:<=500}`. Unknown keys/schemas/types/timestamps and
+    overlong fields are malformed; the evidence ref must carry a repo-relative
+    `uri` and the sha256 `contentHash` of the artifact bytes. `commitSha` pinning
+    for these types is explicitly unsupported (unknown).
+  - **Validators.** Path containment/symlink escape, regular file,
+    `maxArtifactBytes` (256 KiB default / 5 MiB hard cap), byte-hash match,
+    UTF-8 JSON, strict envelope, `claimHash === claimHash(fact.claim)` and a
+    recorded `pass` are all required for pass. Hash/claim mismatch, recorded
+    fail and unsafe paths are fail; missing/unreadable/oversized/malformed
+    evidence is unknown. Results are bounded, never echo claim text or artifact
+    bodies, never execute commands/traces/proof checkers, and never throw. Both
+    validators are registered by default; `coverageGaps()` now reports all
+    evidence types implemented and `UNIMPLEMENTED_EVIDENCE_TYPES` is an empty
+    exported list.
+  - **Recorder.** `scripts/record-artifact.mjs --type runtime-trace|formal-proof
+    --claim "<fact claim>" --result pass|fail --out file [--head-sha] [--summary]
+    [--checker] [--force] [--json]` computes the normalized claim hash, writes a
+    strict sorted-key artifact atomically (existing parent, refuses overwrite
+    without `--force`, 0600), and prints/`--json`s the `contentHash` ready for
+    the evidenceRef. It never echoes the claim; generated artifacts pass the
+    validators end-to-end (tested via a real registry promotion).
+  - **Promotion.** `experience` facts can now verify with a passing
+    runtime-trace and `decision` facts with a passing formal-proof; a recorded
+    fail or claim/hash mismatch quarantines, unverifiable evidence stays
+    unverified. No policy table changed.
+  - **Tests/docs.** `test/artifact-validators.mjs` (22 checks: happy paths,
+    hash/claim mismatch, missing/malformed/oversize/unreadable, path safety,
+    envelope strictness, no-execution/no-echo, determinism, never-throws,
+    registration/coverage, promotion integration) and `test/artifact-recorder.mjs`
+    (13 checks: exact envelopes, claim normalization, deterministic builder,
+    atomic write/overwrite/parent guards, bad args, `--json`, no user-home
+    writes, end-to-end promotion); `test/validators.mjs` updated only for the
+    intentional implementation changes. README evidence table/recorder usage,
+    ARCHITECTURE §24 + 0.36 roadmap, eval P3 note, CI/npm test wiring; version
+    0.36.0.
+  - **Honest limits.** Evidence is **self-asserted**: whoever runs the recorder
+    chooses `pass`, and validation proves at-rest bytes + claim binding + a
+    recorded outcome — never that a trace was produced by a real run or that a
+    proof checker accepted it. No replay, semantic checking or commit pinning;
+    optional metadata is bounded but unverified. No model/retrieval/gate default
+    changed.
+
 ## 0.35.0
 
 - **Fact-registry headroom and scope stats** (`lib/facts/reporting.js` new,

@@ -498,12 +498,14 @@ make one `verified`:
 | `source-code` / `config-value` without `commitSha` | the workspace file (inside the repo) hashes to the stored sha256 |
 | `test-result` with `result: "pass"` | the recorded result only — **commands are never executed** |
 | `user-confirmation` with a non-empty `uri` | the confirmation reference exists; identity is not cryptographically attested |
-| `runtime-trace`, `formal-proof` | not implemented: always unknown, can never promote |
+| `runtime-trace` with `uri` + `contentHash` | a repo JSON artifact (`runtime-trace@1`) whose `claimHash` matches the fact and whose recorded `outcome` is `pass`; the trace is never replayed and the artifact is self-asserted |
+| `formal-proof` with `uri` + `contentHash` | a repo JSON artifact (`formal-proof@1`) whose `claimHash` matches the fact and whose recorded `result` is `pass`; the proof/checker is never executed, so only hash + claim binding + recorded result are checked |
 
 Promotion is per type and requires 100% evidence coverage: `preference` needs
 user confirmation; `convention`/`architecture-fact` need Git/File evidence;
-`experience` needs a recorded test result; `decision` needs Git/formal/human;
-`hypothesis` is never auto-promoted. A failed ref quarantines the fact; missing
+`experience` needs a recorded test result **or** a recorded runtime-trace
+artifact; `decision` needs Git/formal-proof/human confirmation; `hypothesis` is
+never auto-promoted. A failed ref quarantines the fact; missing
 or unknown evidence leaves it `unverified` with reasons. **A successful task does
 not promote the explanations the agent formed during it** — every fact needs its
 own evidence.
@@ -517,6 +519,37 @@ mismatch (or detached HEAD/non-repo where the branch cannot be known) reports
 `unknown` with `scope-branch-mismatch`/`git branch unavailable` rather than
 `valid` or `invalidated`, and the validity report carries the current branch.
 Invalidation is on demand (tool/command), not on the turn path.
+
+### Claim-bound artifact evidence
+
+`runtime-trace` and `formal-proof` refs are workspace JSON artifacts with a
+strict envelope and a **claim binding**:
+
+```json
+// runtime-trace@1
+{"schema":"dsh-hindsight-tuner/runtime-trace@1","claimHash":"<sha256 of the normalized claim>",
+ "outcome":"pass","capturedAt":"2026-01-01T00:00:00.000Z","headSha":"<optional 40/64 hex>",
+ "summary":"<optional, <=500 chars>"}
+// formal-proof@1
+{"schema":"dsh-hindsight-tuner/formal-proof@1","claimHash":"<same>",
+ "result":"pass","checkedAt":"2026-01-01T00:00:00.000Z","checker":"<optional, <=200>"}
+```
+
+Generate one with the recorder (it computes the normalized `claimHash` and the
+`contentHash` you put in the evidence ref):
+
+```sh
+node scripts/record-artifact.mjs --type runtime-trace --claim "<the fact's claim>" \
+  --result pass --out artifacts/runtime-trace.json --summary "node --test passed"
+# -> evidenceRef: {type:"runtime-trace", uri:"artifacts/runtime-trace.json",
+#                  contentHash:"<sha256 of the file bytes>"}
+```
+
+The validator checks path containment, the byte hash, strict schema/types, the
+claim hash, and a recorded `pass`; it **never executes** a command, replays a
+trace, or invokes a proof checker, and `commitSha` pinning is not supported for
+these types. It proves the artifact exists and is bound to the claim, not that
+the claim is true.
 
 ### Seeding verified facts (P3 protocol)
 
@@ -595,8 +628,10 @@ mixed id shapes are intentional). This is attribution only: anchors are identity
 hints, not proof, and a consumer must resolve an id in the registry before
 trusting it.
 
-Honest boundaries: no automatic extraction, no AST/runtime/formal validators, no
-command-executing test validator, no cryptographic human attestation, and no
+Honest boundaries: no automatic extraction, no semantic runtime-trace replay or
+proof checker (artifact validators bind a hash and a claim, not the claim's
+truth), no command-executing test validator, no cryptographic human attestation,
+and no
 automatic seeding/sync/injection of facts into prompts — a seed (and its
 reconcile tombstones) is an explicit P3 experiment action, its seed state is
 local bookkeeping rather than proof of backend content, and whether verified

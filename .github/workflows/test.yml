@@ -42,6 +42,8 @@ jobs:
         run: |
           node test/facts.mjs
           node test/validators.mjs
+          node test/artifact-validators.mjs
+          node test/artifact-recorder.mjs
       - name: Utility context compiler and status insights
         run: |
           node test/utility-view.mjs

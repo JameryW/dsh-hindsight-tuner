@@ -319,6 +319,7 @@ changing the memory backend.
 | 0.33 | scope-aware facts: exact-match `scope` filter for seed/reconcile (`--project`/tool `scope`), deferred removals for out-of-scope or missing trackers, branch-aware validity (`scope.branch` mismatch/detached -> unknown, no writes) | filter is a query, not automatic scope resolution; branch rename/detached yields unknown; no retrieval/gate change |
 | 0.34 | P3 A5 raw baseline (`eval/p3.mjs --mode raw`) and scoped fact inspection (`list/get` scope, `facts list --project`) | raw mode is a synthetic controlled baseline (no anchors/verification, not captured sessions); inspection is read-only exact-match; real gated A4/A5 runs still required |
 | 0.35 | fact-registry headroom & scope stats: claim-free `fact-stats@1` reporting, `hindsight_fact stats`, `/hindsight facts stats [--json]`, additive `status.facts` line | aggregates from local registry/seed-state files only, not backend truth; no automatic pruning; terminal facts still consume capacity; near-limit is advisory |
+| 0.36 | claim-bound artifact evidence: runtime-trace/formal-proof strict JSON envelopes + validators, `scripts/record-artifact.mjs` recorder, promotion policy now executable for experience/decision | self-asserted artifacts; proves hash/schema/claim binding/recorded pass only — no execution, replay, semantic proof or commit pinning; no gate/retrieval change |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -516,7 +517,7 @@ extract facts automatically, and does not inject them into the model context.
   | `source-code` / `config-value` without `commitSha` | FileValidator | workspace file inside the repo hashes to the stored sha256 (content only) |
   | `test-result` | TestValidator | a recorded pass/fail; commands are **never executed** (arbitrary execution is a security boundary, not a v0.25 feature) |
   | `user-confirmation` | HumanValidator | a non-empty confirmation reference; identity is not cryptographically attested |
-  | `runtime-trace`, `formal-proof` | — | explicitly unimplemented; always `unknown`, can never promote |
+  | `runtime-trace` / `formal-proof` + `uri` + `contentHash` | ArtifactValidators (v0.36) | a repo JSON artifact with the documented envelope; checks path/hash/strict schema and that its `claimHash` equals the fact's normalized claim hash plus a recorded `pass`. The trace is never replayed and the proof/checker is never executed: this is self-asserted, claim-bound evidence |
 
   `validateAll()` reports per-evidence coverage; a ref is covered only when at
   least one validator passes and none fail or remain unknown.
@@ -544,11 +545,12 @@ extract facts automatically, and does not inject them into the model context.
   fact is injected into a prompt in v0.25. Promotion into model context remains
   the P3 gate (`A4`/`A5` real runs), which has not been run.
 - **Known gaps, stated rather than implied.** No automatic extraction, no
-  AST/AST-symbol validator, no runtime-trace/formal validator, no command
-  execution for tests, no cryptographic attestation of human confirmation, no
-  fact-to-MemoryView identity link yet, and no conflict resolver beyond
-  duplicate/supersede detection. These are the next investments *if* P3 shows
-  pollution harm worth governing.
+  AST/AST-symbol validator, no semantic runtime-trace replay or proof checker
+  (v0.36 validates claim-bound artifacts only), no command execution for tests,
+  no cryptographic attestation of human confirmation, no fact-to-MemoryView
+  identity link yet, and no conflict resolver beyond duplicate/supersede
+  detection. These are the next investments *if* P3 shows pollution harm worth
+  governing.
 
 ## 14. v0.26 utility context compiler + status insights
 
@@ -662,9 +664,10 @@ bridge between those layers; it does not change what any default turn retrieves.
 Honest limits: anchor spoofing in ordinary text is undetectable at the
 governor (id hints only); seeding depends on backend upsert semantics and has no
 tombstones; claim text is rendered as fact content (bounded, URI-redacted);
-`runtime-trace`/`formal-proof` validators are still unimplemented; and no
-verified fact is injected unless an operator seeds it into a bank — even then,
-P3, not seeding, is the gate.
+v0.36 adds claim-bound runtime-trace/formal-proof artifact validators, but they
+prove only file hash/schema/claim binding and a recorded pass — not that a
+trace ran or a proof was checked. No verified fact is injected unless an
+operator seeds it into a bank — even then, P3, not seeding, is the gate.
 
 ## 16. v0.28 fact seed reconciliation (tombstones)
 
@@ -1032,6 +1035,58 @@ aggregate reporting, no pruning and no writes.
   scopes while total/headroom count every valid record, and `nearLimit` uses a
   ceiling (exactly 80% of 500 is "near"). No retrieval, gate or model default
   changed.
+
+## 24. v0.36 claim-bound artifact evidence
+
+The Fact Registry's promotion policy has always named `runtime-trace` for
+`experience` facts and `formal-proof` for `decision` facts, but both evidence
+types were reported unimplemented: a fact using them could never promote.
+v0.36 makes the policy executable with a narrow, honest trust model.
+
+- **Strict envelopes.** A `runtime-trace` ref points at a repo JSON artifact
+  `{schema:'dsh-hindsight-tuner/runtime-trace@1', claimHash:<64 hex>,
+  outcome:'pass'|'fail', capturedAt:<ISO-8601>, headSha?:<40|64 hex>,
+  summary?:<=500 chars}`; a `formal-proof` ref points at
+  `{schema:'dsh-hindsight-tuner/formal-proof@1', claimHash, result:'pass'|'fail',
+  checkedAt:<ISO-8601>, checker?:<=200 chars, summary?:<=500 chars}`. Unknown
+  keys, wrong schemas, bad types/timestamps and overlong optional fields are
+  malformed; the ref must carry a repo-relative `uri` and the sha256
+  `contentHash` of the exact bytes. `commitSha` pinning is deliberately
+  unsupported (returns `unknown`) because these validators read the workspace,
+  not a historical tree.
+- **What a pass means.** The artifact file is inside the validation cwd (realpath
+  containment, symlink escape rejected), is a regular file within
+  `maxArtifactBytes` (256 KiB default, 5 MiB hard cap), its byte hash matches,
+  it parses as UTF-8 JSON, its envelope is strict and within bounds, its
+  `claimHash` equals `claimHash(fact.claim)` (NFKC + whitespace normalization),
+  and the recorded `outcome`/`result` is `pass`. Hash or claim mismatch, a
+  recorded `fail`, and unsafe paths are `fail`; missing hashes/files,
+  unreadable/oversized artifacts, malformed envelopes and unsupported
+  commit-pinned refs are `unknown`. Results are bounded and never echo claim
+  text or artifact bodies; validation never executes a command, replays a trace
+  or invokes a checker.
+- **Recorder (`scripts/record-artifact.mjs`).** Produces a strict artifact from
+  a claim and a result, computing the normalized `claimHash`, with optional
+  `--head-sha` (runtime-trace only), `--summary` (≤500) and `--checker`
+  (formal-proof only, ≤200). It writes atomically (temp+rename, refuses
+  overwrite without `--force`, requires an existing parent), prints the
+  `contentHash` ready for the evidence ref, and never echoes the claim. The
+  generated artifact passes the validators end-to-end (tested through a real
+  registry promotion).
+- **Promotion and coverage.** Both validators are in the default registry;
+  `coverageGaps()` now reports every evidence type implemented, and the
+  existing policy unlocks `experience` via a passing runtime-trace and
+  `decision` via a passing formal-proof (`preference`/`convention` etc. are
+  unchanged). `UNIMPLEMENTED_EVIDENCE_TYPES` remains exported as an empty list
+  for compatibility; a dynamically unsupported ref still reports
+  `no-validator`.
+- **Honest limits.** This is **self-asserted** evidence: whoever runs the
+  recorder chooses `pass`, and validation proves at-rest bytes + claim binding +
+  a recorded outcome, never that a trace was produced by a real run or that a
+  proof checker accepted it. There is no trace replay, no semantic checking, no
+  commit pinning, and optional metadata is bounded but unverified. Promotion is
+  still evidence-consistency, not truth; P3 still decides whether fact
+  governance helps, and no retrieval/gate default changed.
 
 The one-line summary: **Hindsight stores memory, the tuner governs memory,
 Budgeted View improves information per token, and real task A/B runs decide what

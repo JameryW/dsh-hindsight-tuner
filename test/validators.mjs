@@ -11,9 +11,11 @@
  *      the path that would otherwise let a fact verify an arbitrary file.
  *   3. Recorded evidence: test results and user confirmations are recorded-only;
  *      a command-looking test uri must never be executed.
- *   4. Coverage: `validateAll` reports 100% only when every ref passes, and
- *      unimplemented evidence types (runtime-trace, formal-proof) stay explicit
- *      unknowns rather than being skipped into a false success.
+ *   4. Coverage: `validateAll` reports 100% only when every ref passes, and refs
+ *      with no decisive validator result stay explicit unknowns rather than
+ *      being skipped into a false success. (Since v0.36 every evidence type is
+ *      implemented; the artifact validators themselves are covered by
+ *      `test/artifact-validators.mjs`.)
  *   5. The registry itself: deterministic ordering, non-throwing validation,
  *      stamped validator identity, and JSON-safe detached results.
  *
@@ -253,11 +255,13 @@ check('createValidatorRegistry rejects duplicates and malformed validators', () 
 })
 
 check('registry discovery is sorted, deterministic and type-aware', () => {
-  assert.deepEqual(registry.list().map((validator) => validator.id), ['file', 'git', 'human', 'test-result'])
+  assert.deepEqual(registry.list().map((validator) => validator.id), ['file', 'formal-proof', 'git', 'human', 'runtime-trace', 'test-result'])
   assert.equal(registry.get('git').id, 'git')
   assert.equal(registry.get('missing'), undefined)
   assert.equal(registry.supports(factOf([{ type: 'test-result', uri: 'x', result: 'pass' }])), true)
-  assert.equal(registry.supports(factOf([{ type: 'runtime-trace', uri: 'trace:1' }])), false)
+  assert.equal(registry.supports(factOf([{ type: 'runtime-trace', uri: 'trace:1' }])), true)
+  assert.equal(registry.supports(factOf([{ type: 'formal-proof', uri: 'proof:1' }])), true)
+  assert.equal(registry.supports(factOf([{ type: 'runtime-trace', uri: '   ' }])), false, 'an artifact ref needs a uri')
   assert.equal(registry.supports(factOf([])), false)
   assert.deepEqual(
     registry.forFact(factOf([
@@ -837,30 +841,33 @@ await checkAsync('one failing or unknown ref blocks completion', async () => {
   )
   assert.deepEqual(
     report.coverage.evidenceRefs.map((entry) => entry.validatorId),
-    ['test-result', 'file', 'file', null, null],
+    ['test-result', 'file', 'file', 'runtime-trace', 'formal-proof'],
   )
   assert.equal(report.allPassed, false)
   assert.equal(report.anyFailed, true)
-  assert.equal(report.results.length, 3)
-  assert.deepEqual(report.results.map((result) => result.evidenceIndex), [0, 1, 2])
+  assert.equal(report.results.length, 5)
+  assert.deepEqual(report.results.map((result) => result.evidenceIndex), [0, 1, 2, 3, 4])
   assert.deepEqual(report.unknowns.map((entry) => entry.index), [2, 3, 4])
-  assert.deepEqual(report.unimplemented.map((entry) => entry.type), ['runtime-trace', 'formal-proof'])
-  assert.deepEqual(report.unimplemented.map((entry) => entry.reason), ['not-implemented', 'not-implemented'])
+  assert.deepEqual(report.unimplemented, [], 'every evidence type now has a default validator')
+  // Missing artifact files are coverage gaps, not failures.
+  assert.equal(report.results[3].details.reason, 'artifact file not found')
+  assert.equal(report.results[4].details.reason, 'artifact file not found')
 })
 
-await checkAsync('unimplemented evidence types are reported explicitly', async () => {
+await checkAsync('every evidence type now has a default validator', async () => {
   const report = await registry.validateAll(factOf([
     { type: 'runtime-trace', uri: 'trace:1' },
     { type: 'formal-proof', uri: 'proof:1' },
   ]), defaultContext())
   assert.equal(report.coverage.total, 2)
-  assert.equal(report.coverage.unknown, 2)
+  assert.equal(report.coverage.unknown, 2, 'missing artifacts are unknown, never pass')
   assert.equal(report.coverage.passed, 0)
   assert.equal(report.allPassed, false)
   assert.equal(report.anyFailed, false)
-  assert.deepEqual(report.unimplemented.map((entry) => entry.type), [...UNIMPLEMENTED_EVIDENCE_TYPES])
-  assert.ok(report.unimplemented.every((entry) => entry.reason === 'not-implemented'))
-  assert.ok(report.unknowns.every((entry) => entry.reason === 'not-implemented'))
+  assert.deepEqual(report.unimplemented, [])
+  assert.deepEqual(report.results.map((result) => result.validatorId), ['runtime-trace', 'formal-proof'])
+  assert.ok(report.results.every((result) => result.details.reason === 'artifact file not found'))
+  assert.deepEqual(UNIMPLEMENTED_EVIDENCE_TYPES, [])
 })
 
 await checkAsync('a ref no validator supports is reported as unknown/no-validator', async () => {
@@ -1014,7 +1021,7 @@ await checkAsync('report shape matches the Fact Registry promotion gate contract
   const report = await registry.validateAll(factOf([
     { type: 'test-result', uri: 'node --test', result: 'pass' },
     { type: 'source-code', uri: 'config/settings.json', contentHash: sha256('nope') },
-    { type: 'runtime-trace', uri: 'trace:1' },
+    { type: 'git-diff', uri: 'config/settings.json' },
   ]), defaultContext())
   const rows = report.coverage.evidenceRefs
   assert.equal(rows.length, 3)
@@ -1024,7 +1031,8 @@ await checkAsync('report shape matches the Fact Registry promotion gate contract
     assert.equal(typeof row.type, 'string')
   }
   assert.equal(rows.find((row) => row.status === 'fail').details.reason, 'content hash mismatch')
-  assert.equal(rows.find((row) => row.index === 2).details, undefined, 'an unimplemented ref has no decisive result')
+  assert.equal(rows.find((row) => row.index === 2).status, 'unknown')
+  assert.equal(rows.find((row) => row.index === 2).details, undefined, 'a ref no validator supports has no decisive result')
   assert.deepEqual(
     [...new Set(report.results.map((result) => result.validatorId))].sort(),
     ['file', 'test-result'],
@@ -1034,7 +1042,7 @@ await checkAsync('report shape matches the Fact Registry promotion gate contract
 })
 
 check('coverageGaps reports the honest matrix', () => {
-  assert.deepEqual(UNIMPLEMENTED_EVIDENCE_TYPES, ['runtime-trace', 'formal-proof'])
+  assert.deepEqual(UNIMPLEMENTED_EVIDENCE_TYPES, [], 'every evidence type is implemented since v0.36')
   const gaps = coverageGaps()
   assert.equal(gaps.schema, 'dsh-hindsight-tuner/validator-coverage@1')
   assert.deepEqual(gaps.evidenceTypes, [
@@ -1046,20 +1054,26 @@ check('coverageGaps reports the honest matrix', () => {
     'formal-proof',
     'config-value',
   ])
-  assert.deepEqual(gaps.unimplemented.map((entry) => entry.type), ['runtime-trace', 'formal-proof'])
-  assert.ok(gaps.unimplemented.every((entry) => entry.reason === 'not-implemented'))
+  assert.deepEqual(gaps.unimplemented, [])
   const configGap = gaps.implemented.find((entry) => entry.type === 'config-value')
   assert.deepEqual(configGap.validatorIds, ['file'])
   assert.ok(configGap.note.includes('FileValidator'))
+  const runtimeGap = gaps.implemented.find((entry) => entry.type === 'runtime-trace')
+  assert.deepEqual(runtimeGap.validatorIds, ['runtime-trace'])
+  assert.ok(runtimeGap.note.includes('claim-bound'))
+  const proofGap = gaps.implemented.find((entry) => entry.type === 'formal-proof')
+  assert.deepEqual(proofGap.validatorIds, ['formal-proof'])
+  assert.ok(proofGap.note.includes('never machine-checked'))
+  assert.equal(gaps.implemented.length, 7)
   const notes = gaps.notes.join('\n')
   assert.ok(notes.includes('recorded-only'))
   assert.ok(notes.includes('atomic-fact'))
   assert.ok(notes.includes('without a commitSha'))
+  assert.ok(notes.includes('claim binding'))
   assert.notEqual(coverageGaps(), gaps, 'each call returns a fresh report')
   assert.deepEqual(DEFAULT_VALIDATOR_IDS, Object.values(VALIDATOR_IDS).slice().sort())
-  assert.deepEqual([...DEFAULT_VALIDATOR_IDS], ['file', 'git', 'human', 'test-result'])
+  assert.deepEqual([...DEFAULT_VALIDATOR_IDS], ['file', 'formal-proof', 'git', 'human', 'runtime-trace', 'test-result'])
   assert.deepEqual(createDefaultValidatorRegistry().list().map((validator) => validator.id), [...DEFAULT_VALIDATOR_IDS])
-  assert.ok(UNIMPLEMENTED_EVIDENCE_TYPES.every((type) => gaps.unimplemented.some((entry) => entry.type === type)))
 })
 
 console.log(`validators: ${passed} checks passed${skipped ? `, ${skipped} skipped` : ''}`)
