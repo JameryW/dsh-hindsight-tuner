@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.31.0
+
+- **Trace retention controls + storage visibility** (`index.js`,
+  `lib/governor.js`, `lib/validate.js`, `scripts/config-reference.mjs`,
+  `cordis.patch.yml`, `README.md`, `lib/observability/trace.js`,
+  `lib/format.js`, `test/observability.mjs`, `test/status-trace.mjs`): v0.30
+  bounded decision-trace retention at five rotated segments, but the bound was
+  an internal writer option with no way to raise it for a long experiment or
+  see how full the store was. v0.31 adds one config knob and one read-only
+  observation:
+  - **`decisionTraceSegments`** — integer 1..10, default 5 (reuses
+    `DEFAULT_TRACE_MAX_SEGMENTS`), env `HINDSIGHT_TUNER_DECISION_TRACE_SEGMENTS`.
+    It is wired through `TUNER_ENV_KEYS`, `normalizeConfig` (raw values kept for
+    validation), `validateSettings` (`expected an integer between 1 and 10`),
+    `apply()` (invalid → 5) and `CONFIG_RULES` (`integer`, min/max), and passed
+    to the writer as `maxSegments`. Absent means writer default, so existing
+    settings behavior is unchanged. The 1 MB per-segment threshold stays an
+    internal constant, so disk use is always bounded at segments × 1 MB. The
+    key is **not** shipped in the bundled row (default applies).
+  - **Status storage line.** `traceDirectory()` is exported and
+    `summarizeTraceStorage({dir,maxSegments})` stats the active
+    `decisions.jsonl` plus `.1..N` (no row parsing/content), returning segment
+    count, byte totals and newest mtime. `buildStatus` adds an additive `trace`
+    block; `formatStatus` renders one aligned line only when storage is
+    non-empty (`trace  2 segment(s) · 1.5 KB (max 5) · <dir>`), sanitized and
+    bounded. Journals/status without trace storage keep byte-identical human
+    output; `status --json` gains the additive block with the full path.
+  - **Tests/docs.** `test/observability.mjs` adds 6 checks (default 5,
+    configured 1/3/10, env parse, writer clamp, validation messages, apply()
+    reset with an additive `activated` journal field); new
+    `test/status-trace.mjs` adds 12 checks (directory precedence, missing/active/
+    rotated summaries, `.10` boundary, non-regular/weird inputs, exact line,
+    byte-identical absent output, path sanitization, determinism). Config table
+    grows to 73 fields / 29 shipped keys; ARCHITECTURE §19 + 0.31 roadmap;
+    README and CHANGELOG updated; version 0.31.0.
+  - **Honest limits.** Retention is still a bounded recent-evidence window, not
+    an archive; `status` reports filesystem metadata only (it cannot prove rows
+    are valid or distinguish a torn segment), `newestMtime` is a file timestamp,
+    trace storage is per DSH_HOME, and status never writes. Invalid config
+    resets to 5; a host bypassing normalization can still be clamped to 10 by
+    the writer. No gate, scoring, join semantics or `counterfactual:false` claim
+    changed.
+
 ## 0.30.0
 
 - **Trace durability — bounded multi-segment retention + coverage-aware outcome

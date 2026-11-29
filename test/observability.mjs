@@ -13,6 +13,11 @@
  *   3. the model-visible decision text is byte-identical with tracing disabled,
  *      and the trace file never contains recall text.
  *
+ * v0.31 adds the config half of trace retention: `decisionTraceSegments`
+ * (default 5, 1..10) is normalized/validated/reset like every other numeric
+ * setting, the governor passes it to the writer, and the generated config table
+ * documents it without shipping it in the bundled row.
+ *
  * Scratch DSH_HOME/trace dirs keep the live profile untouched. Zero
  * dependencies; run with `node test/observability.mjs`.
  */
@@ -20,15 +25,20 @@ import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const scratch = mkdtempSync(join(tmpdir(), 'dsh-hindsight-observability-'))
 const TRACE_ROOT = join(scratch, 'trace-root')
+const HERE = dirname(fileURLToPath(import.meta.url))
+const ROOT = dirname(HERE)
 process.env.DSH_HOME = scratch
+process.env.HINDSIGHT_CONFIG = join(scratch, 'coding-agent.json')
 process.env.HINDSIGHT_TUNER_TRACE_DIR = TRACE_ROOT
-// A developer's shell kill switch must not disable the behaviour this suite
-// pins; the disable checks set the variable explicitly and restore it.
+// A developer's shell kill switch (or a pinned retention bound) must not change
+// the behaviour this suite pins; the env checks pass their own env object.
 delete process.env.HINDSIGHT_TUNER_DECISION_TRACE
+delete process.env.HINDSIGHT_TUNER_DECISION_TRACE_SEGMENTS
 
 const {
   DEFAULT_VIEW_LIMIT,
@@ -58,6 +68,9 @@ const {
 const { estimateTokens } = await import('../lib/tokens.js')
 const { flushJournal } = await import('../lib/log.js')
 const { createGovernor } = await import('../lib/governor.js')
+const { apply, normalizeConfig } = await import('../index.js')
+const { validateConfig, validateSettings } = await import('../lib/validate.js')
+const { checkConfigDocs } = await import('../scripts/check-config-docs.mjs')
 
 process.on('exit', () => {
   try { flushJournal() } catch { /* diagnostics only */ }
@@ -1113,6 +1126,142 @@ await checkAsync('the env kill switch disables the governor even when settings e
     delete process.env.HINDSIGHT_TUNER_DECISION_TRACE
     process.env.HINDSIGHT_TUNER_TRACE_DIR = TRACE_ROOT
   }
+})
+
+// --- v0.31 decisionTraceSegments config + writer wiring ----------------------
+
+await checkAsync('decisionTraceSegments defaults to the writer default and reaches the governor writer', async () => {
+  const normalized = normalizeConfig({}, {})
+  assert.equal(normalized.decisionTraceSegments, DEFAULT_TRACE_MAX_SEGMENTS)
+  assert.equal(DEFAULT_TRACE_MAX_SEGMENTS, 5, 'the writer default is the schema default')
+  process.env.HINDSIGHT_TUNER_TRACE_DIR = join(scratch, 'gov-segments-default')
+  const { governor } = makeGovernor()
+  try {
+    const writer = governor.traceWriter()
+    assert.ok(writer, 'tracing is on by default')
+    assert.equal(writer.maxSegments, 5, 'an absent setting keeps the writer default')
+  } finally {
+    governor.dispose()
+    process.env.HINDSIGHT_TUNER_TRACE_DIR = TRACE_ROOT
+  }
+})
+
+await checkAsync('the configured decisionTraceSegments reaches the governor writer (1..10)', async () => {
+  for (const segments of [1, 3, MAX_TRACE_SEGMENTS]) {
+    process.env.HINDSIGHT_TUNER_TRACE_DIR = join(scratch, `gov-segments-${segments}`)
+    const { governor } = makeGovernor({ decisionTraceSegments: segments })
+    try {
+      assert.equal(governor.traceWriter().maxSegments, segments, `${segments} arrives unchanged`)
+    } finally {
+      governor.dispose()
+    }
+  }
+  // A value that bypassed apply() (e.g. an older host) is still clamped by the
+  // writer instead of creating unbounded retention; apply() resets it before
+  // the governor sees it in the normal path.
+  process.env.HINDSIGHT_TUNER_TRACE_DIR = join(scratch, 'gov-segments-clamp')
+  const { governor } = makeGovernor({ decisionTraceSegments: 11 })
+  try {
+    assert.equal(governor.traceWriter().maxSegments, MAX_TRACE_SEGMENTS)
+  } finally {
+    governor.dispose()
+    process.env.HINDSIGHT_TUNER_TRACE_DIR = TRACE_ROOT
+  }
+})
+
+check('the env override pins decisionTraceSegments and keeps an invalid raw value', () => {
+  const fromEnv = normalizeConfig({ decisionTraceSegments: 7 }, { HINDSIGHT_TUNER_DECISION_TRACE_SEGMENTS: '3' })
+  assert.equal(fromEnv.decisionTraceSegments, 3, 'HINDSIGHT_TUNER_DECISION_TRACE_SEGMENTS wins over the bundle row')
+  const invalid = normalizeConfig({}, { HINDSIGHT_TUNER_DECISION_TRACE_SEGMENTS: 'abc' })
+  assert.equal(invalid.decisionTraceSegments, 'abc', 'an unparseable override stays raw so validateSettings reports it')
+  assert.equal(normalizeConfig({ decisionTraceSegments: 4 }, {}).decisionTraceSegments, 4, 'a bundle value passes through')
+  const envText = normalizeConfig({}, { HINDSIGHT_TUNER_DECISION_TRACE_SEGMENTS: ' 10 ' })
+  assert.equal(envText.decisionTraceSegments, 10, 'surrounding whitespace is trimmed')
+})
+
+check('validateSettings reports out-of-range decision-trace segment counts', () => {
+  const issueFor = (settings) => validateSettings(settings).issues.filter((issue) => issue.field === 'decisionTraceSegments')
+  for (const value of [0, 11, 2.5, 'abc', Number.NaN]) {
+    const issues = issueFor({ decisionTraceSegments: value })
+    assert.equal(issues.length, 1, `${JSON.stringify(value)} is reported`)
+    assert.equal(issues[0].message, 'expected an integer between 1 and 10')
+  }
+  for (const value of [1, 5, 10]) {
+    assert.deepEqual(issueFor({ decisionTraceSegments: value }), [], `${value} is accepted`)
+  }
+  assert.deepEqual(issueFor({}), [], 'an absent key is not an issue (normalizeConfig supplies the default)')
+  assert.equal(validateConfig({ decisionTraceSegments: 11 }).length, 1, 'a copied shared-config value is validated too')
+  assert.deepEqual(validateConfig({ decisionTraceSegments: 3 }), [])
+})
+
+await checkAsync('apply() resets an invalid decisionTraceSegments and journals the applied value', async () => {
+  // Minimal DSH context: apply() needs `on`/`effect` only, and autoTune is off
+  // so activation never writes the shared config. Each disposer flushes the
+  // journal and closes the governor's trace writer.
+  function applyWith(config) {
+    const disposers = []
+    const ctx = {
+      on() {
+        return () => {}
+      },
+      effect(fn) {
+        const dispose = fn()
+        if (typeof dispose === 'function') disposers.push(dispose)
+        return () => {}
+      },
+      // apply() registers a tool and a command with the host; give it inert
+      // registries so activation stays observable but touches no real surface.
+      inject(_deps, callback) {
+        callback({
+          tools: { register() {} },
+          commands: { register() {} },
+          agents: {},
+          webServer: null,
+          connection: null,
+        })
+        return () => {}
+      },
+    }
+    apply(ctx, config)
+    return () => {
+      for (const dispose of disposers.splice(0)) {
+        try {
+          dispose()
+        } catch {
+          // Shutdown is best effort; the activated row was already journaled.
+        }
+      }
+    }
+  }
+  const lastActivated = () => {
+    const rows = journalRows().filter((row) => row.event === 'activated')
+    assert.ok(rows.length > 0, 'apply() journals one activated row')
+    return rows[rows.length - 1]
+  }
+
+  for (const value of [0, 11, 2.5, 'abc']) {
+    const dispose = applyWith({ autoTune: false, decisionTraceSegments: value })
+    try {
+      assert.equal(lastActivated().decisionTraceSegments, 5, `${JSON.stringify(value)} resets to the default 5`)
+    } finally {
+      dispose()
+    }
+  }
+  const dispose = applyWith({ autoTune: false, decisionTraceSegments: 7 })
+  try {
+    assert.equal(lastActivated().decisionTraceSegments, 7, 'a valid value survives apply()')
+  } finally {
+    dispose()
+  }
+})
+
+check('the config-docs guard documents decisionTraceSegments without shipping it', () => {
+  const result = checkConfigDocs({ root: ROOT })
+  assert.equal(result.ok, true, `config-docs problems: ${result.problems.join('; ')}`)
+  assert.equal(result.rows, 73, 'the generated table grew by exactly one field')
+  assert.equal(result.defaults.decisionTraceSegments, 5)
+  assert.equal(result.shippedKeys.length, 29, 'no shipped key was added')
+  assert.equal(result.shippedKeys.includes('decisionTraceSegments'), false, 'the bundled row leaves the writer default in force')
 })
 
 console.log('observability: all checks passed')

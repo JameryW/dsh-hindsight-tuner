@@ -98,6 +98,7 @@ import {
 import { createGovernor } from './lib/governor.js'
 import { DEFAULT_UTILITY_ALPHA, DEFAULT_UTILITY_WEIGHTS } from './lib/governor/utility.js'
 import { resolveGitHeadFs } from './lib/git-fs.js'
+import { DEFAULT_TRACE_MAX_SEGMENTS, summarizeTraceStorage } from './lib/observability/trace.js'
 import { isLoopbackUrl } from './lib/local-api.js'
 import { buildDashboardSnapshot } from './lib/dashboard.js'
 import { flushJournal, record, summarizeTunerJournal } from './lib/log.js'
@@ -141,6 +142,11 @@ export const TUNER_ENV_KEYS = Object.freeze({
   retrievalPolicy: 'HINDSIGHT_TUNER_RETRIEVAL_POLICY',
   unifiedDeadline: 'HINDSIGHT_TUNER_UNIFIED_DEADLINE',
   decisionTrace: 'HINDSIGHT_TUNER_DECISION_TRACE',
+  // v0.31: retention bound for the decision-trace writer. A long real
+  // experiment keeps more attribution evidence than the 5 MB default, and an
+  // A/B leg must be able to pin the disk bound through the same arm-env
+  // mechanism as every other setting.
+  decisionTraceSegments: 'HINDSIGHT_TUNER_DECISION_TRACE_SEGMENTS',
   // v0.25 evidence-checked fact registry: explicit-only (no automatic
   // extraction or injection), but an eval or a user profile must be able to pin
   // it off/on through the same arm-env mechanism.
@@ -314,6 +320,7 @@ export function normalizeConfig(input, env = process.env) {
   const envRetrievalPolicy = envString(env, TUNER_ENV_KEYS.retrievalPolicy)
   const envUnifiedDeadline = envString(env, TUNER_ENV_KEYS.unifiedDeadline)
   const envDecisionTrace = envString(env, TUNER_ENV_KEYS.decisionTrace)
+  const envDecisionTraceSegments = envString(env, TUNER_ENV_KEYS.decisionTraceSegments)
   const envFactRegistry = envString(env, TUNER_ENV_KEYS.factRegistry)
   const envUtilityAlpha = envString(env, TUNER_ENV_KEYS.utilityAlpha)
   const envUtilityWeights = envString(env, TUNER_ENV_KEYS.utilityWeights)
@@ -346,6 +353,12 @@ export function normalizeConfig(input, env = process.env) {
   const retrievalPolicyRaw = envRetrievalPolicy ?? raw.retrievalPolicy
   const unifiedDeadlineRaw = envUnifiedDeadline !== undefined ? envBoolean(envUnifiedDeadline) : raw.unifiedDeadline
   const decisionTraceRaw = envDecisionTrace !== undefined ? envBoolean(envDecisionTrace) : raw.decisionTrace
+  // Same "keep the raw value" rule as budgetTiers/utilityAlpha: an invalid
+  // override must stay visible to validateSettings() and be reset by apply(),
+  // never silently replaced by the writer default mid-experiment.
+  const decisionTraceSegmentsRaw = envDecisionTraceSegments !== undefined
+    ? envInteger(envDecisionTraceSegments)
+    : raw.decisionTraceSegments
   const factRegistryRaw = envFactRegistry !== undefined ? envBoolean(envFactRegistry) : raw.factRegistry
   // Same precedence and "keep the raw value" rule as budgetTiers: a broken
   // ablation override must stay visible to validateSettings() and be reset by
@@ -386,6 +399,15 @@ export function normalizeConfig(input, env = process.env) {
     // only normalizes and validates it here so both features ship one config
     // surface instead of two competing spellings.
     decisionTrace: decisionTraceRaw === undefined ? true : decisionTraceRaw,
+    // v0.31 decision-trace retention: rotated 1 MB segments the writer keeps.
+    // The trace writer clamps this to 1..10 and owns the default, so the schema
+    // default is imported instead of duplicated here; validation reports an
+    // out-of-range value and apply() resets it (same pattern as the other
+    // numeric settings) so an experiment never runs with a silently changed
+    // retention bound.
+    decisionTraceSegments: decisionTraceSegmentsRaw === undefined
+      ? DEFAULT_TRACE_MAX_SEGMENTS
+      : decisionTraceSegmentsRaw,
     // v0.25 evidence-checked facts. On by default because the registry writes
     // only when the user/agent explicitly adds or verifies a fact: it never
     // extracts, promotes or injects anything automatically. It is a governance
@@ -585,6 +607,13 @@ async function buildStatus(settings, stats, governor, cwd = process.cwd(), sessi
     bundleRoots: bundles.roots,
     legacyTools: legacyToolNames(bundles.roots),
     sources: { ...stats.sources },
+    // Filesystem observation of the decision-trace store (not row content):
+    // the configured segment count is the writer's real retention, so status
+    // reports the same bound instead of the summary's inspection cap.
+    trace: {
+      enabled: settings.decisionTrace !== false,
+      ...summarizeTraceStorage({ maxSegments: settings.decisionTraceSegments ?? DEFAULT_TRACE_MAX_SEGMENTS }),
+    },
     stackTurns: stats.stackTurns,
     lastStack: stats.lastStack,
     autoTune: autoTuneEnabled(),
@@ -730,6 +759,7 @@ export function apply(ctx, rawConfig) {
   if (issueFields.has('retrievalPolicy')) settings.retrievalPolicy = 'legacy'
   if (issueFields.has('unifiedDeadline')) settings.unifiedDeadline = true
   if (issueFields.has('decisionTrace')) settings.decisionTrace = true
+  if (issueFields.has('decisionTraceSegments')) settings.decisionTraceSegments = DEFAULT_TRACE_MAX_SEGMENTS
   if (issueFields.has('factRegistry')) settings.factRegistry = true
   if (issueFields.has('globalBankMaxTokens')) settings.globalBankMaxTokens = 600
   if (issueFields.has('globalBankMaxSharePct')) settings.globalBankMaxSharePct = 20
@@ -1127,6 +1157,7 @@ export function apply(ctx, rawConfig) {
     verifyReminder: Boolean(settings.verifyReminder),
     tokenBudgetMode: settings.tokenBudgetMode,
     memoryLane: settings.memoryLane,
+    decisionTraceSegments: settings.decisionTraceSegments,
   })
 
   function mayWrite(action, options) {

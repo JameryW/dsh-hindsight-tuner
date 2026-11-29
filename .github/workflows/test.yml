@@ -46,6 +46,7 @@ jobs:
         run: |
           node test/utility-view.mjs
           node test/status-insights.mjs
+          node test/status-trace.mjs
       - name: Fact provenance bridge
         run: |
           node test/fact-seed.mjs

@@ -242,6 +242,11 @@ export const CONFIG_REFERENCE = Object.freeze([
     meaning: 'Record one memory-view and decision-trace entry per governed turn for later attribution; recording never changes the delivered messages.',
   },
   {
+    field: 'decisionTraceSegments',
+    group: 'view',
+    meaning: 'How many rotated ~1 MB decision-trace segments the writer keeps (1..10, default 5): the active file plus N segments bound retention at roughly N MB, evicting the oldest trace evidence first. Not shipped in the bundled row, so the writer default applies unless an experiment pins more retention.',
+  },
+  {
     field: 'factRegistry',
     group: 'general',
     meaning: 'Enable the explicit, evidence-checked fact registry (`hindsight_fact` tool, `/hindsight facts`). It never extracts, promotes or injects facts automatically: a fact is stored only when asked for, and becomes `verified` only through the validator registry.',

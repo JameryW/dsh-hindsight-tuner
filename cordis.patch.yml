@@ -62,6 +62,10 @@
         # later attribution. Recording is record-only: delivered messages and
         # governance decisions are unchanged.
         decisionTrace: true
+        # decisionTraceSegments (1..10, default 5) is intentionally NOT shipped:
+        # the writer keeps the active file plus 5 rotated ~1 MB segments (~5 MB)
+        # by default, and only an experiment that needs more retained evidence
+        # should raise it here (bounded disk: ~N MB, oldest evicted first).
         # Explicit, evidence-checked fact registry (v0.25): the tool/command
         # store facts only when asked for and verify them through real evidence
         # validators. Nothing is extracted, promoted or injected automatically.

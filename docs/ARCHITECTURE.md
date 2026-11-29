@@ -314,6 +314,7 @@ changing the memory backend.
 | 0.28 | fact seed reconciliation: durable local seed state, changed-fact upserts, tombstone deletes for invalidated/missing facts, `mode=reconcile` / command default, `facts seed-status`, status lifecycle counters | explicit-only; no background sync; state is local bookkeeping, delete is backend-dependent; P3 unchanged |
 | 0.29 | outcome attribution (observational): eval session ids in attempt rows, `--trace-dir` decision-trace capture, `eval/outcomes.mjs` join/grouping CLI with fixed-propensity caveats | observational only — no randomization, no counterfactuals, no gate changes; capture requires the in-process openai-compatible preset |
 | 0.30 | trace durability: bounded multi-segment rotation (5×1 MB default), random-suffixed eval session ids, multi-segment outcomes loading with explicit coverage/truncation reporting | retention is a bounded evidence window, not an archive; no gate/scoring/observational-semantics change |
+| 0.31 | trace retention controls: `decisionTraceSegments` config/env (1..10, default 5), governor writer wiring, read-only trace storage summary in `status` | bounded retention remains; only the segment count is configurable; status observes filesystem metadata, not row content; invalid values fall back to 5 |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -803,6 +804,45 @@ without changing any decision, gate, or observational caveat.
   Budget truncation drops the oldest traces first (newest kept) and is surfaced
   in `segments`/stderr. No gate, scoring, join semantics or `counterfactual:false`
   claim changed; a larger trace window does not make observational data causal.
+
+## 19. v0.31 trace retention controls and storage visibility
+
+v0.30 bounded decision-trace retention at five rotated segments, but that bound
+was an internal writer option: an operator could neither raise retention for a
+long experiment nor see how full the store was. v0.31 exposes one precise knob
+and one read-only observation; it does not change any decision or default.
+
+- **Config (`decisionTraceSegments`).** Integer 1..10, default 5 (imported from
+  the writer's `DEFAULT_TRACE_MAX_SEGMENTS`, not duplicated), env pin
+  `HINDSIGHT_TUNER_DECISION_TRACE_SEGMENTS`. It flows through
+  `TUNER_ENV_KEYS`, `normalizeConfig` (raw values are preserved so validation
+  can report them), `validateSettings` (`expected an integer between 1 and 10`),
+  `apply()` (invalid values reset to 5), and `CONFIG_RULES` (precise `integer`
+  kind with min/max). The governor passes it as the writer's `maxSegments`;
+  absent means the writer default, so older settings objects behave exactly as
+  before. The field is not shipped in the bundled config row (default applies)
+  and only the segment count is configurable: the 1 MB per-segment threshold
+  stays an internal constant so disk use is always `segments × 1 MB`.
+- **Storage visibility (`status`).** `lib/observability/trace.js` exports
+  `traceDirectory()` (env override > tuner dir) and
+  `summarizeTraceStorage({dir, maxSegments})`, which stats the active
+  `decisions.jsonl` plus rotated `.1..N` and returns segment count, byte totals
+  and newest mtime without parsing rows or reading content. `buildStatus` adds
+  an additive `trace` block (`enabled` from `decisionTrace`, the configured
+  retention bound and the storage summary); `formatStatus` renders one 8-char
+  aligned line only when storage is non-empty:
+  `trace    2 segment(s) · 1.5 KB (max 5) · <dir>`. Absent/empty storage leaves
+  the old human output byte-identical; the JSON block is additive and the full
+  path stays in JSON while the human line is bounded/sanitized.
+- **Honest limits.** Retention is still a bounded recent-evidence window, not an
+  archive; raising `decisionTraceSegments` raises the disk bound linearly.
+  `status` reports filesystem facts (files exist, sizes, mtimes) — it does not
+  prove rows are valid, cannot tell a torn segment from a good one, and its
+  `newestMtime` is a file timestamp, not the last trace event. Trace storage is
+  per DSH_HOME and the status summary never writes. Invalid config resets to 5;
+  a host that bypasses normalization can still pass a larger value, which the
+  writer clamps to 10. No gate, scoring, join semantics or
+  `counterfactual:false` claim changed.
 
 The one-line summary: **Hindsight stores memory, the tuner governs memory,
 Budgeted View improves information per token, and real task A/B runs decide what
