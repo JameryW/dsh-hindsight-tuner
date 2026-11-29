@@ -20,6 +20,9 @@
         builtinTools: auto
         allowMemoryRetain: true
         autoSeed: false
+        # Start a stopped local daemon as soon as a session opens, so the first
+        # turn does not pay the 15-20s cold-start cost.
+        prewarmDaemon: true
         # The local bank has no pages yet; recall is the direct, cheapest
         # injection path. Page mode remains selectable from the shared config
         # once consolidation has produced pages.

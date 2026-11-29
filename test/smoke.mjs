@@ -3101,10 +3101,11 @@ try {
     builtinTools: 'maybe',
     allowMemoryRetain: 'yes',
     autoSeed: 1,
+    prewarmDaemon: 'yes',
   })
   assert.deepEqual(
     badStandalone.issues.map((issue) => issue.field).sort(),
-    ['allowMemoryRetain', 'autoSeed', 'builtinTools', 'memoryLane'],
+    ['allowMemoryRetain', 'autoSeed', 'builtinTools', 'memoryLane', 'prewarmDaemon'],
     'standalone lane settings validate strictly',
   )
   const seedCmdCheck = await command.handler({ rawInput: ' seed --limit 0' })

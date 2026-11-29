@@ -211,6 +211,9 @@ function normalizeConfig(input, env = process.env) {
       : (typeof raw.builtinTools === 'string' ? raw.builtinTools.toLowerCase() : raw.builtinTools),
     allowMemoryRetain: raw.allowMemoryRetain === undefined ? true : raw.allowMemoryRetain,
     autoSeed: raw.autoSeed === undefined ? false : raw.autoSeed,
+    // Warm a stopped local daemon as soon as a session opens, so the first
+    // turn is less likely to pay the 15-20s cold-start cost.
+    prewarmDaemon: raw.prewarmDaemon === true,
   }
 }
 
@@ -589,11 +592,38 @@ export function apply(ctx, rawConfig) {
       })
     : null
 
+  function prewarmDaemon(agent) {
+    if (settings.prewarmDaemon !== true || resolveActiveLane(settings) !== 'builtin') return
+    const cwd = agent?.session?.header?.cwd
+    if (!cwd) return
+    let target
+    try {
+      target = resolveRuntimeTarget(cwd)
+    } catch {
+      return
+    }
+    if (target.server.disabled || target.server.mode !== 'daemon') return
+    const options = {
+      apiUrl: target.server.apiUrl,
+      apiToken: target.server.token,
+      apiPort: target.effective?.apiPort ?? 9077,
+      daemonIdleTimeout: target.effective?.daemonIdleTimeout,
+      daemonProfile: target.effective?.daemonProfile,
+      embedPackagePath: target.effective?.embedPackagePath ?? process.env.HINDSIGHT_EMBED_PACKAGE_PATH,
+      embedVersion: target.effective?.embedVersion ?? process.env.HINDSIGHT_EMBED_VERSION,
+      waitMs: 800,
+    }
+    // Fire-and-forget: a session must never block on a cold daemon. The normal
+    // request path still wakes it on demand and reports a failure if it cannot.
+    Promise.resolve().then(() => ensureDaemonAwake(options)).catch(() => {})
+  }
+
   function onSessionLifecycle(payload) {
     const agent = payload?.agent ?? payload
     attachPreStep()
     if (agent?.session?.header?.origin === 'subagent') return
     ensureTuned().catch(() => {})
+    prewarmDaemon(agent)
   }
 
   const disposeCreated = ctx.on('agent/created', onSessionLifecycle)
