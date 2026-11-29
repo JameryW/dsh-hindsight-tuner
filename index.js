@@ -68,7 +68,14 @@ import {
   projectName,
   summarizeActivity,
 } from './lib/diagnostics.js'
-import { createFactRegistry, createFileFactStore, evaluateValidity } from './lib/facts/index.js'
+import {
+  FACT_SEED_TAGS,
+  createFactRegistry,
+  createFileFactStore,
+  evaluateValidity,
+  seedSummary,
+  seedVerifiedFacts,
+} from './lib/facts/index.js'
 import {
   ACCEPTED_INTEGRATION_LINES,
   TESTED_INTEGRATION,
@@ -96,6 +103,7 @@ import {
   redactSecrets,
   reflectToolDeadline,
   registerHindsightTools,
+  resolveRetainTags,
   resolveRuntimeTarget,
   wakeTargetDaemon,
 } from './lib/memory-lane.js'
@@ -1760,16 +1768,78 @@ export function apply(ctx, rawConfig) {
       if (settings.factRegistry === false) {
         return 'Refused: the evidence-checked fact registry is disabled (factRegistry: false).'
       }
-      // Read-only view over `<tunerDir>/facts/facts.json`. Writes (add/verify/
-      // invalidate/supersede) belong to the `hindsight_fact` tool so this command
-      // can never change a fact's status behind the user's back.
+      // Read-only view over `<tunerDir>/facts/facts.json`, plus an explicit
+      // `seed` publish of verified facts into the current Hindsight bank. Other
+      // writes (add/verify/invalidate/supersede) belong to the `hindsight_fact`
+      // tool so this command cannot change a fact's status behind the user's
+      // back.
       const parts = String(options.query ?? '').trim().split(/\s+/).filter(Boolean)
       const sub = (parts.shift() || 'list').toLowerCase()
-      if (!['list', 'show', 'get', 'stale'].includes(sub)) {
-        return `Refused: unknown facts action "${sub}"; use list, show <factId>, or stale.`
+      if (!['list', 'show', 'get', 'stale', 'seed'].includes(sub)) {
+        return `Refused: unknown facts action "${sub}"; use list, show <factId>, stale, or seed [--dry-run].`
       }
       const store = createFileFactStore()
       const registry = createFactRegistry({ store })
+      if (sub === 'seed') {
+        if (settings.allowMemoryRetain === false) {
+          return 'Refused: memory retention is disabled (allowMemoryRetain: false).'
+        }
+        const lane = resolveActiveLane(settings, findIntegration())
+        if (lane === 'off') return 'Refused: memory governance is disabled (memoryLane: off).'
+        if (lane === 'missing-external') {
+          return 'Refused: memoryLane is set to external and @vectorize-io/hindsight-coding-agents is not installed.'
+        }
+        const target = resolveRuntimeTarget(cwd)
+        if (target.server.disabled) {
+          return target.isOptedOut
+            ? 'Refused: this directory is outside optInOnly/optInPaths.'
+            : 'Refused: Hindsight is disabled in the shared config (disabled: true).'
+        }
+        const dryRun = options.dryRun === true
+        const tags = resolveRetainTags(target, settings, [...FACT_SEED_TAGS])
+        const scopes = target.effective.observationScopes ?? settings.observationScopes
+        try {
+          const result = await withDaemonWake(target, 10_000, () => seedVerifiedFacts({
+            apiUrl: target.server.apiUrl,
+            apiToken: target.server.token,
+            tokenProvider: liveTokenProvider(target.cwd),
+            bankId: target.resolution.bank,
+            facts: registry.snapshot(),
+            tags,
+            observationScopes: scopes,
+            timeoutMs: 10_000,
+            dryRun,
+          }))
+          if (!result.ok) {
+            record({
+              event: 'fact_seed_failed',
+              bank: target.resolution.bank,
+              status: result.status,
+              error: String(result.error ?? '').slice(0, 200),
+            })
+          } else if (dryRun) {
+            record({ event: 'fact_seed_dry_run', bank: target.resolution.bank, count: result.count, bytes: result.bytes })
+          } else {
+            record({
+              event: 'fact_seed_ok',
+              bank: target.resolution.bank,
+              count: result.count,
+              bytes: result.bytes,
+              status: result.status,
+              operationId: result.operationId ?? null,
+            })
+          }
+          return seedSummary(result)
+        } catch (error) {
+          record({
+            event: 'fact_seed_failed',
+            bank: target.resolution.bank,
+            status: 0,
+            error: String(error?.message ?? error).slice(0, 200),
+          })
+          return `fact seed failed: ${String(error?.message ?? error)}`
+        }
+      }
       if (sub === 'list') {
         const facts = registry.list()
         if (options.json === true) return JSON.stringify({ path: store.path, facts }, null, 2)
@@ -2251,7 +2321,7 @@ export function apply(ctx, rawConfig) {
     try {
       commandCtx.commands.register({
         name: 'hindsight',
-        description: 'Hindsight memory: status [--json] | stats [--json] | facts [list|show <id>|stale] [--json] | config [key [val]] [--unset] [--dry-run] [--json] | init [--limit N] | sync [--limit N] [--json] | survey [--dry-run] [--json] | docs [query] [--limit N] [--json] | forget <doc_id|page:id> [--json] | consolidate [--json] | ops [status|active] [--limit N] [--json] | export <file> [--json] | import <file> [--json] | daemon [status|start|stop] [--json] | pages [query] [--limit N] | read <page_id|title|path> [--json] | recall <query> [--limit N] | reflect <query> | retain <note> [--global] | seed [--limit N] | tune [--dry-run] [--overwrite] [--cap N] | revert [--dry-run] | probe | suggest | enable | disable',
+        description: 'Hindsight memory: status [--json] | stats [--json] | facts [list|show <id>|stale|seed [--dry-run]] [--json] | config [key [val]] [--unset] [--dry-run] [--json] | init [--limit N] | sync [--limit N] [--json] | survey [--dry-run] [--json] | docs [query] [--limit N] [--json] | forget <doc_id|page:id> [--json] | consolidate [--json] | ops [status|active] [--limit N] [--json] | export <file> [--json] | import <file> [--json] | daemon [status|start|stop] [--json] | pages [query] [--limit N] | read <page_id|title|path> [--json] | recall <query> [--limit N] | reflect <query> | retain <note> [--global] | seed [--limit N] | tune [--dry-run] [--overwrite] [--cap N] | revert [--dry-run] | probe | suggest | enable | disable',
         async handler(invocation) {
           const parts = String(invocation?.rawInput ?? '').trim().split(/\s+/).filter(Boolean)
           const action = parts.shift() || 'status'
@@ -2275,8 +2345,8 @@ export function apply(ctx, rawConfig) {
           if (flags.limit !== undefined && !['init', 'sync', 'seed', 'pages', 'recall', 'docs', 'ops'].includes(action)) {
             return { kind: 'error', text: 'Option --limit is only valid for init, sync, seed, pages, recall, docs, or ops.' }
           }
-          if (flags.dryRun && !['tune', 'revert', 'survey', 'config'].includes(action)) {
-            return { kind: 'error', text: 'Option --dry-run is only valid for tune, revert, survey, or config.' }
+          if (flags.dryRun && !['tune', 'revert', 'survey', 'config', 'facts'].includes(action)) {
+            return { kind: 'error', text: 'Option --dry-run is only valid for tune, revert, survey, config, or facts seed.' }
           }
           if (flags.json && !['status', 'stats', 'config', 'sync', 'survey', 'docs', 'forget', 'consolidate', 'ops', 'read', 'export', 'import', 'daemon', 'facts'].includes(action)) {
             return { kind: 'error', text: 'Option --json is only valid for status, stats, config, sync, survey, docs, forget, consolidate, ops, read, export, import, daemon, or facts.' }
@@ -2294,7 +2364,7 @@ export function apply(ctx, rawConfig) {
               query: flags.positional.join(' '),
               json: flags.json === true,
             })
-            const isError = /^(?:Refused:|Config failed:|Init failed|Sync failed|Survey failed|Docs failed|Forget failed|Consolidate failed|Ops failed|Read failed|Export failed|Import failed|Daemon failed|Seed failed:|Pages failed|Recall failed|Reflect failed|Retain failed|Stats failed|Facts failed)/.test(text)
+            const isError = /^(?:Refused:|Config failed:|Init failed|Sync failed|Survey failed|Docs failed|Forget failed|Consolidate failed|Ops failed|Read failed|Export failed|Import failed|Daemon failed|Seed failed:|Pages failed|Recall failed|Reflect failed|Retain failed|Stats failed|Facts failed|fact seed failed)/.test(text)
             return { kind: isError ? 'error' : 'success', text }
           } catch (error) {
             return { kind: 'error', text: String(error?.message ?? error) }

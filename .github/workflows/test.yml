@@ -46,6 +46,10 @@ jobs:
         run: |
           node test/utility-view.mjs
           node test/status-insights.mjs
+      - name: Fact provenance bridge
+        run: |
+          node test/fact-seed.mjs
+          node test/fact-link.mjs
       - name: Strict memory snapshot and durable retain outbox
         run: |
           node test/snapshot.mjs

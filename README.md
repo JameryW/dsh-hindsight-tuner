@@ -482,8 +482,9 @@ context by itself. `factRegistry: true` (default) enables:
 hindsight_fact action="add"    fact={type, claim, scope, evidenceRefs:[...]}
 hindsight_fact action="verify" factId="fact-…"     # validators -> verified/quarantined/unverified
 hindsight_fact action="stale"                       # re-check every fact against HEAD (writes)
+hindsight_fact action="seed"  [dryRun=true]         # publish verified facts into the current bank
 hindsight_fact action="list" | "get" | "invalidate" | "supersede"
-/hindsight facts [list|show <factId>|stale] [--json]  # read-only commands
+/hindsight facts [list|show <factId>|stale|seed [--dry-run]] [--json]
 ```
 
 A fact is stored under `<DSH_HOME>/storages/dsh-hindsight-tuner/facts/facts.json`
@@ -513,10 +514,38 @@ hash mismatch or an expired validity window invalidates the fact; facts with no
 version-checkable evidence, or a missing git, report `unknown` rather than
 "valid". Invalidation is on demand (tool/command), not on the turn path.
 
+### Seeding verified facts (P3 protocol)
+
+`hindsight_fact action="seed"` (or `/hindsight facts seed [--dry-run]`) publishes
+**verified** facts into the current Hindsight bank as one markdown document per
+fact. It is explicit-only and never runs on a turn:
+
+- Each document has a stable id `factdoc-fact-…`, so re-seeding an unchanged
+  registry upserts rather than duplicates (backend permitting), and carries the
+  exact anchor `[[fact:fact-…]]` for later attribution.
+- The rendered document contains the claim, type/scope, validity, and evidence
+  metadata (type/path/commit/hash prefix/result/validator) — never file bodies
+  or credentials; claim/URI text is anchor-defanged and bounded. Limits: 100
+  facts, 8 KB per document, 200 KB per batch.
+- Only `verified` facts are seedable by default; candidates/unverified are
+  skipped and reported. There is no tombstoning: when a fact later degrades,
+  re-seed or clean the bank explicitly.
+- The bank is still ordinary memory: seeding is not evidence of benefit. The P3
+  A4/A5 protocol in [eval/README.md](eval/README.md) explains how to build the
+  oracle fact set, seed the A4 bank (dry-run first), prepare A5 from raw session
+  facts, freeze two separate fingerprints, and run both arms.
+
+Delivered memory views now record the real fact ids when recalled blocks carry
+`[[fact:…]]` anchors (plain lines keep their provisional content-hash ids;
+mixed id shapes are intentional). This is attribution only: anchors are identity
+hints, not proof, and a consumer must resolve an id in the registry before
+trusting it.
+
 Honest boundaries: no automatic extraction, no AST/runtime/formal validators, no
-command-executing test validator, no cryptographic human attestation, no
-fact-to-MemoryView id link yet, and no injection of verified facts into prompts —
-that remains the P3 real-task gate (`A4`/`A5`), which has not been run.
+command-executing test validator, no cryptographic human attestation, and no
+automatic seeding or injection of facts into prompts — the seed is an explicit
+P3 experiment action, and whether verified facts help remains the P3 real-task
+gate (`A4`/`A5`), which has not been run.
 
 ## A/B evaluation
 

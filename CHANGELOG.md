@@ -1,5 +1,61 @@
 # Changelog
 
+## 0.27.0
+
+- **Fact provenance bridge — verified facts can now be seeded into the bank and
+  attributed when recalled** (`lib/facts/anchor.js`, `lib/facts/seed.js`,
+  `lib/facts/index.js`, `lib/memory-lane.js`, `lib/governor/view-registry.js`,
+  `lib/governor.js`, `index.js`, `test/fact-seed.mjs`, `test/fact-link.mjs`):
+  the Fact Registry could prove a claim but never reached the memory an agent
+  actually recalls. The bridge is explicit-only and leaves every default turn
+  unchanged:
+  - **Anchor format.** A seeded document carries exactly one
+    `[[fact:fact-<16 hex>[-N]]]` token. `extractFactIds()` is bounded (200k
+    chars / 64 ids, document order, deduped); anchors are content-free identity
+    hints — never proof — and a consumer must resolve an id in the registry
+    before trusting it.
+  - **Seed path.** `hindsight_fact action="seed"` (tool) and
+    `/hindsight facts seed [--dry-run]` select `verified` facts by default,
+    render one `fact-seed@1` markdown document per fact (title, anchor line,
+    identity/scope, claim, validity, evidence metadata with type/uri/commit/
+    hash-prefix/result/validator, verification method), and upsert it through
+    `retainMemories` with a stable id `factdoc-fact-…`. Limits: 100 facts, 8 KB
+    per document, 200 KB per batch; tags are `source:fact` /
+    `source:fact-registry` / `harness:dsh` merged with normal retain tags.
+    Claims are rendered verbatim (bounded); evidence URIs have credential-shaped
+    fragments redacted; anchors inside claim/URI are defanged; no file bodies or
+    evidence payloads are read. Dry-run performs zero HTTP and lists planned
+    ids; empty verified sets are a no-op; failures return text and journal
+    `fact_seed_failed` without claim text.
+  - **Attribution.** Governor `memoryFactIds` now prefers real fact ids for
+    substantive lines containing anchors and keeps the pre-v0.27 provisional
+    content hash only for unanchored lines. `MemoryView.selectedFactIds` /
+    `omittedFactIds` therefore name the verified facts a delivered/omitted view
+    carried; mixed id shapes are intentional and consumers branch with
+    `isFactId()` vs a 16-hex provisional id. Framing lines are excluded before
+    extraction, so policy text cannot mint ids. Record-only: delivered text,
+    token accounting and governance decisions are unchanged; the decision trace
+    stays content-free.
+  - **Honest limits.** Idempotency relies on Hindsight upsert-by-`document_id`
+    semantics (the mock proves stable ids/content, not backend replacement);
+    there is no tombstoning, so a fact that later degrades must be re-seeded or
+    cleaned explicitly; anchors are hints not proof; seeding is not evidence of
+    benefit — the P3 A4/A5 real-task gate still decides whether fact governance
+    is worth promoting, and `eval/README.md` now documents the concrete two-bank
+    protocol (build/verify oracle facts, dry-run then seed A4, A5 via raw
+    retains, separate fingerprints, per-arm bank ids).
+
+- **Tests and release.** `test/fact-seed.mjs` (26 checks: anchor helpers,
+  selection/caps, render redaction/bounds, stable ids, mock-Hindsight POST,
+  dry-run zero HTTP, 500 handling, tool seed gates) and `test/fact-link.mjs`
+  (12 checks: mixed id acceptance/normalisation, provisional fallback, governor
+  real-id attribution, omitted anchored blocks, forged framing anchors, delta
+  views, content-free traces) run in `npm test` and the 3-OS × 2-Node CI matrix.
+  Version pins move to 0.27.0; the generated config table is unchanged (72
+  fields / 29 shipped keys — the bridge adds no config key). Still deferred:
+  real P1/P2/P2R/P3 model runs, fact tombstoning/sync, automatic fact
+  extraction/injection, and policy learning.
+
 ## 0.26.0
 
 - **Utility Context Compiler — an opt-in, ablation-ready alternative to

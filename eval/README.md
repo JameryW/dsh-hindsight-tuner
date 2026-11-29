@@ -359,14 +359,39 @@ The alpha default (0.75) is a starting point, not an optimum — the P2R ablatio
 must pick it, and a nonzero `freshness`/`historical` weight is meaningless until
 the recall payload carries page/commit metadata.
 
-**P3 is unchanged by v0.25.** A4/A5 still require two independently seeded banks
-and real downstream tasks; the new `hindsight_fact` registry is explicit-only and
-advisory, so it does not seed, promote or inject anything into an eval run. Do
-not claim fact-governance value from the registry's existence: the P3 question is
+**P3 is unchanged by v0.25/v0.27.** A4/A5 still require two independently
+seeded banks and real downstream tasks; the Fact Registry stays explicit-only,
+the seed bridge only runs when asked, and nothing is injected automatically. Do
+not claim fact-governance value from the registry or a seed: the P3 question is
 whether *oracle-promoted* facts (A4) beat *raw session facts* (A5) and whether
-pollution causes measurable harm, and only a completed A4/A5 run answers it. The
-registry exists so that, once such a run shows harm, promotion has a real
-evidence gate to plug into.
+pollution causes measurable harm, and only a completed A4/A5 run answers it.
+
+### P3 bank protocol (A4 vs A5)
+
+1. **Build the oracle fact set** in the plugin profile you will evaluate:
+   `hindsight_fact action="add"` for each claim with its evidence refs, then
+   `action="verify"`. Only `verified` facts are seedable; a candidate or
+   unverified fact is skipped (the seed summary reports skipped counts).
+2. **Seed the A4 bank** with those verified facts:
+   `/hindsight facts seed --dry-run` first (prints the planned
+   `factdoc-fact-…` document ids and zero HTTP), then `/hindsight facts seed`
+   (or the tool's `action="seed"`). Each document carries the exact
+   `[[fact:<id>]]` anchor, the claim, validity and only evidence metadata
+   (type/path/commit/hash prefix/result) — never file bodies or credentials.
+   The ids are stable, so re-seeding the same registry is an upsert, not an
+   append (backend permitting); there is **no tombstoning**, so when a fact
+   later degrades, re-seed or clean the bank explicitly.
+3. **Build the A5 bank** through the ordinary raw-retain / Git-seed path, with
+   no registry involvement.
+4. **Freeze each bank separately** (`--fingerprint-out` once per bank; never one
+   fingerprint for both) and run A4/A5 as separate experiments or with per-arm
+   `HINDSIGHT_BANK_ID`. Both arms remain `requires`-gated because the harness
+   cannot verify that the intended bank was seeded; `--allow-unmet-requires`
+   only records your assertion. Record the seed summary (count, bytes,
+   document ids) with the report so a P3 result can be traced to the fact set.
+5. **Judge P3 on task outcomes**, not on “facts were seeded”. Seeded documents
+   are ordinary bank memory until a real A4-vs-A5 run shows a benefit; the
+   `[[fact:…]]` anchor is an attribution hint, not proof of truth.
 
 ### Task taxonomy
 

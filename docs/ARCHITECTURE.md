@@ -310,6 +310,7 @@ changing the memory backend.
 | 0.24 | bounded adaptive retrieval: one absolute deadline per turn read, an opt-in deterministic retrieval router, MemoryView records and content-free decision traces | must (latency bound, record-only observability); adaptive routing is a candidate arm (A3-R), promoted only by a real-task gate |
 | 0.25 | evidence-checked facts: explicit Fact Registry (durable store, revisions/CAS), Validator Registry (Git/File/recorded-test/Human), per-type promotion policy, version-aware invalidation | must (governance foundation; explicit-only, never auto-extracts or injects); P3 still decides whether verified facts may be injected |
 | 0.26 | utility context compiler: observable-feature scoring, per-token priority with configurable alpha/weights, no forced fill, status insights for retrieval/view/decision/fact families, survey-cap regression fix | opt-in `viewPolicy: utility` / `A3-U` pending a real P2R ablation; status insights are journal-derived diagnostics, not a learning signal |
+| 0.27 | fact provenance bridge: anchors `[[fact:<id>]]`, verified-fact seeding into Hindsight documents with stable ids, MemoryView real-fact attribution, explicit `hindsight_fact seed` / `/hindsight facts seed`, P3 A4/A5 protocol docs | explicit-only P3 experiment plumbing; anchors are identity hints, not proof; P3 real runs decide whether fact seeding helps |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -598,6 +599,64 @@ shipped default (`viewPolicy: truncate`, `retrievalPolicy: legacy`,
   authoritative three-value enum; a null utility view falls back to truncation
   (journal shows `inject_capped`, not `inject_view`); status insights are
   journal-derived diagnostics with no outcome attribution.
+
+## 15. v0.27 fact provenance bridge
+
+The Fact Registry can prove a claim, but a fact only matters to an agent if it
+reaches the Hindsight bank and is recalled. v0.27 adds the narrow, explicit
+bridge between those layers; it does not change what any default turn retrieves.
+
+- **Anchors (`lib/facts/anchor.js`).** A seeded fact document carries exactly
+  one machine-readable anchor `[[fact:fact-<16 hex>[-N]]]`. The format is
+  bounded, lowercase and content-free; `extractFactIds()` scans at most 200k
+  characters and returns at most 64 unique ids in document order. Anchors are
+  identity *hints*: a random recall body can forge one, so any consumer that
+  acts on an id must resolve it in the Fact Registry (and check its status).
+- **Seeding (`lib/facts/seed.js`).** `hindsight_fact action="seed"` (tool) or
+  `/hindsight facts seed [--dry-run]` selects `verified` facts (default; other
+  statuses only on explicit request), renders one markdown document per fact
+  (`fact-seed@1`: title, anchor line, identity/scope, claim, validity, evidence
+  bullets with type/uri/commit/hash-prefix/result/validator, verification
+  method) and upserts it through `retainMemories` with a stable document id
+  `factdoc-fact-…`. Limits: 100 facts, 8 KB per document, 200 KB per batch.
+  Tags are `source:fact`, `source:fact-registry`, `harness:dsh` merged with the
+  normal retain tags. Claims are rendered verbatim (bounded); evidence URIs have
+  credential-shaped fragments redacted; no file bodies or evidence payloads are
+  read or rendered; anchors inside claim/URI text are defanged so a fact cannot
+  smuggle a second identity.
+- **Idempotency and its limits.** Re-seeding an unchanged registry sends the
+  same document ids and byte-identical content, which relies on Hindsight's
+  document-id upsert/replace semantics. The mock verifies what we send, not the
+  backend's implementation. There is no tombstoning: a fact that later becomes
+  stale/invalidated leaves its previously seeded bank document in place until a
+  re-seed (with a replacement) or an explicit cleanup. Seeding is explicit
+  only — nothing seeds automatically on a turn, and a seed is not evidence that
+  the fact helps.
+- **MemoryView attribution (`lib/governor`).** For each substantive non-framing
+  line, the governor now extracts anchors and puts the **real fact ids** into
+  `MemoryView.selectedFactIds`/`omittedFactIds`; lines without an anchor keep
+  the pre-v0.27 provisional content hash. Mixed arrays are intentional: consumers
+  must branch with `isFactId()` (`fact-…`) versus a 16-hex provisional id.
+  Anchors in framing lines are ignored so policy text cannot mint ids. This
+  attribution is record-only: the delivered recall text, token accounting and
+  governance decisions are unchanged, and the decision trace remains
+  content-free. A future evaluator can therefore ask “which verified facts were
+  delivered in this view?” without putting claims into the trace file.
+- **P3 protocol.** `eval/README.md` now documents the concrete A4/A5 setup:
+  build and verify an oracle fact set in the profile, seed the A4 bank from it
+  (dry-run then real seed), prepare A5 through the ordinary raw-retain/Git-seed
+  path, freeze two separate bank fingerprints, and run A4/A5 as separate
+  experiments (or with per-arm `HINDSIGHT_BANK_ID`). Both arms remain
+  `requires`-gated; a seed summary must be recorded with the report so a result
+  traces back to the fact set. P3 still decides whether oracle-promoted facts
+  beat raw session facts, and whether fact governance is worth promoting.
+
+Honest limits: anchor spoofing in ordinary text is undetectable at the
+governor (id hints only); seeding depends on backend upsert semantics and has no
+tombstones; claim text is rendered as fact content (bounded, URI-redacted);
+`runtime-trace`/`formal-proof` validators are still unimplemented; and no
+verified fact is injected unless an operator seeds it into a bank — even then,
+P3, not seeding, is the gate.
 
 The one-line summary: **Hindsight stores memory, the tuner governs memory,
 Budgeted View improves information per token, and real task A/B runs decide what
