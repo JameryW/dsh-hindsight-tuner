@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.35.0
+
+- **Fact-registry headroom and scope stats** (`lib/facts/reporting.js` new,
+  `lib/facts/index.js`, `lib/memory-lane.js`, `index.js`, `lib/format.js`,
+  `test/fact-stats.mjs`, `test/status-facts.mjs`): the registry is bounded at
+  500 facts / 2 MiB, but pressure and terminal debt were only visible by hitting
+  a refused write, and `status` did not show the registry at all. v0.35 adds
+  claim-free aggregate visibility, with no pruning and no writes:
+  - **`fact-stats@1` reporting.** `summarizeFactRegistry()` accepts a snapshot,
+    facts map, array or single record and returns total, zero-filled
+    status/type mixes, verified/terminal/unverified/candidate/quarantined
+    counts, project count and top-ten project rows + omitted count, echoed
+    branch, `maxFacts`, `headroom`, and `nearLimit`
+    (`total >= ceil(maxFacts × ratio)`, default 80% of 500). Only
+    factId/status/type/`scope.projectId` are read — claim and evidence text are
+    never touched (trap-getter tested) — and malformed input yields bounded
+    errors instead of throwing. `summarizeSeedStateForBank()` adds local
+    `{tracked,updatedAt,statuses}` (zero shape for absent/corrupt state), and
+    `formatFactRegistryStats()` renders the human text.
+  - **Surfaces.** `hindsight_fact action="stats"`(text) and
+    `/hindsight facts stats [--json]` (stats + seed summary + path) are
+    read-only, make no HTTP call and journal nothing; `status` gains an additive
+    `facts {registry,seed}` block and `formatStatusFacts()` prints one aligned
+    line only when the registry or seed bookkeeping is non-empty, e.g.
+    `facts    2/500 · 2 verified · 2 project(s) · headroom 498 · seed 1`.
+    A corrupt registry suppresses the block rather than failing status; output
+    without facts is byte-identical.
+  - **Tests/docs.** `test/fact-stats.mjs` (14 checks: empty/mixed, project
+    top-10+omitted, terminal/verified counts, headroom/near-limit boundaries,
+    branch echo, malformed tolerance, determinism, claim-free trap-getters,
+    seed-state zero/corrupt/tracked, tool stats scratch env without writes or
+    journal rows) and `test/status-facts.mjs` (12 checks: reporting, aligned
+    line variants, additive/byte-identical `formatStatus`, no writes) join
+    `npm test`/CI. ARCHITECTURE §23 + 0.35 roadmap, README facts stats docs;
+    config table unchanged. Version 0.35.0.
+  - **Honest limits.** Stats are aggregates of the local registry file and local
+    seed-state bookkeeping — not backend truth and not a fact verification.
+    Nothing is pruned automatically: superseded/invalidated facts still consume
+    capacity, so near-limit is an advisory for explicit cleanup. Project rows
+    are capped at ten (with omitted count); project count ignores invalid
+    scopes while total/headroom count every valid record; near-limit uses a
+    ceiling (exactly 80% of 500 is near). No retrieval/gate/model default
+    changed.
+
 ## 0.34.0
 
 - **P3 A5 raw baseline + scoped fact inspection** (`eval/p3.mjs`,

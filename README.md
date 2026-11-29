@@ -483,8 +483,8 @@ hindsight_fact action="add"    fact={type, claim, scope, evidenceRefs:[...]}
 hindsight_fact action="verify" factId="fact-…"     # validators -> verified/quarantined/unverified
 hindsight_fact action="stale"                       # re-check every fact against HEAD (writes)
 hindsight_fact action="seed"  [mode="upsert"|"reconcile"] [dryRun=true]  # publish; reconcile tombstones
-hindsight_fact action="list" | "get" | "invalidate" | "supersede"  # list/get accept scope
-/hindsight facts [list [--project <id>]|show <factId>|stale|seed [reconcile|upsert] [--dry-run] [--project <id>]|seed-status] [--json]
+hindsight_fact action="list" | "get" | "invalidate" | "supersede" | "stats"  # list/get accept scope
+/hindsight facts [list [--project <id>]|show <factId>|stale|stats|seed [reconcile|upsert] [--dry-run] [--project <id>]|seed-status] [--json]
 ```
 
 A fact is stored under `<DSH_HOME>/storages/dsh-hindsight-tuner/facts/facts.json`
@@ -568,6 +568,16 @@ fact. It is explicit-only and never runs on a turn:
   project); the list header reports `matched/total` for the scope-narrowed
   selection and an out-of-scope `get` returns `No fact <id> in scope.` without
   echoing the record. The filter is exact-match only and read-only.
+- **Headroom and terminal debt:** the registry is bounded at 500 facts / 2 MiB,
+  and a full store refuses new candidates. `hindsight_fact action="stats"` and
+  `/hindsight facts stats [--json]` report total/max, the status/type mix,
+  project spread, terminal (`superseded`+`invalidated`) count, seed documents
+  tracked for the current bank, headroom and a near-limit warning (>=80% by
+  default). `status` prints one additive `facts` line with the same headroom
+  signal when the registry or the seed bookkeeping is non-empty. Stats read the
+  local registry/seed-state files only — they are not backend truth, there is
+  no automatic pruning, and terminal facts still consume capacity until the
+  registry is explicitly cleaned.
 - The bank is still ordinary memory: seeding is not evidence of benefit. The P3
   A4/A5 protocol in [eval/README.md](eval/README.md) explains how to build the
   oracle fact set, seed the A4 bank (dry-run first), prepare A5 from raw session

@@ -74,6 +74,7 @@ import {
   createFactRegistry,
   createFileFactStore,
   evaluateValidity,
+  formatFactRegistryStats,
   getBankState,
   readSeedState,
   reconcileFactSeeds,
@@ -81,7 +82,9 @@ import {
   seedStatePath,
   seedSummary,
   seedVerifiedFacts,
+  summarizeFactRegistry,
   summarizeSeedScopes,
+  summarizeSeedStateForBank,
 } from './lib/facts/index.js'
 import {
   ACCEPTED_INTEGRATION_LINES,
@@ -99,7 +102,7 @@ import {
 } from './lib/format.js'
 import { createGovernor } from './lib/governor.js'
 import { DEFAULT_UTILITY_ALPHA, DEFAULT_UTILITY_WEIGHTS } from './lib/governor/utility.js'
-import { resolveGitHeadFs } from './lib/git-fs.js'
+import { resolveGitBranchFs, resolveGitHeadFs } from './lib/git-fs.js'
 import { DEFAULT_TRACE_MAX_SEGMENTS, summarizeTraceStorage } from './lib/observability/trace.js'
 import { isLoopbackUrl } from './lib/local-api.js'
 import { buildDashboardSnapshot } from './lib/dashboard.js'
@@ -578,6 +581,23 @@ async function buildStatus(settings, stats, governor, cwd = process.cwd(), sessi
   const lastInjectAt = activity.lastInject?.ts ? Date.parse(activity.lastInject.ts) : Number.NaN
   const injectSinceBoot = Number.isFinite(lastInjectAt) && Number.isFinite(stats.activatedAt) && lastInjectAt >= stats.activatedAt
 
+  // Fact-registry headroom is a local, claim-free observation: a bounded
+  // 500-fact store plus the local seed bookkeeping for this bank. A corrupt
+  // store suppresses the block instead of failing status.
+  let factStatus = null
+  if (settings.factRegistry !== false) {
+    try {
+      const factStore = createFileFactStore()
+      const factRegistry = createFactRegistry({ store: factStore })
+      factStatus = {
+        registry: summarizeFactRegistry(factRegistry.snapshot(), { branch: resolveGitBranchFs(cwd) }),
+        seed: summarizeSeedStateForBank(readSeedState({ path: seedStatePath() }), resolution.bank),
+      }
+    } catch {
+      factStatus = null
+    }
+  }
+
   const status = {
     file: { path: file.path, kind: file.kind, error: file.error ?? null },
     integration,
@@ -616,6 +636,7 @@ async function buildStatus(settings, stats, governor, cwd = process.cwd(), sessi
       enabled: settings.decisionTrace !== false,
       ...summarizeTraceStorage({ maxSegments: settings.decisionTraceSegments ?? DEFAULT_TRACE_MAX_SEGMENTS }),
     },
+    facts: factStatus,
     stackTurns: stats.stackTurns,
     lastStack: stats.lastStack,
     autoTune: autoTuneEnabled(),
@@ -1813,11 +1834,29 @@ export function apply(ctx, rawConfig) {
       // back.
       const parts = String(options.query ?? '').trim().split(/\s+/).filter(Boolean)
       const sub = (parts.shift() || 'list').toLowerCase()
-      if (!['list', 'show', 'get', 'stale', 'seed', 'seed-status'].includes(sub)) {
-        return `Refused: unknown facts action "${sub}"; use list, show <factId>, stale, seed [reconcile|upsert] [--dry-run], or seed-status.`
+      if (!['list', 'show', 'get', 'stale', 'seed', 'seed-status', 'stats'].includes(sub)) {
+        return `Refused: unknown facts action "${sub}"; use list, show <factId>, stale, seed [reconcile|upsert] [--dry-run], seed-status, or stats.`
       }
       const store = createFileFactStore()
       const registry = createFactRegistry({ store })
+      if (sub === 'stats') {
+        // Claim-free registry headroom: aggregates only, no server call.
+        const stats = summarizeFactRegistry(registry.snapshot(), { branch: resolveGitBranchFs(cwd) })
+        const target = resolveRuntimeTarget(cwd)
+        const seed = summarizeSeedStateForBank(readSeedState({ path: seedStatePath() }), target.resolution.bank)
+        if (options.json === true) {
+          return JSON.stringify({
+            path: store.path,
+            bank: target.resolution.bank,
+            stats,
+            seed,
+          }, null, 2)
+        }
+        const seedLine = seed.tracked > 0
+          ? `seed: ${seed.tracked} tracked document(s) in bank ${target.resolution.bank}${seed.updatedAt ? ` · updated ${seed.updatedAt}` : ''}`
+          : `seed: no tracked documents in bank ${target.resolution.bank}`
+        return `${formatFactRegistryStats(stats)}\n${seedLine}`
+      }
       if (sub === 'seed-status') {
         // Read-only bookkeeping view: which fact documents this machine has
         // published into the current bank. It reads the local seed state (not
@@ -2506,7 +2545,7 @@ export function apply(ctx, rawConfig) {
     try {
       commandCtx.commands.register({
         name: 'hindsight',
-        description: 'Hindsight memory: status [--json] | stats [--json] | facts [list [--project <id>]|show <id>|stale|seed [reconcile|upsert] [--dry-run] [--project <id>] [--all-projects]|seed-status] [--json] | config [key [val]] [--unset] [--dry-run] [--json] | init [--limit N] | sync [--limit N] [--json] | survey [--dry-run] [--json] | docs [query] [--limit N] [--json] | forget <doc_id|page:id> [--json] | consolidate [--json] | ops [status|active] [--limit N] [--json] | export <file> [--json] | import <file> [--json] | daemon [status|start|stop] [--json] | pages [query] [--limit N] | read <page_id|title|path> [--json] | recall <query> [--limit N] | reflect <query> | retain <note> [--global] | seed [--limit N] | tune [--dry-run] [--overwrite] [--cap N] | revert [--dry-run] | probe | suggest | enable | disable',
+        description: 'Hindsight memory: status [--json] | stats [--json] | facts [list [--project <id>]|show <id>|stale|stats|seed [reconcile|upsert] [--dry-run] [--project <id>] [--all-projects]|seed-status] [--json] | config [key [val]] [--unset] [--dry-run] [--json] | init [--limit N] | sync [--limit N] [--json] | survey [--dry-run] [--json] | docs [query] [--limit N] [--json] | forget <doc_id|page:id> [--json] | consolidate [--json] | ops [status|active] [--limit N] [--json] | export <file> [--json] | import <file> [--json] | daemon [status|start|stop] [--json] | pages [query] [--limit N] | read <page_id|title|path> [--json] | recall <query> [--limit N] | reflect <query> | retain <note> [--global] | seed [--limit N] | tune [--dry-run] [--overwrite] [--cap N] | revert [--dry-run] | probe | suggest | enable | disable',
         async handler(invocation) {
           const parts = String(invocation?.rawInput ?? '').trim().split(/\s+/).filter(Boolean)
           const action = parts.shift() || 'status'

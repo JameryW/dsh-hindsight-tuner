@@ -318,6 +318,7 @@ changing the memory backend.
 | 0.32 | P3 protocol harness (`eval/p3.mjs`): oracle JSON schema, isolated temp fact registry, verified-only seeding, claim-free report; seed scope guard refuses multi-project registries unless explicitly bypassed | validator checks are reference checks, not P3 benefit; the guard is not a filter; real A4/A5 gated runs still required |
 | 0.33 | scope-aware facts: exact-match `scope` filter for seed/reconcile (`--project`/tool `scope`), deferred removals for out-of-scope or missing trackers, branch-aware validity (`scope.branch` mismatch/detached -> unknown, no writes) | filter is a query, not automatic scope resolution; branch rename/detached yields unknown; no retrieval/gate change |
 | 0.34 | P3 A5 raw baseline (`eval/p3.mjs --mode raw`) and scoped fact inspection (`list/get` scope, `facts list --project`) | raw mode is a synthetic controlled baseline (no anchors/verification, not captured sessions); inspection is read-only exact-match; real gated A4/A5 runs still required |
+| 0.35 | fact-registry headroom & scope stats: claim-free `fact-stats@1` reporting, `hindsight_fact stats`, `/hindsight facts stats [--json]`, additive `status.facts` line | aggregates from local registry/seed-state files only, not backend truth; no automatic pruning; terminal facts still consume capacity; near-limit is advisory |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -993,6 +994,44 @@ belong to a scope. v0.34 closes both, without changing any default turn.
   exact-match and read-only, so it cannot infer a current scope. Real gated
   A4/A5 runs with frozen fingerprints and the promotion gate remain required;
   no retrieval, gate or model default changed.
+
+## 23. v0.35 fact-registry headroom and scope stats
+
+The Fact Registry is deliberately bounded (500 facts / 2 MiB), but an operator
+could only discover pressure by hitting a refused write; status showed injection
+health, not the registry that supplies provenance. v0.35 adds claim-free
+aggregate reporting, no pruning and no writes.
+
+- **Reporting (`lib/facts/reporting.js`).** `summarizeFactRegistry()` accepts a
+  registry snapshot, a facts map, an array or one record and returns
+  `fact-stats@1` with `total`, zero-filled `byStatus`/`byType`, `verified`,
+  `terminal` (superseded+invalidated), `unverified`/`candidate`/`quarantined`,
+  `multiProject`/`projectCount`, top-ten `projects` rows
+  `{projectId,count,verified}` plus `projectsOmitted`, echoed `branch`,
+  `maxFacts`, `headroom` and `nearLimit` (`total >= ceil(maxFacts × ratio)`,
+  default 80% of 500). It reads only fact id/status/type/`scope.projectId` —
+  claim text, evidence refs, URIs and reasons are never touched (trap-getter
+  tested) — and malformed input produces bounded `errors` instead of throwing.
+  `summarizeSeedStateForBank()` adds local `{tracked, updatedAt, statuses}` (or
+  a zero shape for absent/corrupt state), and `formatFactRegistryStats()`
+  renders claim-free text.
+- **Surfaces.** `hindsight_fact action="stats"` (text) and
+  `/hindsight facts stats [--json]` (stats + seed summary + path) are read-only,
+  make no HTTP call and journal nothing; `status` carries an additive `facts`
+  block (`{registry, seed}`) and `formatStatusFacts()` prints one aligned line
+  only when the registry or seed bookkeeping is non-empty, e.g.
+  `facts    2/500 · 2 verified · 2 project(s) · headroom 498 · seed 1`. A
+  corrupt registry suppresses the block rather than failing status; status
+  output without facts is unchanged.
+- **Honest limits.** These are aggregates of the local registry file and local
+  seed-state bookkeeping — not proof of backend content and not a verification
+  of facts. Nothing is pruned automatically: `superseded`/`invalidated` facts
+  still occupy capacity (that is what terminal debt means), so a near-limit
+  warning asks for explicit operator cleanup, not background deletion. Project
+  rows are capped at ten with an omitted count, project count ignores invalid
+  scopes while total/headroom count every valid record, and `nearLimit` uses a
+  ceiling (exactly 80% of 500 is "near"). No retrieval, gate or model default
+  changed.
 
 The one-line summary: **Hindsight stores memory, the tuner governs memory,
 Budgeted View improves information per token, and real task A/B runs decide what
