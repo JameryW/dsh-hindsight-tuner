@@ -14,7 +14,7 @@
   dedicated bank into each turn, while project turns continue to retain into
   their own bank. Explicit writes use `hindsight_retain` with
   `scope: "global"` or `/hindsight retain --global`. The dashboard exposes a
-  全局偏好库 card when configured.
+  全局偏好库 section in the 记忆库 card when configured.
 - **Client module split**: the Node-side REST client moved to
   `lib/http-client.js` / the `./http-client` export. The `./client` export is now
   the browser bundle required by `dsh.client`; internal imports and tests were

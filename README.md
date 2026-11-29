@@ -604,9 +604,9 @@ at one bank in the shared Hindsight config:
   - `hindsight_retain` with `scope: "global"`
   - `/hindsight retain --global <note>`
 - The first global write creates the bank automatically if it does not exist.
-- The dashboard shows a **全局偏好库** card when `globalBankId` is configured,
-  with the bank status, node/observation counts, last write, and whether automatic
-  recall is enabled.
+- The dashboard shows a **全局偏好库** section inside the 记忆库 card when
+  `globalBankId` is configured, with the bank status, node/observation counts,
+  last write, and whether automatic recall is enabled.
 - Use a dedicated bank for preferences; do not point `globalBankId` at a project
   bank unless you intentionally want project and cross-project memories merged.
 
