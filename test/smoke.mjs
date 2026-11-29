@@ -3155,6 +3155,18 @@ try {
   assert.equal(nestedSel.selected, false, 'bare parent headings alone never count as a selected matching section')
   assert.ok(nestedSel.text.includes('lib/tokens.js'), 'body content survives for trimToBudget to cut inside')
 
+  // Page payload composition keeps every hydrated page under a guard, so one
+  // oversized page cannot starve the page that answers the turn.
+  const { composePageSections } = await import('../lib/memory-lane.js')
+  const bigPage = { id: 'p-big', title: 'Big', body: 'x'.repeat(5000) }
+  const smallPage = { id: 'p-small', title: 'Small', body: 'y'.repeat(400) }
+  const tinyPage = { id: 'p-tiny', title: 'Tiny', body: 'z'.repeat(80) }
+  const composed = composePageSections([bigPage, smallPage, tinyPage], 40000)
+  assert.equal(composed.length, 3, 'every hydrated page survives the payload guard')
+  assert.ok(composed[1].includes('(pageId: p-small)'), 'later pages keep their pageId heading')
+  assert.equal(composePageSections([bigPage], 1000).length, 1, 'the first page is kept even when it alone exceeds the guard')
+  assert.equal(composePageSections([bigPage, smallPage], 5100).length, 1, 'a page that would push the payload over the guard is dropped')
+
   // Built-in zero-dependency `calibrated` tokenizer: monotonic, exact, and validated.
   const { estimateCalibratedTokens, substantiveLines } = await import('../lib/tokens.js')
   const { redactSecrets } = await import('../lib/memory-lane.js')

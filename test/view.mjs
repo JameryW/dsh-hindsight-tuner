@@ -140,6 +140,19 @@ check('evidenceHints keeps commit, page and path pointers', () => {
   assert.deepEqual(evidenceHints('no pointers here'), [])
 })
 
+check('evidenceHints never treats prose "page <word>" as a page anchor', () => {
+  assert.deepEqual(evidenceHints('this page is about hooks'), [], 'bare "page is" is prose')
+  assert.deepEqual(evidenceHints('see page to continue'), [], 'bare "page to" is prose')
+  assert.deepEqual(evidenceHints('open page 42 for the appendix'), [], 'a bare page number is prose')
+})
+
+check('evidenceHints still accepts explicit page forms', () => {
+  assert.deepEqual(evidenceHints('page: kp-1a976de9'), ['page kp-1a976de9'])
+  assert.deepEqual(evidenceHints('page id: kp-1a976de9'), ['page kp-1a976de9'])
+  assert.deepEqual(evidenceHints('page=12'), ['page 12'])
+  assert.deepEqual(evidenceHints('page #12'), ['page 12'])
+})
+
 check('evidence-anchored blocks receive the +0.15 bonus and render Sources', () => {
   assert.equal(EVIDENCE_BONUS, 0.15)
   const context = 'Fix lib/tokens.js trimToBudget boundary'

@@ -2,6 +2,15 @@
 
 ## 0.20.1
 
+- **Multi-page payload and stricter evidence anchors** (`lib/memory-lane.js`,
+  `lib/view.js`): `composePageSections` now appends every hydrated page under a
+  generous payload guard instead of stopping at the first page that exceeds
+  `recallMaxTokens * 4`, so one oversized page can no longer starve the page
+  that answers the turn. On a bank with uneven pages this raised on-topic blocks
+  for a component-map query from 1 to 7 while covering 4 pages instead of 1.
+  `evidenceHints` now requires an explicit `page:`/`pageId:`/`page #N`
+  delimiter, so prose such as "this page is about…" is no longer treated as a
+  source anchor or granted the evidence bonus.
 - **Read-only 记忆系统 dashboard** (`lib/ui-client.js`, `lib/dashboard.js`): the
   plugin now contributes a 记忆系统 conversation tab, a 记忆系统 left-sidebar
   overview, and a matching right-sidebar panel to DSH Web/desktop. It shows
