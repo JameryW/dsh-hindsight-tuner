@@ -34,6 +34,10 @@ jobs:
           node test/config-docs.mjs
       - name: UI/host contract snapshots
         run: node test/contracts.mjs
+      - name: Strict memory snapshot and durable retain outbox
+        run: |
+          node test/snapshot.mjs
+          node test/reliability.mjs
       - name: Smoke test
         run: node test/smoke.mjs
       - name: Standalone integration test

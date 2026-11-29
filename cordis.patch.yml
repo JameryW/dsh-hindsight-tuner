@@ -19,6 +19,11 @@
         memoryLane: auto
         builtinTools: auto
         allowMemoryRetain: true
+        # Session retains are written to a durable outbox before dispatch: a
+        # process kill or an HTTP timeout must not silently lose a memory that was
+        # already composed. `retainOutboxMaxRetries` (1..20, default 5) bounds the
+        # delivery attempts before an operation is dead-lettered.
+        retainOutbox: true
         autoSeed: false
         # Start a stopped local daemon as soon as a session opens, so the first
         # turn does not pay the 15-20s cold-start cost.

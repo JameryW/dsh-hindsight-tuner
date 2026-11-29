@@ -1,5 +1,107 @@
 # Changelog
 
+## 0.23.0
+
+- **Session retention is durable: a turn range is not "kept" until it is on disk**
+  (`lib/retention/outbox.js`, `lib/retention/dispatcher.js`,
+  `lib/retention/watermark.js`, `lib/retention/index.js`,
+  `lib/memory-lane.js`, `index.js`, `lib/validate.js`,
+  `scripts/config-reference.mjs`, `cordis.patch.yml`, `test/reliability.mjs`,
+  `README.md`): the turn-ending hook used to compose a retain payload, advance an
+  in-memory watermark, and hand the request to `scheduleRetainTask`; a process
+  kill, a daemon that stopped answering, or a timeout after the watermark moved
+  lost that conversation range with nothing in the journal to recover from. Each
+  session retain is now one operation file under
+  `<DSH_HOME>/storages/dsh-hindsight-tuner/retention/<sha256(bankId)[0:16]>/ops/`
+  (schema `dsh-hindsight-tuner/retain-operation@1`), written with
+  temp+fsync+rename and deduped by a stable `operationId` derived from the bank and
+  the sorted backend `document_id`s — so a re-derived turn range after a crash maps
+  onto the same file and the same documents instead of a duplicate memory. The
+  state machine is `PENDING → DISPATCHING → ACCEPTED → APPLIED`, with
+  `RETRY_WAIT` and `DEAD_LETTER` branches, and a transition table that rejects
+  backwards/unknown edges. A per-bank dispatcher retries network errors, timeouts,
+  `408`/`429` and `5xx` with exponential backoff (800 ms ×2, 60 s cap), sends
+  other `4xx` and exhausted retries to a dead letter, polls the Hindsight
+  operations endpoint to turn `ACCEPTED` into `APPLIED`, recovers ops left in
+  `DISPATCHING` by the previous process, and prunes terminal rows (≤200 per bank,
+  older than 7 days). Two watermarks are persisted per session: `captureWatermark`
+  right after the durable enqueue (a restarted process no longer re-reads the same
+  range) and `appliedWatermark` only when the backend confirms the write. Credentials
+  are never persisted — the dispatcher resolves the token from the operation's
+  `cwd` at send time, so a rotated token does not require rewriting queued work. The
+  hook path performs no HTTP; if the outbox cannot be written (read-only scope, full
+  disk) the turn journals `retain_outbox_enqueue_failed` + `retain_outbox_fallback`
+  and uses the old in-memory path rather than dropping it silently.
+  `flushRetains` waits for work that is due now with a 15 s bound and never rejects;
+  dispose clears timers but leaves queued files for the next process. Two config
+  keys are added: `retainOutbox` (default `true`) and `retainOutboxMaxRetries`
+  (default `5`), documented in the generated configuration table and shipped
+  explicitly in `cordis.patch.yml`. `test/reliability.mjs` drives 14 fault-injection
+  groups against a local mock Hindsight server and child processes: SIGKILL between
+  enqueue and dispatch, `500`/timeout retry then success, duplicate delivery
+  collapsing onto one `document_id`, permanent `4xx` dead letter, async ACK polling
+  to `APPLIED`, capture-watermark persistence without re-enqueue, unwritable-outbox
+  fallback, and concurrent enqueue dedupe.
+
+- **Strict content-level Memory Snapshot: a page-body edit is now detectable**
+  (`lib/snapshot/content-hash.js`, `lib/snapshot/manifest.js`,
+  `lib/snapshot/snapshot-store.js`, `eval/bank.mjs`, `eval/ab.mjs`,
+  `test/snapshot.mjs`): the bank fingerprint covered the Pages *tree* and stats,
+  but page bodies are not in the tree, so editing a body while keeping the node
+  count produced the same frozen-bank digest — an A/B run could compare arms on
+  different content while claiming a frozen bank. Strict capture
+  (`dsh-hindsight-tuner/bank-fingerprint-strict@1`) walks the tree, fetches every
+  page body, and records the repository identity (when supplied), page-tree hash,
+  stats hash, per-page body hashes (sha256 of CRLF-normalised content, never
+  trimmed, sorted by page id), optional source-document hashes and a root digest
+  over the content-bearing fields. Coverage is explicit rather than implied:
+  `pageBodies: complete|partial`, and `atomicFacts: unavailable` is stated because
+  the backend exposes no atomic-fact or index proof — a complete capture is a
+  content-level guarantee, not a full backend-state proof. Strict verification
+  re-captures, compares by page id/path/hash (changed/added/removed) without
+  leaking bodies, labels an expected-partial baseline as `partial`, and fails a
+  complete baseline that can no longer read every page. The legacy
+  `bank-fingerprint@2` path is byte-identical when `strict` is not requested, so
+  existing frozen experiments keep verifying. `eval/ab.mjs` gains
+  `--strict-fingerprint` (capture or verify strict; refuses a legacy file in this
+  mode, because a tree+stats digest cannot prove page content) and
+  `--fingerprint-allow-partial` (accept a partially readable bank, warn, and label
+  the evidence partial rather than aborting). `test/snapshot.mjs` runs an 18-check
+  mock-bank suite: stable repeat capture, a body-only edit invisible to format@2
+  but caught by strict verification, page add/remove, stats drift, legacy page-route
+  fallback, partial coverage plus `requireComplete` failure, deterministic ordering,
+  legacy compatibility, and tampered/reordered/body-smuggling snapshot rejection.
+
+- **Evaluation integrity: zero-success tasks keep their cost, and a pre-fix base
+  is a leak** (`eval/stats.mjs`, `eval/leak.mjs`, `eval/selftest.mjs`,
+  `eval/README.md`): `summarizeArm` reported `costPerSolved` as total cost divided
+  by solved runs, so an arm that solved nothing reported `null`; `pairedComparison`
+  paired only tasks where both arms had that value, silently dropping exactly the
+  tasks a memory arm broke. It now also reports `costPerAssigned` (total cost over
+  every run, failed and incomplete included), `utilityPerRun`
+  (`mean(valuePerSolved × success − run cost)`, null unless a value is supplied) and
+  `costUnit` (`usd` only for a non-zero price table, else the honest `tokens` proxy).
+  `pairedComparison` adds `costPerAssigned` and `utility` bootstrap metrics over
+  **all** shared tasks, including zero-success ones, while `costPerSolved` keeps its
+  exact previous values and seed for gate compatibility; `formatStatsReport` shows
+  `cost/assigned`, `utility` and the cost unit. Separately, `eval/leak.mjs` rejected
+  a `baseSha` named directly in `exclude` but not one that already *descends from*
+  the target fix: a task whose starting tree contains the fix could enter the
+  experiment. Hex-SHA `exclude` entries are now checked with
+  `git merge-base --is-ancestor` (injectable in tests); a proven ancestor is a hard
+  problem, an unanswerable check is a warning (or a problem with
+  `requireAncestry: true`), and PR-style refs are left alone. `eval/ab.mjs` prints
+  those ancestry warnings before the run. `eval/selftest.mjs` grows from 120 to 129
+  checks for the cost/utility/unit/ancestry rules.
+
+- **CI and the release contract** (`package.json`, `.github/workflows/test.yml`,
+  `test/smoke.mjs`): `npm test` and the 3-OS × 2-Node CI matrix now run
+  `test/snapshot.mjs` and `test/reliability.mjs` next to the existing suites, and
+  the package contract pins 0.23.0. Deliberately still not in this release: a
+  unified retrieval deadline/router, a MemoryView registry, a Fact Registry and
+  policy learning — those wait on the durability/snapshot evidence this release
+  makes trustworthy.
+
 ## 0.22.1
 
 - **A cross-project preference block now survives budget pressure**

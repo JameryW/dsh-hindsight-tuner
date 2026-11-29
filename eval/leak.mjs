@@ -12,6 +12,13 @@
  *    before `asOf`, so the starting tree cannot already contain the fix;
  *  - `exclude` (the target fix commit / PR references) must not name the
  *    starting commit — a task cannot begin from the change it is meant to make;
+ *  - the starting commit must not DESCEND FROM an excluded fix commit: when the
+ *    fix is an ancestor of `baseSha`, the starting tree already contains it, so
+ *    the task would grade a change that is already there. The check is answered
+ *    by `git merge-base --is-ancestor` (injectable for offline tests); a
+ *    definite ancestry hit is a problem, an unanswerable one (git unavailable,
+ *    unknown commit, timeout) is an additive warning unless
+ *    `requireAncestry: true` promotes it to a problem;
  *  - the screening and confirmation sets must be disjoint: reusing the same
  *    repository checkout and prompt in both sets means the confirmation set
  *    was chosen by the very tasks it confirms, and a starting commit shared by
@@ -20,8 +27,8 @@
  *
  * These are harness errors, not warnings: evidence that cannot show its own
  * cutoff is not evidence. `auditTaskLeakage` is exported so the CLI can run it
- * during `--dry-run` too, and `gitCommitTime` is injectable so the selftest can
- * exercise the rules without spending real repositories.
+ * during `--dry-run` too, and `gitCommitTime`/`isAncestor` are injectable so the
+ * selftest can exercise the rules without spending real repositories.
  */
 
 import { execFileSync } from 'node:child_process'
@@ -67,6 +74,53 @@ function defaultGitCommitTime(cwd, sha) {
   }
 }
 
+/** An exclude entry that can be resolved as a commit object (not a PR ref/prose). */
+const HEX_SHA_CANDIDATE = /^[0-9a-f]{7,40}$/i
+
+function isCandidateSha(value) {
+  return typeof value === 'string' && HEX_SHA_CANDIDATE.test(value.trim())
+}
+
+/**
+ * Default ancestry check: is `ancestorSha` reachable from `descendantSha`?
+ *
+ * Uses `git -C <cwd> merge-base --is-ancestor <a> <d>`: exit 0 -> true, exit 1
+ * -> false, anything else (git missing, unknown commit, timeout, not a
+ * checkout) -> null, meaning "cannot answer". An identical commit is its own
+ * ancestor, and an abbreviated SHA that equals the other's prefix names the
+ * same commit, so both answer true without spending a git process.
+ *
+ * Exported so callers/tests can use the real implementation; `auditTaskLeakage`
+ * accepts an injected replacement with the same contract.
+ *
+ * @param {string} cwd repository checkout to ask git about
+ * @param {string} ancestorSha candidate ancestor (the excluded fix commit)
+ * @param {string} descendantSha candidate descendant (the task's baseSha)
+ * @returns {boolean|null}
+ */
+export function gitIsAncestor(cwd, ancestorSha, descendantSha) {
+  const ancestor = typeof ancestorSha === 'string' ? ancestorSha.trim() : ''
+  const descendant = typeof descendantSha === 'string' ? descendantSha.trim() : ''
+  if (!ancestor || !descendant || typeof cwd !== 'string' || !cwd.trim()) return null
+  const a = ancestor.toLowerCase()
+  const d = descendant.toLowerCase()
+  if (a === d) return true
+  if (HEX_SHA_CANDIDATE.test(a) && HEX_SHA_CANDIDATE.test(d) && (a.startsWith(d) || d.startsWith(a))) {
+    return true
+  }
+  try {
+    execFileSync('git', ['-C', cwd, 'merge-base', '--is-ancestor', ancestor, descendant], {
+      timeout: 5000,
+      windowsHide: true,
+      stdio: ['ignore', 'ignore', 'ignore'],
+    })
+    return true
+  } catch (error) {
+    if (error && error.status === 1) return false
+    return null
+  }
+}
+
 /**
  * Audit a task list for the leak-prevention constraints.
  *
@@ -76,15 +130,33 @@ function defaultGitCommitTime(cwd, sha) {
  * @param {boolean} [options.requireAsOf] reject a task without `asOf`; the
  *   harness sets this whenever a memory arm is selected
  * @param {Function} [options.gitCommitTime] (cwd, sha) => ISO string | null
- * @returns {{ok: boolean, problems: string[], checked: number,
+ * @param {Function} [options.isAncestor] (cwd, ancestorSha, descendantSha) =>
+ *   boolean | null; defaults to `gitIsAncestor`. Only hex-SHA `exclude` entries
+ *   are candidates (PR refs such as `#123`/`PR-123` are skipped). `true` means
+ *   the excluded fix is already contained by `baseSha` and is a problem;
+ *   `null`/a throw means the ancestry could not be answered and becomes an
+ *   additive warning, unless `requireAncestry` promotes it to a problem.
+ * @param {boolean} [options.requireAncestry] treat an unanswerable ancestry
+ *   check as a problem instead of a warning (opt-in strict mode)
+ * @returns {{ok: boolean, problems: string[], warnings: string[], checked: number,
  *   sets: {screening: number, confirmation: number}}}
  */
 export function auditTaskLeakage(tasks, options = {}) {
-  const { now = Date.now(), requireAsOf = false, gitCommitTime = defaultGitCommitTime } = options
+  const {
+    now = Date.now(),
+    requireAsOf = false,
+    gitCommitTime = defaultGitCommitTime,
+    isAncestor = gitIsAncestor,
+    requireAncestry = false,
+  } = options
+  if (typeof isAncestor !== 'function') {
+    throw new TypeError('auditTaskLeakage: isAncestor must be a function (cwd, ancestorSha, descendantSha) => boolean | null')
+  }
   const sets = { screening: 0, confirmation: 0 }
   const problems = []
+  const warnings = []
   if (!Array.isArray(tasks) || tasks.length === 0) {
-    return { ok: false, problems: ['no tasks to audit'], checked: 0, sets }
+    return { ok: false, problems: ['no tasks to audit'], warnings, checked: 0, sets }
   }
 
   const ids = new Set()
@@ -176,18 +248,48 @@ export function auditTaskLeakage(tasks, options = {}) {
           `task ${JSON.stringify(id)} starts from ${base}, which its exclude list names as the target fix; pick the pre-fix base commit`,
         )
       }
+      // Naming the fix is the obvious leak; starting from a commit that already
+      // DESCENDS FROM the fix is the same leak one rebase later. Ask git whether
+      // each hex-SHA exclude entry is an ancestor of baseSha. PR refs/prose are
+      // not commit objects, so they are skipped rather than guessed at.
+      if (typeof task.cwd === 'string' && task.cwd.trim()) {
+        for (const entry of task.exclude) {
+          if (!isCandidateSha(entry)) continue
+          const candidate = entry.trim()
+          if (sameCommitRef(base, candidate)) continue // the direct rule already fired
+          let verdict = null
+          try {
+            verdict = isAncestor(task.cwd, candidate, base)
+          } catch {
+            // An injected/real check can throw (broken git, bad option); that is
+            // "cannot answer", not "no leak".
+            verdict = null
+          }
+          if (verdict === true) {
+            problems.push(
+              `task ${JSON.stringify(id)} starts from ${base}, which already contains exclude commit ${candidate}; pick the pre-fix base commit`,
+            )
+          } else if (verdict !== false) {
+            const detail =
+              `task ${JSON.stringify(id)}: could not verify that base ${base} predates exclude commit ${candidate} ` +
+              '(git ancestry unavailable); verify the base commit manually'
+            if (requireAncestry === true) problems.push(detail)
+            else warnings.push(detail)
+          }
+        }
+      }
     }
   })
 
-  return { ok: problems.length === 0, problems, checked: tasks.length, sets }
+  return { ok: problems.length === 0, problems, warnings, checked: tasks.length, sets }
 }
 
 /**
  * @param {object[]} tasks
  * @param {object} [options] see `auditTaskLeakage`
- * @returns {object} the audit, when it passed
+ * @returns {object} the audit, when it passed (it may carry `warnings`)
  * @throws {Error} when any leak-prevention rule is violated; `error.audit`
- *   carries the full result for reports.
+ *   carries the full result for reports. Warnings never throw.
  */
 export function assertNoLeakage(tasks, options) {
   const audit = auditTaskLeakage(tasks, options)

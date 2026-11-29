@@ -48,6 +48,7 @@ import * as stats from './stats.mjs'
 import {
   assertFrozen,
   captureFingerprint,
+  isStrictFingerprint,
   probeCapabilities,
   readFingerprint,
   resolveBank,
@@ -246,6 +247,14 @@ Bank reproducibility:
   --probe-capabilities        Probe separated Embedding and Operation Validator support
   --fingerprint-out <file>    Capture the bank fingerprint before running and write it
   --verify-fingerprint <file> Verify a frozen fingerprint before running (abort on drift)
+  --strict-fingerprint        Capture/verify a strict content snapshot
+                              (bank-fingerprint-strict@1) that hashes every page body, so an
+                              edit that keeps the page tree unchanged is still detected.
+                              Applies to --fingerprint-out and to a strict --verify-fingerprint
+                              file; a legacy tree+stats file is refused in this mode.
+  --fingerprint-allow-partial Accept a strict capture that could not read every page body.
+                              The report labels the snapshot partial instead of aborting;
+                              partial evidence is never a complete frozen-bank proof.
 
 Rubric scoring (optional LLM-as-a-Judge, ADVISORY — never changes the deterministic gate):
   A task may declare "rubric": {criteria:[{id,description,weight?,min?,max?}], passScore?}.
@@ -288,6 +297,8 @@ const BOOLEAN_FLAGS = new Set([
   '--no-rubric',
   '--rubric-strict',
   '--strict-task-set',
+  '--strict-fingerprint',
+  '--fingerprint-allow-partial',
   '--help',
   '-h',
 ])
@@ -484,6 +495,8 @@ function defaultOptions(env = process.env) {
     apiToken: null,
     fingerprintOut: null,
     verifyFingerprint: null,
+    strictFingerprint: false,
+    fingerprintAllowPartial: false,
     fromConfig: false,
     freshBank: false,
     probeCapabilities: false,
@@ -571,6 +584,12 @@ export function parseArgs(argv = [], { env = process.env } = {}) {
           break
         case '--strict-task-set':
           options.strictTaskSet = true
+          break
+        case '--strict-fingerprint':
+          options.strictFingerprint = true
+          break
+        case '--fingerprint-allow-partial':
+          options.fingerprintAllowPartial = true
           break
         default:
           options.help = true
@@ -1605,6 +1624,16 @@ async function prepareBank(options, tasks) {
   if (options.verifyFingerprint) {
     const expected = readFingerprint(options.verifyFingerprint)
     info.expectedFingerprint = expected.fingerprint
+    info.strict = isStrictFingerprint(expected)
+    info.partial = expected.partial === true
+    info.coverage = expected.coverage ?? null
+    if (options.strictFingerprint && !info.strict) {
+      throw new Error(
+        `--strict-fingerprint was requested but ${options.verifyFingerprint} is a legacy tree+stats ` +
+          'fingerprint: recapture it with --fingerprint-out <file> --strict-fingerprint, otherwise ' +
+          'a page body could change without the frozen bank noticing',
+      )
+    }
     if (!options.apiUrl) info.apiUrl = expected.apiUrl ?? info.apiUrl
     if (!options.bank) info.bankId = expected.bankId ?? info.bankId
   }
@@ -1627,6 +1656,12 @@ async function prepareBank(options, tasks) {
       bank: options.bank ?? (cfgTarget ? resolved.bank : undefined),
       token: options.apiToken ?? (cfgTarget ? resolved.token ?? undefined : undefined),
       repo: repoInfo.repo,
+      strict: options.strictFingerprint === true,
+      // A strict capture is allowed to be partial only when the operator asked:
+      // a partial snapshot is honest evidence, but it must never be recorded as
+      // a complete frozen bank.
+      requireComplete: options.fingerprintAllowPartial !== true,
+      repository: repoInfo.repo ? { repo: repoInfo.repo } : undefined,
     })
     info.apiUrl = fingerprint.apiUrl
     info.bankId = fingerprint.bankId
@@ -1634,8 +1669,22 @@ async function prepareBank(options, tasks) {
   if (fingerprint) {
     info.fingerprint = fingerprint.fingerprint
     info.capturedAt = fingerprint.capturedAt
+    info.strict = isStrictFingerprint(fingerprint)
+    info.partial = fingerprint.partial === true
+    info.coverage = fingerprint.coverage ?? null
+    info.rootHash = fingerprint.rootHash ?? null
     if (options.fingerprintOut) {
       info.fingerprintFile = writeFingerprint(options.fingerprintOut, fingerprint)
+    }
+    if (info.partial) {
+      const unreadable = fingerprint.coverage?.pageBodies === 'partial'
+        ? fingerprint.coverage?.unreadablePages?.length
+        : null
+      process.stderr.write(
+        'eval: warning: strict snapshot is PARTIAL' +
+          (Number.isInteger(unreadable) ? ` (${unreadable} page body(ies) unreadable)` : '') +
+          '; the run can continue, but its frozen-bank evidence is partial, never a complete proof\n',
+      )
     }
   }
   if (options.probeCapabilities) {
@@ -1735,11 +1784,23 @@ function buildPlan(options, tasks, armsResult, resolved, repoInfo) {
     freshBank: Boolean(options.freshBank),
     verify: options.verifyFingerprint ? resolve(options.verifyFingerprint) : null,
     fingerprintOut: options.fingerprintOut ? resolve(options.fingerprintOut) : null,
+    strict: Boolean(options.strictFingerprint),
+    allowPartial: Boolean(options.fingerprintAllowPartial),
     expectedFingerprint: null,
+    expectedFormat: null,
   }
   if (options.verifyFingerprint) {
     const expected = readFingerprint(options.verifyFingerprint)
     bankPlan.expectedFingerprint = expected.fingerprint
+    bankPlan.expectedFormat = expected.format ?? 'dsh-hindsight-tuner/bank-fingerprint@2'
+    bankPlan.strict = isStrictFingerprint(expected)
+    bankPlan.allowPartial = expected.partial === true
+    if (options.strictFingerprint && !bankPlan.strict) {
+      throw new Error(
+        `--strict-fingerprint was requested but ${options.verifyFingerprint} is a legacy tree+stats ` +
+          'fingerprint: recapture it with --fingerprint-out <file> --strict-fingerprint',
+      )
+    }
     if (!options.apiUrl) bankPlan.apiUrl = expected.apiUrl ?? bankPlan.apiUrl
     if (!options.bank) bankPlan.bankId = expected.bankId ?? bankPlan.bankId
   }
@@ -1895,6 +1956,12 @@ function printPlan(plan, options) {
   if (plan.bank.fingerprintOut) {
     lines.push(`  fingerprint: capture → ${plan.bank.fingerprintOut} before running`)
   }
+  if (plan.bank.strict) {
+    lines.push(
+      '  fingerprint mode: strict content snapshot (every page body hashed; ' +
+        (plan.bank.allowPartial ? 'partial capture allowed and labelled' : 'abort if any body is unreadable') + ')',
+    )
+  }
   if (!plan.bank.verify && !plan.bank.fingerprintOut) {
     lines.push('  fingerprint: none (pass --fingerprint-out or --verify-fingerprint to freeze the bank)')
   }
@@ -1985,6 +2052,14 @@ export async function main(argv = process.argv.slice(2)) {
   if (options.noRubric && options.rubricStrict) {
     throw new Error('--rubric-strict cannot be combined with --no-rubric: strictness needs rubric scoring to run')
   }
+  if (options.strictFingerprint && !options.fingerprintOut && !options.verifyFingerprint) {
+    throw new Error(
+      '--strict-fingerprint only applies with --fingerprint-out (capture) or a strict --verify-fingerprint file',
+    )
+  }
+  if (options.fingerprintAllowPartial && !options.strictFingerprint) {
+    throw new Error('--fingerprint-allow-partial only applies with --strict-fingerprint')
+  }
   if (options.freshBank) {
     const { resolved: base } = resolveConfiguredBank(options, repoInfo)
     options.bank = uniqueBankId(base.bank)
@@ -1997,6 +2072,11 @@ export async function main(argv = process.argv.slice(2)) {
   const leakage = auditTaskLeakage(tasks, { requireAsOf: memoryArms.length > 0 })
   if (!leakage.ok) {
     throw new Error(`task leakage checks failed:\n- ${leakage.problems.join('\n- ')}`)
+  }
+  // Warnings are not a gate, but they must be visible: an unverified ancestry
+  // means the task's starting tree could already contain the fix.
+  if (leakage.warnings && leakage.warnings.length > 0) {
+    process.stderr.write(`eval: warning: task leakage ancestry could not be proven:\n- ${leakage.warnings.join('\n- ')}\n`)
   }
   // Pin what an experiment must not silently move: the plugin version and the
   // tuner config/state the runs start from. Re-verified after the run.

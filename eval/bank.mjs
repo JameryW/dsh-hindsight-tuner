@@ -12,22 +12,51 @@
  * the memory-bearing stats are byte-for-byte identical (after canonicalisation);
  * it says nothing about page bodies, embeddings, or server internals.
  *
+ * A strict snapshot (`format: dsh-hindsight-tuner/bank-fingerprint-strict@1`)
+ * goes one level deeper: it reads every page body, hashes it with CRLF-only
+ * normalisation, and records the result in a `lib/snapshot` MemorySnapshot
+ * manifest bound by a single `rootHash`. That closes the hole where rewriting a
+ * page body while keeping the node count was invisible to the tree+stats
+ * fingerprint. It still does not prove embeddings or index state, and the
+ * manifest says so explicitly through its `coverage` block instead of leaving
+ * readers to assume it.
+ *
  * Endpoints (verified against Hindsight 0.8.x):
  *   GET {apiUrl}/v1/default/banks/{encodeURIComponent(bank)}/pages/tree
  *   GET {apiUrl}/v1/default/banks/{encodeURIComponent(bank)}/knowledge-base/tree
  *       (legacy alias, used only when pages/tree returns 404)
  *   GET {apiUrl}/v1/default/banks/{encodeURIComponent(bank)}/stats
+ *   GET {apiUrl}/v1/default/banks/{encodeURIComponent(bank)}/pages/{pageId}
+ *   GET {apiUrl}/v1/default/banks/{encodeURIComponent(bank)}/knowledge-base/pages/{pageId}
+ *       (legacy alias, strict snapshots only, used only for an unrouted 404)
  */
 
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, resolve } from 'node:path'
 
+import { hashPageBodies, hashTree, sha256Hex } from '../lib/snapshot/content-hash.js'
+import {
+  SnapshotError,
+  buildManifest,
+  diffSnapshots,
+  validateManifest,
+} from '../lib/snapshot/manifest.js'
+
 export const DEFAULT_API_URL = 'http://127.0.0.1:9077'
 export const DEFAULT_BANK_TEMPLATE = 'coding-agent::{gitProject}'
 export const DEFAULT_TIMEOUT_MS = 15_000
 export const FINGERPRINT_FORMAT = 'dsh-hindsight-tuner/bank-fingerprint@2'
 export const FINGERPRINT_ALGORITHM = 'sha256(canonical-json({tree,stats-without-operation-counters}))'
+/**
+ * Strict, content-level fingerprint format. Carries the format@2 fields (so a
+ * reader can still diff `tree`/`stats`) plus every field of a
+ * `lib/snapshot` MemorySnapshot manifest (`schema`, `pageHashes`, `rootHash`,
+ * `coverage`, `partial`, …).
+ */
+export const STRICT_FINGERPRINT_FORMAT = 'dsh-hindsight-tuner/bank-fingerprint-strict@1'
+export const STRICT_FINGERPRINT_ALGORITHM =
+  'sha256(canonical-json({schema,bank,bankConfigHash?,repository?,historyCutoff?,backend?,pageTreeHash,statsHash,pageHashes,sourceDocumentHashes?,coverage}))'
 
 /**
  * Bank stats keys that record server bookkeeping, not memory content.
@@ -375,10 +404,156 @@ export function fingerprintOf({ tree, stats } = {}) {
 }
 
 /**
+ * Flatten the Pages tree into the page nodes that can have a readable body.
+ *
+ * The rules intentionally mirror `flattenTreeNodes()` in lib/http-client.js: an
+ * id from `id`/`page_id`/`pageId`/`slug`, a name from
+ * `name`/`title`/`label`, a slash-joined tree path, children under
+ * `children`/`nodes`/`pages`, and a folder counts as a page only when the server
+ * marks it with a mental model or inline content. If this diverges, a strict
+ * snapshot would hash a different page set than the runtime injects, so
+ * `test/snapshot.mjs` pins the mirror against hand-built tree fixtures.
+ */
+function flattenPageNodes(nodes, prefix = '', out = []) {
+  if (!Array.isArray(nodes)) return out
+  for (const node of nodes) {
+    if (!node || typeof node !== 'object') continue
+    const id = node.id ?? node.page_id ?? node.pageId ?? node.slug ?? null
+    const name = String(node.name ?? node.title ?? node.label ?? id ?? '').trim()
+    const path = prefix && name ? `${prefix}/${name}` : name || prefix
+    const children = Array.isArray(node.children)
+      ? node.children
+      : Array.isArray(node.nodes)
+        ? node.nodes
+        : Array.isArray(node.pages)
+          ? node.pages
+          : null
+    const isFolder = node.kind === 'folder' || node.type === 'folder'
+    if (id != null && (!isFolder || Boolean(node.mental_model_id || node.content || node.body))) {
+      out.push({ id: String(id), name: name || String(id), path: path || String(id) })
+    }
+    if (children) flattenPageNodes(children, path, out)
+  }
+  return out
+}
+
+/** De-duplicated, id-sorted page list (stable regardless of tree traversal order). */
+function pageNodesForSnapshot(tree) {
+  const seen = new Set()
+  const unique = []
+  for (const node of flattenPageNodes(tree && tree.roots)) {
+    if (seen.has(node.id)) continue
+    seen.add(node.id)
+    unique.push(node)
+  }
+  unique.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  return unique
+}
+
+/** Extract the Markdown body from a page endpoint payload. */
+function pageBodyOf(payload) {
+  if (typeof payload === 'string') return payload
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return null
+  for (const key of ['content', 'markdown', 'body', 'text']) {
+    if (typeof payload[key] === 'string') return payload[key]
+  }
+  return null
+}
+
+/**
+ * Hindsight returns 404 both for an unknown route and for a genuinely missing
+ * page. Only an *unrouted* 404 (FastAPI's `{"detail":"Not Found"}` or an empty
+ * body) suggests the modern page route is absent and the legacy alias might
+ * work; a routed 404 is a real gap and must not be retried on a different path.
+ */
+function isUnroutedPage404(error) {
+  if (!(error instanceof BankHttpError) || error.status !== 404) return false
+  const raw = typeof error.body === 'string' ? error.body.trim() : ''
+  let detail = raw
+  if (raw.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw)
+      detail = String(parsed?.detail ?? parsed?.error ?? '')
+    } catch {
+      detail = raw
+    }
+  }
+  const normalized = detail.trim().toLowerCase()
+  return (
+    normalized === '' ||
+    normalized === 'not found' ||
+    normalized === '404 not found' ||
+    normalized === 'not_found'
+  )
+}
+
+/** Short, body-free description of why a page body could not be read. */
+function describeBodyError(error) {
+  if (error instanceof BankHttpError) return `HTTP ${error.status}`
+  return clip(error?.message ?? error, 200)
+}
+
+/**
+ * Fetch one page body, falling back to the legacy alias only for an unrouted
+ * 404. Any failure is returned, never thrown: a strict capture reports the gap
+ * (coverage 'partial') instead of aborting before the other pages were checked,
+ * so one broken page cannot stop the evidence run from being diagnostic.
+ */
+async function readPageBodyForSnapshot({ apiUrl, bankSegment, pageId, token, timeoutMs }) {
+  const encodedId = encodeURIComponent(pageId)
+  const modernUrl = `${apiUrl}/v1/default/banks/${bankSegment}/pages/${encodedId}`
+  const legacyUrl = `${apiUrl}/v1/default/banks/${bankSegment}/knowledge-base/pages/${encodedId}`
+  const attempt = async (url) => {
+    const payload = await fetchJson(url, { token, timeoutMs, what: 'page body' })
+    const body = pageBodyOf(payload)
+    if (body === null) {
+      throw new BankError(
+        `page body response for ${quote(pageId)} has no content/markdown/body/text string`,
+        { url, pageId },
+      )
+    }
+    return body
+  }
+  try {
+    return { ok: true, body: await attempt(modernUrl), url: modernUrl, legacy: false }
+  } catch (error) {
+    if (!isUnroutedPage404(error)) return { ok: false, error }
+    try {
+      return { ok: true, body: await attempt(legacyUrl), url: legacyUrl, legacy: true }
+    } catch (legacyError) {
+      return { ok: false, error: legacyError, legacyAttempted: true }
+    }
+  }
+}
+
+/**
  * Capture the Pages tree and stats of a bank and fingerprint them.
  *
- * @returns {Promise<{apiUrl: string, bankId: string, capturedAt: string,
- *   tree: object, stats: object, fingerprint: string}>}
+ * Without `strict` this is the historical format@2 capture and its result is
+ * byte-for-byte what earlier builds produced: existing frozen files and
+ * `eval/selftest.mjs` assertions must keep working.
+ *
+ * With `strict: true` the captured page bodies are added: every page node in
+ * the tree is fetched, its body hashed (CRLF -> LF only), and a
+ * `lib/snapshot` MemorySnapshot manifest is built and spread into the result.
+ * The top-level `format` becomes `bank-fingerprint-strict@1`; the format@2
+ * `fingerprint` is still computed and kept so callers can compare the coarse
+ * and the strict digest of the same capture.
+ *
+ * `requireComplete` (strict only) decides what an unreadable page means: by
+ * default the capture throws a `BankError` listing every unreadable page, so a
+ * partial capture cannot be mistaken for complete evidence. Pass
+ * `requireComplete: false` to record the gap explicitly (coverage 'partial',
+ * `partial: true`) and continue.
+ *
+ * Optional identity metadata (`repository`, `historyCutoff`, `backend`,
+ * `bankConfigHash`) and `sourceDocuments` are recorded in the manifest when
+ * supplied; they are never guessed, and verification never invents them (see
+ * `verifyFingerprint`).
+ *
+ * @returns {Promise<object>} format@2 capture, or the strict capture including
+ *   `schema`, `pageHashes`, `pageTreeHash`, `statsHash`, `rootHash`, `coverage`,
+ *   `partial`.
  */
 export async function captureFingerprint({
   apiUrl,
@@ -387,6 +562,14 @@ export async function captureFingerprint({
   timeoutMs = DEFAULT_TIMEOUT_MS,
   repo,
   cwd,
+  strict = false,
+  requireComplete = true,
+  repository = null,
+  historyCutoff = null,
+  backend = null,
+  bankConfigHash = null,
+  sourceDocuments = null,
+  sourceDocumentHashes = null,
 } = {}) {
   const resolved = resolveBank({ apiUrl, bank, token, repo, cwd })
   const timeout = normalizeTimeout(timeoutMs)
@@ -427,17 +610,93 @@ export async function captureFingerprint({
   )
 
   const fingerprint = fingerprintOf({ tree, stats })
-  return {
+  const capturedAt = new Date().toISOString()
+  const base = {
     format: FINGERPRINT_FORMAT,
     algorithm: FINGERPRINT_ALGORITHM,
     apiUrl: resolved.apiUrl,
     bankId: resolved.bank,
-    capturedAt: new Date().toISOString(),
+    capturedAt,
     timeoutMs: timeout,
     tree,
     stats,
     fingerprint,
     source: resolved.source,
+  }
+  if (!strict) return base
+
+  const pageNodes = pageNodesForSnapshot(tree)
+  const pageEntries = []
+  const unreadable = []
+  for (const page of pageNodes) {
+    const result = await readPageBodyForSnapshot({
+      apiUrl: resolved.apiUrl,
+      bankSegment,
+      pageId: page.id,
+      token: resolved.token,
+      timeoutMs: timeout,
+    })
+    if (result.ok) {
+      pageEntries.push({ id: page.id, path: page.path, name: page.name, body: result.body })
+    } else {
+      unreadable.push({
+        id: page.id,
+        path: page.path,
+        name: page.name,
+        error: describeBodyError(result.error),
+      })
+    }
+  }
+
+  let manifest
+  try {
+    manifest = buildManifest({
+      bank: { apiUrl: resolved.apiUrl, bankId: resolved.bank },
+      repository,
+      historyCutoff,
+      backend,
+      bankConfigHash,
+      pageTreeHash: hashTree(fingerprintTree(tree)),
+      statsHash: sha256Hex(canonicalJson(fingerprintStats(stats))),
+      pageHashes: hashPageBodies(pageEntries),
+      ...(sourceDocuments != null ? { sourceDocuments } : {}),
+      ...(sourceDocumentHashes != null ? { sourceDocumentHashes } : {}),
+      unreadablePages: unreadable,
+      capturedAt,
+    })
+  } catch (error) {
+    if (error instanceof SnapshotError) {
+      throw new BankError(
+        `cannot build a strict memory snapshot for bank ${quote(resolved.bank)}: ${error.message}`,
+        { cause: error },
+      )
+    }
+    throw error
+  }
+
+  if (requireComplete && manifest.partial) {
+    const lines = [
+      `strict memory snapshot is partial for bank ${quote(resolved.bank)}: ` +
+        `${unreadable.length} of ${pageNodes.length} page bodies could not be read`,
+      ...unreadable.slice(0, 20).map((page) => `  - ${quote(page.id)} at ${quote(page.path)}: ${page.error ?? 'unreadable'}`),
+      unreadable.length > 20 ? `  ... and ${unreadable.length - 20} more` : null,
+      'Fix the page-body endpoint (GET .../pages/{id}) and re-run, or capture a partial snapshot',
+      'with requireComplete: false (eval/ab.mjs: --fingerprint-allow-partial) and treat the',
+      'result as partial, never as complete frozen-bank evidence.',
+    ].filter(Boolean)
+    throw new BankError(lines.join('\n'), {
+      unreadablePages: unreadable,
+      coverage: manifest.coverage,
+      partial: true,
+    })
+  }
+
+  return {
+    ...base,
+    format: STRICT_FINGERPRINT_FORMAT,
+    algorithm: STRICT_FINGERPRINT_ALGORITHM,
+    baseFormat: FINGERPRINT_FORMAT,
+    ...manifest,
   }
 }
 
@@ -472,6 +731,32 @@ export function writeFingerprint(file, fingerprint) {
   return target
 }
 
+/** True when a fingerprint object is the strict, content-level format. */
+export function isStrictFingerprint(value) {
+  return isPlainObject(value) && value.format === STRICT_FINGERPRINT_FORMAT
+}
+
+/**
+ * Validate the strict manifest fields nested in a fingerprint object.
+ *
+ * The strict file is a flat object: a format@2 envelope (`format`, `tree`,
+ * `stats`, `fingerprint`, …) plus every MemorySnapshot field (`schema`,
+ * `pageHashes`, `rootHash`, `coverage`, …). `lib/snapshot`'s validator is the
+ * single source of truth for the manifest half, including recomputing
+ * `rootHash`; translating `SnapshotError` here keeps every public eval API
+ * throwing `BankError` with actionable CLI wording.
+ */
+function strictManifestOf(fingerprint, context) {
+  try {
+    return validateManifest(fingerprint, { context: `${context} strict snapshot` })
+  } catch (error) {
+    if (error instanceof SnapshotError) {
+      throw new BankError(`${context}: strict snapshot is invalid: ${error.message}`, { cause: error })
+    }
+    throw error
+  }
+}
+
 function validateFingerprintObject(fingerprint, context) {
   if (fingerprint === null || typeof fingerprint !== 'object' || Array.isArray(fingerprint)) {
     throw new BankError(`${context}: fingerprint must be an object`)
@@ -479,7 +764,11 @@ function validateFingerprintObject(fingerprint, context) {
   if (typeof fingerprint.fingerprint !== 'string' || !/^[0-9a-f]{64}$/i.test(fingerprint.fingerprint)) {
     throw new BankError(`${context}: fingerprint.fingerprint must be a sha256 hex digest`)
   }
-  if (fingerprint.format != null && fingerprint.format !== FINGERPRINT_FORMAT) {
+  if (
+    fingerprint.format != null &&
+    fingerprint.format !== FINGERPRINT_FORMAT &&
+    fingerprint.format !== STRICT_FINGERPRINT_FORMAT
+  ) {
     throw new BankError(
       `${context}: fingerprint.format ${JSON.stringify(fingerprint.format)} predates ${FINGERPRINT_FORMAT} ` +
         '(operation counters used to be part of the digest); capture a new baseline with --fingerprint-out',
@@ -491,6 +780,7 @@ function validateFingerprintObject(fingerprint, context) {
   if (fingerprint.stats === null || typeof fingerprint.stats !== 'object' || Array.isArray(fingerprint.stats)) {
     throw new BankError(`${context}: fingerprint.stats must be an object`)
   }
+  if (isStrictFingerprint(fingerprint)) strictManifestOf(fingerprint, context)
   return fingerprint
 }
 
@@ -564,16 +854,311 @@ function diffValues(path, expected, actual, out, limit) {
   out.push(`${path}: expected ${shortValue(expected)}, actual ${shortValue(actual)}`)
 }
 
+function strictChangeDescription(change) {
+  const where = change.path ? ` at ${quote(change.path)}` : ''
+  switch (change.type) {
+    case 'page-added':
+      return `page added: id ${quote(change.id)}${where} (sha256 ${change.after})`
+    case 'page-removed':
+      return `page removed: id ${quote(change.id)}${where} (sha256 ${change.before})`
+    case 'page-body':
+      return `page body changed: id ${quote(change.id)}${where} (before ${change.before}, after ${change.after})`
+    case 'page-tree':
+      return `page tree hash: expected ${change.before}, actual ${change.after}`
+    case 'stats':
+      return `stats hash: expected ${change.before}, actual ${change.after}`
+    default:
+      return `${change.type}: ${shortValue(change, 200)}`
+  }
+}
+
+function strictMetadataView(fingerprint) {
+  return {
+    bankConfigHash: fingerprint.bankConfigHash ?? null,
+    repository: fingerprint.repository ?? null,
+    historyCutoff: fingerprint.historyCutoff ?? null,
+    backend: fingerprint.backend ?? null,
+  }
+}
+
+/**
+ * Compare one identity metadata field and decide whether it is a failure.
+ *
+ * Metadata is only verified when the caller re-supplies it: `captureFingerprint`
+ * never guesses a repository path or backend version, so an omitted value is a
+ * coverage note ("not re-verified"), not a silent pass and not a false failure.
+ * A supplied value that contradicts the frozen snapshot is a real failure — that
+ * is the case where evidence from two different repositories must not be mixed.
+ */
+function compareStrictMetadataField({ field, expected, actual, supplied, diffs, notes }) {
+  if (canonicalJson(expected ?? null) === canonicalJson(actual ?? null)) return
+  const before = shortValue(expected ?? null, 180)
+  const after = shortValue(actual ?? null, 180)
+  if (supplied) {
+    if (expected == null) {
+      notes.push(`${field}: verification supplied ${after} but the frozen snapshot records none; recorded only`)
+      return
+    }
+    diffs.push(`${field}: expected ${before}, actual ${after}`)
+    return
+  }
+  notes.push(
+    expected != null
+      ? `${field}: frozen snapshot records ${before} but verification did not supply ${field} metadata; not re-verified`
+      : `${field}: ${before} -> ${after} (metadata only)`,
+  )
+}
+
+/** Body-free diff lines for optional source-document hashes. */
+function strictSourceDocumentDiffs(expectedDocs, actualDocs) {
+  const before = new Map(expectedDocs.map((entry) => [entry.id, entry]))
+  const after = new Map(actualDocs.map((entry) => [entry.id, entry]))
+  const ids = [...new Set([...before.keys(), ...after.keys()])].sort()
+  const out = []
+  for (const id of ids) {
+    const beforeEntry = before.get(id)
+    const afterEntry = after.get(id)
+    if (!beforeEntry) {
+      out.push(`source document added: id ${quote(id)} (sha256 ${afterEntry.bodyHash})`)
+      continue
+    }
+    if (!afterEntry) {
+      out.push(`source document removed: id ${quote(id)} (sha256 ${beforeEntry.bodyHash})`)
+      continue
+    }
+    if (beforeEntry.bodyHash !== afterEntry.bodyHash) {
+      out.push(
+        `source document content changed: id ${quote(id)} ` +
+          `(before ${beforeEntry.bodyHash}, after ${afterEntry.bodyHash})`,
+      )
+    }
+  }
+  return out
+}
+
+/**
+ * Strict verification: re-capture every page body and compare manifests.
+ *
+ * Rules that matter for evidence:
+ * - a snapshot captured with `partial: true` is never reported as "verified":
+ *   `label` is 'partial' and only page bodies present in both captures are
+ *   compared; coverage differences are reported rather than turned into drift.
+ * - a complete frozen snapshot that re-captures partially is a failure: the
+ *   missing bodies are exactly what the snapshot promised to prove.
+ * - the root hash is only compared when both captures have the same page-body
+ *   coverage, the same source-document coverage, and identical identity
+ *   metadata; comparisons over different coverage would compare different sets
+ *   and are reported as not comparable instead of as a false pass.
+ * - diffs are hashes, ids and paths only; page bodies never reach a report.
+ */
+async function verifyStrictFingerprint(frozen, opts = {}) {
+  const expected = strictManifestOf(frozen, 'verifyFingerprint')
+  const maxDiffs = Number.isFinite(opts.maxDiffs) && opts.maxDiffs > 0 ? Math.trunc(opts.maxDiffs) : 20
+  const actual = await captureFingerprint({
+    strict: true,
+    requireComplete: false,
+    apiUrl: opts.apiUrl ?? frozen.apiUrl,
+    bank: opts.bank ?? frozen.bankId,
+    token: opts.token,
+    timeoutMs: opts.timeoutMs ?? frozen.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    repo: opts.repo,
+    cwd: opts.cwd,
+    repository: opts.repository !== undefined ? opts.repository : null,
+    historyCutoff: opts.historyCutoff !== undefined ? opts.historyCutoff : null,
+    backend: opts.backend !== undefined ? opts.backend : null,
+    bankConfigHash: opts.bankConfigHash !== undefined ? opts.bankConfigHash : null,
+    sourceDocuments: opts.sourceDocuments !== undefined ? opts.sourceDocuments : null,
+    sourceDocumentHashes: opts.sourceDocumentHashes !== undefined ? opts.sourceDocumentHashes : null,
+  })
+
+  const diffs = []
+  const notes = []
+  const changes = []
+  const metadataFailures = []
+  const expectedPartial = expected.coverage.pageBodies === 'partial'
+  const actualPartial = actual.coverage.pageBodies === 'partial'
+  const expectedGaps = new Set((expected.coverage.unreadablePages ?? []).map((page) => page.id))
+  const actualGaps = new Set((actual.coverage.unreadablePages ?? []).map((page) => page.id))
+
+  if (frozen.apiUrl && normalizeApiUrl(frozen.apiUrl) !== actual.apiUrl) {
+    diffs.push(`apiUrl: expected ${frozen.apiUrl}, actual ${actual.apiUrl}`)
+  }
+  if (frozen.bankId && frozen.bankId !== actual.bankId) {
+    diffs.push(`bankId: expected ${frozen.bankId}, actual ${actual.bankId}`)
+  }
+
+  const contentDiff = diffSnapshots(expected, actual)
+  for (const change of contentDiff.changes) {
+    // A page that was unreadable in a partial capture is not "added" when it
+    // becomes readable now; the same holds for a page readable before. Reclassify
+    // those as coverage notes so partial evidence is not reported as drift.
+    if (expectedPartial && change.type === 'page-added' && expectedGaps.has(change.id)) {
+      notes.push(
+        `coverage: page ${quote(change.id)} was unreadable in the frozen snapshot and is readable now; ` +
+          'not treated as drift',
+      )
+      continue
+    }
+    if (actualPartial && change.type === 'page-removed' && actualGaps.has(change.id)) {
+      notes.push(
+        `coverage: page ${quote(change.id)} is unreadable now but was hashed in the frozen snapshot; ` +
+          'not treated as drift',
+      )
+      continue
+    }
+    changes.push(change)
+    diffs.push(strictChangeDescription(change))
+  }
+  if (expected.pageTreeHash !== actual.pageTreeHash && isPlainObject(frozen.tree) && isPlainObject(actual.tree)) {
+    diffValues('tree', fingerprintTree(frozen.tree), fingerprintTree(actual.tree), diffs, maxDiffs)
+  }
+  if (expected.statsHash !== actual.statsHash && isPlainObject(frozen.stats) && isPlainObject(actual.stats)) {
+    diffValues('stats', fingerprintStats(frozen.stats), fingerprintStats(actual.stats), diffs, maxDiffs)
+  }
+
+  compareStrictMetadataField({
+    field: 'bankConfigHash',
+    expected: frozen.bankConfigHash,
+    actual: actual.bankConfigHash,
+    supplied: opts.bankConfigHash != null,
+    diffs: metadataFailures,
+    notes,
+  })
+  compareStrictMetadataField({
+    field: 'repository',
+    expected: frozen.repository,
+    actual: actual.repository,
+    supplied: opts.repository != null,
+    diffs: metadataFailures,
+    notes,
+  })
+  compareStrictMetadataField({
+    field: 'historyCutoff',
+    expected: frozen.historyCutoff,
+    actual: actual.historyCutoff,
+    supplied: opts.historyCutoff != null,
+    diffs: metadataFailures,
+    notes,
+  })
+  compareStrictMetadataField({
+    field: 'backend',
+    expected: frozen.backend,
+    actual: actual.backend,
+    supplied: opts.backend != null,
+    diffs: metadataFailures,
+    notes,
+  })
+
+  let documentFailures = []
+  if (expected.sourceDocumentHashes && actual.sourceDocumentHashes) {
+    documentFailures = strictSourceDocumentDiffs(expected.sourceDocumentHashes, actual.sourceDocumentHashes)
+  } else if (expected.sourceDocumentHashes) {
+    notes.push(
+      'coverage: source document hashes exist in the frozen snapshot but were not supplied for ' +
+        'verification (pass sourceDocuments/sourceDocumentHashes); not re-verified',
+    )
+  } else if (actual.sourceDocumentHashes) {
+    notes.push(
+      'coverage: source document hashes were supplied for verification but are absent from the frozen ' +
+        'snapshot; recorded only',
+    )
+  }
+  diffs.push(...metadataFailures, ...documentFailures)
+
+  for (const difference of contentDiff.coverage.differences) notes.push(`coverage: ${difference}`)
+  const coverageFailed = !expectedPartial && actualPartial
+  if (coverageFailed) {
+    const ids = [...actualGaps]
+    diffs.push(
+      `page body coverage: expected complete, actual partial (` +
+        `${ids.length} page(s) unreadable: ${ids.slice(0, 10).map((id) => quote(id)).join(', ')}` +
+        `${ids.length > 10 ? ', ...' : ''}); cannot prove the frozen page content is intact`,
+    )
+  } else if (expectedPartial && !actualPartial) {
+    notes.push(
+      'coverage: page bodies were partial in the frozen snapshot and are complete now; the root hash ' +
+        'is not comparable, content was compared over the frozen page set',
+    )
+  } else if (expectedPartial && actualPartial) {
+    notes.push(
+      'coverage: both captures are partial; only page bodies that were readable in both were compared',
+    )
+  }
+
+  const metadataEqual =
+    canonicalJson(strictMetadataView(frozen)) === canonicalJson(strictMetadataView(actual))
+  const sourceCoverageEqual = expected.coverage.sourceDocuments === actual.coverage.sourceDocuments
+  const rootComparable = !expectedPartial && !actualPartial && metadataEqual && sourceCoverageEqual
+  let rootMismatch = false
+  if (rootComparable) {
+    if (expected.rootHash !== actual.rootHash) {
+      rootMismatch = true
+      const explained = changes.length > 0 || metadataFailures.length > 0 || documentFailures.length > 0
+      diffs.push(
+        `rootHash: expected ${expected.rootHash}, actual ${actual.rootHash}` +
+          (explained ? '' : ' (no page/tree/stats change explains it; the snapshot identity differs)'),
+      )
+    }
+  } else {
+    notes.push(
+      'rootHash: not compared because page-body coverage or snapshot metadata differs between the captures',
+    )
+  }
+
+  const ok =
+    changes.length === 0 &&
+    metadataFailures.length === 0 &&
+    documentFailures.length === 0 &&
+    !coverageFailed &&
+    !rootMismatch
+  const partial = expectedPartial || actualPartial || !rootComparable
+  const label = ok ? (partial ? 'partial' : 'verified') : 'changed'
+  return {
+    ok,
+    strict: true,
+    label,
+    partial,
+    actual,
+    expectedFingerprint: expected.rootHash,
+    expectedRootHash: expected.rootHash,
+    actualRootHash: actual.rootHash,
+    expectedBaseFingerprint: frozen.fingerprint,
+    actualBaseFingerprint: actual.fingerprint,
+    diffs,
+    changes,
+    metadataFailures,
+    coverage: {
+      expected: expected.coverage,
+      actual: actual.coverage,
+      differences: contentDiff.coverage.differences,
+      notes,
+    },
+    coverageNotes: notes,
+  }
+}
+
 /**
  * Re-capture the bank and compare it to a frozen fingerprint.
  *
+ * A format@2 baseline uses the historical tree+stats comparison. A strict
+ * baseline re-captures strictly and compares per-page body hashes, page
+ * add/remove, tree/stats hashes, root hash, and identity metadata; its result
+ * carries `strict: true`, `label` ('verified' | 'partial' | 'changed'),
+ * `partial`, structured `changes`, and `coverage` notes. A partial snapshot is
+ * never reported as 'verified'.
+ *
  * @param {object|string} expected captured fingerprint object or fingerprint file path
  * @param {{apiUrl?: string, bank?: string, token?: string, timeoutMs?: number,
- *          maxDiffs?: number, repo?: string, cwd?: string}} [opts]
+ *          maxDiffs?: number, repo?: string, cwd?: string,
+ *          repository?: object|string|null, historyCutoff?: string|object|null,
+ *          backend?: object|null, bankConfigHash?: string|null,
+ *          sourceDocuments?: object[]|null}} [opts]
  * @returns {Promise<{ok: boolean, actual: object, expectedFingerprint: string, diffs: string[]}>}
  */
 export async function verifyFingerprint(expected, opts = {}) {
-  const frozen = typeof expected === 'string' ? readFingerprint(expected) : validateFingerprintObject(expected, 'verifyFingerprint')
+  const frozen =
+    typeof expected === 'string' ? readFingerprint(expected) : validateFingerprintObject(expected, 'verifyFingerprint')
+  if (isStrictFingerprint(frozen)) return verifyStrictFingerprint(frozen, opts)
   const maxDiffs =
     Number.isFinite(opts.maxDiffs) && opts.maxDiffs > 0 ? Math.trunc(opts.maxDiffs) : 20
   const actual = await captureFingerprint({
@@ -614,10 +1199,40 @@ export async function verifyFingerprint(expected, opts = {}) {
 /**
  * Verify a frozen fingerprint and throw a precise, actionable error on drift.
  * Returns the fresh capture on success (so callers can persist it).
+ *
+ * For a strict snapshot the returned capture keeps `partial`/`coverage`, so a
+ * partial verification stays visible to the caller instead of being reported as
+ * a complete frozen-bank check.
  */
 export async function assertFrozen(expected, opts = {}) {
   const result = await verifyFingerprint(expected, opts)
   if (!result.ok) {
+    if (result.strict) {
+      const lines = [
+        `Hindsight memory snapshot failed verification for bank ${quote(result.actual.bankId)} at ${result.actual.apiUrl}:`,
+        `  frozen root: ${result.expectedRootHash}`,
+        `  actual root: ${result.actualRootHash}`,
+        `  frozen base fingerprint: ${result.expectedBaseFingerprint}`,
+        `  actual base fingerprint: ${result.actualBaseFingerprint}`,
+        `  differences (${result.diffs.length} shown):`,
+        ...result.diffs.map((diff) => `    - ${diff}`),
+      ]
+      if (result.coverageNotes.length > 0) {
+        lines.push('  coverage notes:', ...result.coverageNotes.map((note) => `    - ${note}`))
+      }
+      lines.push(
+        'The bank content or snapshot identity changed between captures; reset it to the frozen',
+        'snapshot (or capture a new baseline with --fingerprint-out) and re-run. Never compare',
+        'arms measured on different banks. Page bodies are never included in this error.',
+      )
+      throw new BankError(lines.join('\n'), {
+        diffs: result.diffs,
+        actual: result.actual,
+        strict: true,
+        partial: result.partial,
+        changes: result.changes,
+      })
+    }
     const frozen = typeof expected === 'string' ? expected : expected && expected.fingerprint
     const lines = [
       `Hindsight bank fingerprint changed for bank ${quote(result.actual.bankId)} at ${result.actual.apiUrl}:`,

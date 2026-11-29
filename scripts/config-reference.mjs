@@ -70,6 +70,11 @@ export const CONFIG_REFERENCE = Object.freeze([
     meaning: 'Allow automatic session retention, `/hindsight retain`, and the `hindsight_retain` tool in built-in mode.',
   },
   {
+    field: 'retainOutbox',
+    group: 'general',
+    meaning: 'Queue session retains in a durable outbox before dispatch, so a process kill or HTTP timeout cannot silently drop a composed memory; `false` restores the in-process retain queue.',
+  },
+  {
     field: 'autoSeed',
     group: 'general',
     meaning: 'Run background Git commit seeding when the built-in lane finds a cold or empty bank.',
@@ -361,6 +366,11 @@ export const CONFIG_REFERENCE = Object.freeze([
     group: 'other',
     defaultFrom: 'none',
     meaning: 'How many retain requests one session flush keeps in flight (1..64).',
+  },
+  {
+    field: 'retainOutboxMaxRetries',
+    group: 'other',
+    meaning: 'Delivery attempts before an unacknowledged or server-failed retain moves to the dead-letter state (1..20); the shared config value wins over the bundle row per bank.',
   },
   {
     field: 'pageRefreshEveryTurns',

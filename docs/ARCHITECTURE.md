@@ -175,7 +175,17 @@ Primary:
 - **Attempts to Success** — fixed max attempts per task; failed tasks are never
   dropped from the denominator.
 - **Cost per Solved Node** — all attempt costs divided by solved nodes,
-  cache-adjusted (prompt-cache hits must not be priced as fresh input).
+  cache-adjusted (prompt-cache hits must not be priced as fresh input). It keeps
+  its historical definition for the gates, but it is only defined when the arm
+  solved something, so it is reported next to:
+- **Cost per Assigned Task** — total cost divided by every run of the arm, failed
+  and incomplete attempts included. This is the denominator that cannot lose the
+  tasks a memory arm broke, and it is the paired cost metric
+  (`pairedComparison().metrics.costPerAssigned`).
+- **Utility per Run** — `mean(valuePerSolved × success − run cost)` when an
+  explicit value per solved task is supplied; failed attempts subtract cost, so a
+  cheap failing arm no longer looks free. Both cost fields carry `costUnit`:
+  `usd` only for a non-zero price table, otherwise the token-count proxy.
 
 Guardrails and efficiency:
 
@@ -203,18 +213,27 @@ These are treated as executable tests, not intentions:
 1. Every Arm/Repeat runs in a fresh worktree from a recorded base SHA.
 2. Leak prevention (automated in `eval/leak.mjs`, refused before any run): tasks
    declare `asOf`; a starting commit created after that cutoff, a base commit
-   named in the task's `exclude` list, a base commit shared by the `screening`
+   named in the task's `exclude` list, a base commit that already *contains* the
+   target fix (the exclude commit is its ancestor, checked with
+   `git merge-base --is-ancestor`), a base commit shared by the `screening`
    and `confirmation` sets, and a checkout/prompt reused across the two sets are
-   rejected. Only pre-cutoff history may
-   be seeded into the bank — the fingerprint freezes what exists; choosing the
+   rejected. An ancestry check git cannot answer is a warning, not proof; set
+   `requireAncestry: true` to turn it into a hard error. Only pre-cutoff history
+   may be seeded into the bank — the fingerprint freezes what exists; choosing the
    cutoff while seeding stays an operator step.
 3. Bank verifiability: A2/A3 share one pre-warmed frozen snapshot; A4/A5 are
    independently writable; the Bank/Pages version fingerprint is saved per run.
-   The digest covers the Pages tree structure and the memory-bearing stats; the
-   server's operation bookkeeping (queue and consolidation counters, last-write
-   timestamps) and per-page refresh metadata (refresh timestamp, staleness flag)
-   are excluded, because a healthy live bank moves them without changing a
-   single memory.
+   The standard digest covers the Pages tree structure and the memory-bearing
+   stats; the server's operation bookkeeping (queue and consolidation counters,
+   last-write timestamps) and per-page refresh metadata (refresh timestamp,
+   staleness flag) are excluded, because a healthy live bank moves them without
+   changing a single memory. Page bodies are not in the tree at all, so a strict
+   snapshot (`--strict-fingerprint`, format
+   `bank-fingerprint-strict@1`) additionally hashes every page body and states its
+   coverage: `pageBodies: complete|partial`, with `atomicFacts: unavailable` because
+   the backend exposes no atomic-fact or index proof. A complete strict capture is
+   content-level evidence, never a full backend-state proof; a partial capture is
+   labelled partial and can only reproduce the pages it could read.
 4. Config verifiability (pinned in the report): the plugin version, resolved
    Bank ID and a sha256 of the tuner config are recorded before the run. A
    config change during the run fails the experiment (`autoTune` must not
@@ -287,6 +306,7 @@ changing the memory backend.
 | 0.20 | evidence-anchored selection, snapshot declarations, fresh eval banks/capability probe, MIDR + generalization gates | after the corresponding A/B gates |
 | 0.21 | budgeted/provenanced cross-project preferences, generated config docs, browser/host contract snapshots, optional advisory rubric scoring | must (drift and UI-contract guards); rubric after a preregistered analysis plan |
 | 0.22 | P1/P2 protocol tooling: task taxonomy, frozen screening/confirmation templates, weighted MIDR, `eval/gates.mjs` promote/opt-in/rollback | must (protocol and gate correctness); promotion itself only after the gates pass on real runs |
+| 0.23 | durable retain outbox (crash-recoverable writes, ACK reconciliation, capture/applied watermarks), strict content snapshot (page-body hashes + explicit coverage), unbiased cost/utility statistics, ancestry leak check | must (reliability and evidence correctness); no new retrieval or policy behaviour |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -359,6 +379,47 @@ Four upgrades, each closing a surface that previously failed silently.
   statistics are untouched, and `--rubric-strict` only converts a judge/parse
   error into a failed attempt. Design/review tasks get a secondary measurement
   without making the primary evidence gates depend on a model's opinion.
+
+## 11. v0.23 reliability upgrades
+
+Three surfaces that were previously silent are now explicit. None of them adds a
+retrieval algorithm or changes the model-visible policy: v0.23 exists so that
+later evidence (P1/P2, fact promotion, policy learning) is worth trusting.
+
+- **Durable retain outbox (`lib/retention/`).** A session retain is written to
+  one atomic operation file before the turn is considered captured, then
+  dispatched from a per-bank state machine
+  (`PENDING → DISPATCHING → ACCEPTED → APPLIED`, `RETRY_WAIT`, `DEAD_LETTER`).
+  Retryable transport failures back off exponentially; permanent `4xx` and
+  exhausted retries become dead letters instead of disappearing; the Hindsight
+  operations endpoint turns an accepted async write into an applied one. Two
+  watermarks are persisted per session: capture (the turn range is on disk) and
+  applied (the backend confirmed it) — the old single in-memory number could only
+  express "we sent a promise", not either guarantee. Recovery scans every bank on
+  start, so a killed process finishes its own queued work. Limits stated up
+  front: multiple DSH processes can still send the same operation concurrently
+  (safety rests on the stable backend `document_id`, state files are
+  last-writer-wins), the operations debug endpoint is not a durable audit log, and
+  an unwritable outbox falls back to the old in-memory path with a journal row.
+- **Strict content snapshot (`lib/snapshot/`, `eval/bank.mjs`).** The standard
+  fingerprint's own comment said the page content is not in the tree; v0.23
+  therefore adds an opt-in strict format that hashes every page body plus the
+  filtered tree/stats and reports coverage instead of implying completeness.
+  `atomicFacts` and index state remain `unavailable`: a strict snapshot proves
+  page content, not the whole backend. Capture is sequential (N page requests),
+  so it is for experiments and audits, not the online path.
+- **Unbiased evaluation arithmetic (`eval/stats.mjs`, `eval/leak.mjs`).** Cost is
+  reported per assigned task as well as per solved task, utility charges failed
+  attempts, and every shared task contributes to the paired cost metric; an
+  `exclude` fix that is already an ancestor of the task's base commit is refused
+  as a leak (with an explicit warning when git cannot answer).
+
+Next gates, deliberately not started here: a unified retrieval deadline and
+layered retrieval router (`L0` session memory → `L1` pages → `L2` recall → `L3`
+reflect) before any online policy changes; MemoryView/DecisionTrace structures
+before policy learning; Fact Registry and validators only after P3 shows
+pollution harm. The existing P1/P2 runs still decide whether any of that is worth
+building — v0.23 only makes their evidence harder to fake.
 
 The one-line summary: **Hindsight stores memory, the tuner governs memory,
 Budgeted View improves information per token, and real task A/B runs decide what

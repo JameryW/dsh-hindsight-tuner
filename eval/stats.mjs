@@ -90,6 +90,27 @@ function isZeroPrices(prices) {
   return PRICE_KEYS.every((key) => prices[key] === 0)
 }
 
+/**
+ * Unit of the cost numbers this module reports.
+ *
+ * `costOfRow` prices tokens in USD only when the supplied table has at least one
+ * non-zero price. When no table is supplied — or every price is zero, which is
+ * the encoding of "no price file / no `--prices`" downstream — cost is the
+ * row's total token count, so the honest unit is `'tokens'`; labelling that
+ * proxy as USD would hide the unit from every reader of the report. A table with
+ * at least one non-zero price yields `'usd'`.
+ */
+function costUnitOfPrices(prices) {
+  if (prices === null || prices === undefined) return 'tokens'
+  try {
+    return isZeroPrices(normalizePrices(prices)) ? 'tokens' : 'usd'
+  } catch {
+    // Only reachable from an empty-rows summary, which historically ignored
+    // invalid prices; the non-empty path still throws from its own validation.
+    return 'tokens'
+  }
+}
+
 function usageOf(row) {
   const raw = row && row.usage
   if (raw === null || raw === undefined) return null
@@ -245,9 +266,35 @@ function isIncompleteRun(run) {
  *
  * `tokens` is the mean total tokens per run (failed runs included);
  * `tokensPerSuccess` is total tokens divided by solved runs. `costPerSolved`
- * is total cost divided by solved runs (null when nothing was solved).
+ * is total cost divided by solved runs (null when nothing was solved): it is
+ * kept for compatibility, but it is biased against an arm that solves nothing,
+ * because that arm's spend gets no denominator and the task silently drops out
+ * of a paired cost comparison.
+ *
+ * `costPerAssigned` fixes that denominator: total cost divided by every run of
+ * the arm (failed and incomplete runs included), so a zero-success arm still has
+ * a defined, comparable cost, and null only when no row carries cost data.
+ * `costUnit` names the unit of both cost fields: `'usd'` when the supplied price
+ * table has at least one non-zero price, else `'tokens'` (see `costOfRow`: a
+ * zero price table makes cost the row's token count, i.e. a token proxy).
+ *
+ * `utilityPerRun` is the mean over runs of `valuePerSolved * passed - runCost`,
+ * where `runCost` is the summed cost of every attempt of that run, so failed
+ * attempts cost utility. It is null unless `options.valuePerSolved` is a finite
+ * number; a run contributes when at least one of its rows carries cost data (the
+ * sum of the available row costs).
+ *
+ * @param {object[]} rows attempt rows from exactly one arm
+ * @param {object} [prices] price table (see `costOfRow`); omitted means token proxy
+ * @param {{valuePerSolved?: number}} [options] optional analysis parameters
  */
-export function summarizeArm(rows, prices = undefined) {
+export function summarizeArm(rows, prices = undefined, options = {}) {
+  if (options === null || options === undefined) options = {}
+  if (typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('summarizeArm: options must be an object')
+  }
+  const valuePerSolved = Number.isFinite(options.valuePerSolved) ? options.valuePerSolved : null
+  const costUnit = costUnitOfPrices(prices)
   if (!Array.isArray(rows)) throw new TypeError('summarizeArm requires an array of attempt rows')
   if (rows.length === 0) {
     return {
@@ -259,6 +306,9 @@ export function summarizeArm(rows, prices = undefined) {
       firstAttemptSuccessRate: null,
       attemptsToSuccessMean: null,
       costPerSolved: null,
+      costPerAssigned: null,
+      costUnit,
+      utilityPerRun: null,
       tokens: null,
       tokensPerSuccess: null,
       durationP50Ms: null,
@@ -289,6 +339,7 @@ export function summarizeArm(rows, prices = undefined) {
   const successAttempts = []
   const runTokens = []
   const runDurations = []
+  const runUtilities = []
   let incomplete = 0
   const solvedTaskIds = new Set()
 
@@ -308,6 +359,16 @@ export function summarizeArm(rows, prices = undefined) {
     const durationsForRun = runPriced.map((entry) => entry.duration).filter((value) => value !== null)
     if (tokensForRun.length > 0) runTokens.push(sum(tokensForRun))
     if (durationsForRun.length > 0) runDurations.push(sum(durationsForRun))
+
+    // Utility is charged for all attempts of the run: a failed attempt is spend
+    // without a solved-task payoff, so it must reduce utility exactly like it
+    // reduces the arm's total cost (no post-hoc exclusion of failures).
+    if (valuePerSolved !== null) {
+      const costsForRun = runPriced.map((entry) => entry.cost).filter((value) => value !== null)
+      if (costsForRun.length > 0) {
+        runUtilities.push(valuePerSolved * (passRow ? 1 : 0) - sum(costsForRun))
+      }
+    }
   }
 
   const allTasks = new Set(rows.map((row) => row.taskId))
@@ -329,6 +390,12 @@ export function summarizeArm(rows, prices = undefined) {
     attemptsToSuccessMean: successAttempts.length > 0 ? round(mean(successAttempts), 2) : null,
     costPerSolved:
       solvedRuns.length > 0 && hasCostData ? round(totalCost / solvedRuns.length, 6) : null,
+    // The unbiased denominator: every run of the arm, solved or not. A zero
+    // success arm therefore still reports its spend instead of turning null (and
+    // silently disappearing from a paired cost comparison).
+    costPerAssigned: runs.length > 0 && hasCostData ? round(totalCost / runs.length, 6) : null,
+    costUnit,
+    utilityPerRun: runUtilities.length > 0 ? round(mean(runUtilities), 6) : null,
     tokens: hasTokenData && runTokens.length > 0 ? round(totalTokens / runTokens.length, 1) : null,
     tokensPerSuccess:
       solvedRuns.length > 0 && hasTokenData ? round(totalTokens / solvedRuns.length, 1) : null,
@@ -557,7 +624,8 @@ function bootstrapMetric(values, { bootstraps, seed, alpha, label, unit }) {
   }
 }
 
-function taskLevelStats(rows, prices) {
+function taskLevelStats(rows, prices, options = {}) {
+  const valuePerSolved = Number.isFinite(options.valuePerSolved) ? options.valuePerSolved : null
   const byTask = new Map()
   for (const row of rows) {
     let task = byTask.get(row.taskId)
@@ -581,17 +649,39 @@ function taskLevelStats(rows, prices) {
     const successRate = runs.length > 0 ? solved.length / runs.length : null
     let costTotal = 0
     let costSeen = false
+    const utilities = []
     for (const run of runs) {
+      let runCost = 0
+      let runCostSeen = false
       for (const row of run.rows) {
         const cost = rowCost(row, prices)
         if (cost !== null) {
           costTotal += cost
           costSeen = true
+          runCost += cost
+          runCostSeen = true
         }
+      }
+      // Same formula as summarizeArm: success value minus all attempts' spend.
+      if (valuePerSolved !== null && runCostSeen) {
+        utilities.push(valuePerSolved * (run.rows.some((row) => row.passed === true) ? 1 : 0) - runCost)
       }
     }
     const costPerSolved = costSeen && solved.length > 0 ? costTotal / solved.length : null
-    result.set(taskId, { taskId, attemptsMean, successRate, costPerSolved })
+    // costPerRun is defined for every task (solved or not), which is what makes
+    // the paired costPerAssigned metric immune to zero-success task selection.
+    const costPerRun = costSeen && runs.length > 0 ? costTotal / runs.length : null
+    const utility = utilities.length > 0 ? mean(utilities) : null
+    result.set(taskId, {
+      taskId,
+      attemptsMean,
+      successRate,
+      runs: runs.length,
+      costTotal: costSeen ? costTotal : null,
+      costPerRun,
+      costPerSolved,
+      utility,
+    })
   }
   return result
 }
@@ -615,6 +705,13 @@ function singleArmName(rows, label) {
  * Per-task values are computed with all repeats of that task kept together,
  * then tasks are resampled with replacement `bootstraps` times (task-cluster
  * bootstrap). Metrics with fewer than one defined pair report n=0/null.
+ *
+ * Cost is reported twice: `costPerSolved` is the historical solved-task-only
+ * metric (tasks where one arm solved nothing drop out, so it keeps its exact
+ * previous values), and `costPerAssigned` uses each task's cost per run, which
+ * is defined for every task — including tasks neither arm solved. `utility` is
+ * the paired difference of per-task `valuePerSolved * success - cost` and is
+ * only defined when `options.valuePerSolved` is a finite number.
  */
 export function pairedComparison(rowsA, rowsB, options = {}) {
   if (!Array.isArray(rowsA) || !Array.isArray(rowsB)) {
@@ -624,6 +721,13 @@ export function pairedComparison(rowsA, rowsB, options = {}) {
   rowsB.forEach((row) => assertRowShape(row, 'pairedComparison(rowsB)'))
 
   const { seed = 20260101, bootstraps = 4000, alpha = 0.05, prices = null } = options
+  const valuePerSolved =
+    options.valuePerSolved === null || options.valuePerSolved === undefined ? null : options.valuePerSolved
+  if (valuePerSolved !== null && !Number.isFinite(valuePerSolved)) {
+    throw new TypeError(
+      `pairedComparison: valuePerSolved must be a finite number (got ${JSON.stringify(options.valuePerSolved)})`,
+    )
+  }
   if (!Number.isInteger(bootstraps) || bootstraps < 1) {
     throw new TypeError(`pairedComparison: bootstraps must be an integer >= 1 (got ${JSON.stringify(bootstraps)})`)
   }
@@ -633,19 +737,31 @@ export function pairedComparison(rowsA, rowsB, options = {}) {
   if (!Number.isFinite(seed)) throw new TypeError('pairedComparison: seed must be a finite number')
 
   const priceTable = prices === null || prices === undefined ? null : normalizePrices(prices)
+  // Same unit rule as summarizeArm: an all-zero table is costOfRow's token proxy.
+  const comparisonCostUnit = priceTable !== null && !isZeroPrices(priceTable) ? 'usd' : 'tokens'
   const armA = singleArmName(rowsA, 'rowsA')
   const armB = singleArmName(rowsB, 'rowsB')
-  const statsA = taskLevelStats(rowsA, priceTable)
-  const statsB = taskLevelStats(rowsB, priceTable)
+  const statsA = taskLevelStats(rowsA, priceTable, { valuePerSolved })
+  const statsB = taskLevelStats(rowsB, priceTable, { valuePerSolved })
   const sharedTasks = [...statsA.keys()].filter((taskId) => statsB.has(taskId)).sort()
   const pairs = sharedTasks.map((taskId) => ({ taskId, a: statsA.get(taskId), b: statsB.get(taskId) }))
 
   const costValues = []
+  const costAssignedValues = []
+  const utilityValues = []
   const attemptValues = []
   const successValues = []
   for (const pair of pairs) {
     if (pair.a.costPerSolved !== null && pair.b.costPerSolved !== null) {
       costValues.push(pair.b.costPerSolved - pair.a.costPerSolved)
+    }
+    // costPerRun is defined for zero-success tasks too, so these pairs cover
+    // every shared task that carries cost data — no silent solved-task selection.
+    if (pair.a.costPerRun !== null && pair.b.costPerRun !== null) {
+      costAssignedValues.push(pair.b.costPerRun - pair.a.costPerRun)
+    }
+    if (pair.a.utility !== null && pair.b.utility !== null) {
+      utilityValues.push(pair.b.utility - pair.a.utility)
     }
     if (pair.a.attemptsMean !== null && pair.b.attemptsMean !== null) {
       attemptValues.push(pair.b.attemptsMean - pair.a.attemptsMean)
@@ -654,6 +770,16 @@ export function pairedComparison(rowsA, rowsB, options = {}) {
       successValues.push(pair.b.successRate - pair.a.successRate)
     }
   }
+
+  // Unbiased cost metric: every shared task with cost data contributes,
+  // including tasks where one arm (or both) solved nothing.
+  const costPerAssignedMetric = bootstrapMetric(costAssignedValues, {
+    bootstraps,
+    seed: (seed + 2) >>> 0,
+    alpha,
+    label: 'cost per assigned task (all shared tasks)',
+    unit: comparisonCostUnit === 'usd' ? 'USD' : 'tokens',
+  })
 
   return {
     seed: seed >>> 0,
@@ -664,13 +790,29 @@ export function pairedComparison(rowsA, rowsB, options = {}) {
     armTreatment: armB,
     nTasks: pairs.length,
     tasks: pairs.map((pair) => pair.taskId),
+    // Unit shared by the cost metrics: 'usd' for a non-zero price table, else
+    // 'tokens' (cost is the row's token count, i.e. the token proxy).
+    costUnit: comparisonCostUnit,
+    valuePerSolved,
     metrics: {
+      // Backward-compatible solved-task-only metric: its values are unchanged.
       costPerSolved: bootstrapMetric(costValues, {
         bootstraps,
         seed,
         alpha,
-        label: 'cost per solved node',
+        label: 'cost per solved task (solved tasks only)',
         unit: 'USD',
+      }),
+      costPerAssigned: costPerAssignedMetric,
+      // Alias for the roadmap's shorter spelling; same metric object so both
+      // names can never drift apart.
+      costAssigned: costPerAssignedMetric,
+      utility: bootstrapMetric(utilityValues, {
+        bootstraps,
+        seed: (seed + 3) >>> 0,
+        alpha,
+        label: 'utility per task (value × success − cost)',
+        unit: valuePerSolved === null ? 'utility' : comparisonCostUnit === 'usd' ? 'USD' : 'tokens',
       }),
       attempts: bootstrapMetric(attemptValues, {
         bootstraps,
@@ -942,6 +1084,8 @@ export function formatStatsReport(result) {
     'first',
     'att/success',
     'cost/solved',
+    'cost/assigned',
+    'utility',
     'tok/success',
     'p50ms',
     'p95ms',
@@ -956,6 +1100,8 @@ export function formatStatsReport(result) {
     formatPercent(summary.firstAttemptSuccessRate),
     formatNumber(summary.attemptsToSuccessMean, 2),
     formatCost(summary.costPerSolved),
+    formatCost(summary.costPerAssigned),
+    formatCost(summary.utilityPerRun),
     formatInteger(summary.tokensPerSuccess),
     formatInteger(summary.durationP50Ms),
     formatInteger(summary.durationP95Ms),
@@ -968,6 +1114,26 @@ export function formatStatsReport(result) {
     row.map((cell, column) => (column === 0 ? cell.padEnd(widths[column]) : cell.padStart(widths[column]))).join('  ')
   const lines = [renderRow(headers), renderRow(widths.map((width) => '-'.repeat(width)))]
   for (const row of tableRows) lines.push(renderRow(row))
+
+  // Make the cost unit explicit: without a non-zero price table, both cost
+  // columns are token counts, and a reader must not mistake them for dollars.
+  // The denominators are spelled out too, because `cost/solved` drops tasks an
+  // arm never solved while `cost/assigned` keeps every run.
+  const units = [...new Set(summaries.map((summary) => summary.costUnit).filter((unit) => unit === 'usd' || unit === 'tokens'))]
+  if (units.length > 0) {
+    const unit = units.length === 1 ? units[0] : `mixed (${units.join(', ')})`
+    const detail =
+      unit === 'usd'
+        ? 'price table supplied · cost/solved = solved runs only · cost/assigned = all runs (failed included)'
+        : unit === 'tokens'
+          ? 'no price table: cost is a token count, not money · cost/solved = solved runs only · cost/assigned = all runs'
+          : 'cost unit differs per arm; see each row'
+    lines.push(`cost unit: ${unit} (${detail})`)
+    const utilityAvailable = summaries.some((summary) => summary.utilityPerRun !== null)
+    if (!utilityAvailable) {
+      lines.push('utility: n/a (pass options.valuePerSolved to summarizeArm to compute V × success − cost)')
+    }
+  }
 
   if (completeness && typeof completeness === 'object') {
     if (completeness.ok) {

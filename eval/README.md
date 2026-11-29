@@ -11,6 +11,10 @@ What changed from the old per-arm aggregate harness:
 - the Hindsight **bank is fingerprinted** (Pages tree + stats) before/around a run;
 - statistics are **paired at the task level** with a task-cluster bootstrap and a
   preregistered primary comparison;
+- cost is compared with an **assigned-run** denominator (`costPerAssigned`,
+  every run) beside the historical solved-task-only cost, so an arm that solves
+  nothing cannot drop out of the cost comparison; utility `V × success − cost`
+  is reported when a task value is supplied;
 - failed, errored and timed-out runs are **never dropped**; structural gaps are
   reported through a completeness check;
 - deterministic `check` exit codes stay the **only** gate; an optional
@@ -145,9 +149,15 @@ and asserts that nothing resolves to `~/.dsh`.
   tasks it confirms; the same `baseSha` may not be recorded in both sets either,
   so the confirmation set also cannot be selected by the checkout it confirms.
 - `exclude` (optional): commit or PR references that must stay out of the task's
-  history; naming the starting commit there is refused.
+  history; naming the starting commit there is refused, and a hex-SHA entry that
+  is an **ancestor** of `baseSha` is refused too (the starting tree already
+  contains the fix). PR-style refs (`#123`, `PR-123`) and prose are not resolved
+  as commits. When git cannot answer the ancestry question the audit records an
+  additive `warnings` entry; call the API with `requireAncestry: true` to make
+  that fatal.
 - `baseSha` (optional): the expected pre-fix base commit, checked against
-  `asOf` and `exclude` when both are present.
+  `asOf`, `exclude` and — for hex-SHA excludes — git ancestry when `cwd` is
+  present.
 - `rubric` (optional): an LLM-as-a-Judge rubric for deliverables with no
   deterministic oracle. The deterministic `check` still decides pass/fail; the
   rubric score is advisory and is only computed when a judge is configured.
@@ -174,6 +184,14 @@ and asserts that nothing resolves to `~/.dsh`.
 Leak prevention is a harness error, not a warning: evidence that cannot show its
 own history cutoff is not evidence. The audit runs for `--dry-run` too, and the
 resolved rules are printed (or included in `--json`) as the `leakage` field.
+Starting from a commit that descends from the excluded fix is refused as well:
+for every hex-SHA `exclude` entry the audit asks
+`git -C <cwd> merge-base --is-ancestor <excludeSha> <baseSha>`. Exit 0 (yes) is
+a problem; exit 1 (no) is proof; anything else (git unavailable, unknown commit,
+timeout) is recorded in `warnings` next to `problems` — the `leakage` object
+gains a `warnings` array while `ok` still depends only on `problems`. Pass
+`requireAncestry: true` to `auditTaskLeakage`/`assertNoLeakage` (API option, not
+a CLI flag) to make an unanswerable ancestry check fatal.
 
 Tasks must be deterministic: no wall-clock, network or unseeded randomness
 dependence, and the check must be runnable in a fresh checkout.
@@ -339,6 +357,11 @@ Task sets are physically split and committed as templates
 | Integrity | completeness ok, bank fingerprint recorded | completeness ok, fingerprint verified in-run |
 | Category MIDR | — | local MIDR(A3-V|A1) <= 5% on `stale-trap` and `no-memory` (promotion only) |
 
+Cost gates still read `costPerSolved` (solved-task-only) so gate semantics do
+not change silently; the text report prints `cost/assigned` and `utility` beside
+it, and reviewers should read the assigned-run number when an arm has unsolved
+tasks.
+
 MIDR is the memory-induced degradation rate: with `y` the per-task success rate,
 `MIDR(M|B) = sum_i 1[y_B_i > y_M_i] * (y_B_i - y_M_i) / sum_i y_B_i` over shared
 confirmation tasks, i.e. the share of baseline-solved tasks the memory arm broke,
@@ -373,7 +396,9 @@ errors. CI should treat anything but `0` as "no promotion".
 `Cost per Solved Node` reflects real spend instead of raw tokens. Replace the
 four values with the model the agent actually runs; without a price file the
 cost unit is a token proxy and the P2 cost check still compares the same unit
-across arms.
+across arms. The report prints `cost unit: usd` when prices are supplied and
+`cost unit: tokens` otherwise, so a reader never has to guess which scale a cost
+column is on.
 
 ## Metrics
 
@@ -395,7 +420,30 @@ first pass. Attempt rows carry `passed`, `tokens`, `usage`, `durationMs`,
   the report as `costUnit`). Cache-token prices only apply when a price list is
   supplied, so the proxy stays on the same scale as the `tokens` metric. "Node"
   here means the solved unit task; the harness measures per solved run, not per
-  memory node.
+  memory node. This is the historical **solved-task-only** denominator and is
+  kept unchanged for backward compatibility: an arm that solves nothing gets
+  `null`, and a paired comparison drops tasks where either arm solved nothing.
+- **Cost per Assigned Run** – `costPerAssigned` = total cost of all attempts for
+  the arm divided by the number of runs (every `(task, arm, repeat)` cell,
+  failed/incomplete included); null only when no row carries cost data. The
+  denominator cannot be gamed by solving less: a zero-success arm still reports
+  its spend, and the paired `costPerAssigned` metric includes every shared task
+  with cost data. Prefer it when comparing spend across arms; cost per solved
+  node remains for continuity. The arm table prints both columns.
+- **Utility per run** – `utilityPerRun` = mean over runs of
+  `valuePerSolved * passed - runCost`, where `runCost` is the summed cost of
+  every attempt of that run (a failed attempt is spend without payoff, so it
+  reduces utility; a run with no cost data is skipped). It is `null` unless the
+  caller passes a finite `valuePerSolved` (V): the harness does not invent a
+  dollar value for a solved task. The field follows the cost unit (`costUnit`:
+  `usd`, or `tokens` for the token proxy), and
+  `pairedComparison(..., { valuePerSolved })` reports the paired utility
+  difference. With `V = 0` utility is simply `-cost`, a spend-only view.
+- **Cost unit** – `costUnit` is `'usd'` when the supplied price table has at
+  least one non-zero price, else `'tokens'`: an all-zero table is how
+  "no `--prices`" is encoded, and `costOfRow` then returns token counts, so the
+  report says tokens rather than mislabelling a proxy as money. The arm table
+  prints a `cost unit:` line with the two cost denominators spelled out.
 - **Tokens / tokens per success** – mean total tokens per run, and total tokens
   divided by solved runs.
 - **Duration p50/p95** – percentiles over per-run summed attempt durations.
@@ -534,11 +582,17 @@ name); keep it with the report so the advisory numbers are reproducible.
 
 ## Statistics
 
-`pairedComparison(rowsBaseline, rowsTreatment, {seed, bootstraps, alpha})`
+`pairedComparison(rowsBaseline, rowsTreatment, {seed, bootstraps, alpha, prices, valuePerSolved})`
 computes per-task values from **all repeats of that task kept together** (the
 cluster is the task), then differences `treatment − baseline` for:
 
-- cost per solved run (tasks where both arms have at least one solved run),
+- cost per solved run (`costPerSolved`, solved-task-only: historical key and
+  values kept unchanged; tasks where either arm solved nothing are excluded),
+- cost per assigned run (`costPerAssigned`, also exposed as `costAssigned` for
+  the roadmap's shorter spelling) over every shared task with cost data,
+  including tasks neither arm solved,
+- utility per task (`utility`: `valuePerSolved * success - cost`; only when the
+  caller supplies a finite `valuePerSolved`),
 - mean attempts per task,
 - success rate per task.
 
@@ -547,9 +601,17 @@ replacement 4000 times, take the observed mean difference, report the 95%
 percentile interval, and a two-sided bootstrap p-value
 (`2 * min(P(diff <= 0), P(diff >= 0))` with the usual `+1` correction). The RNG
 is mulberry32 seeded by `--seed`, so identical input and seed give identical
-numbers. `n` is the number of tasks contributing to that metric; when a task has
-no defined value (e.g. no solved run in one arm) it is excluded from that
-metric only, never silently from the report.
+numbers; the new metrics use the same scheme with deterministic seed offsets
+(+2 for `costPerAssigned`, +3 for `utility`), leaving the existing metrics
+byte-identical. `n` is the number of tasks contributing to that metric; when a
+task has no defined value (e.g. no solved run in one arm) it is excluded from
+that metric only, never silently from the report. `costPerSolved` is the one
+metric where that exclusion can bias the comparison: an arm that solves nothing
+loses all its cost evidence. `costPerAssigned` and `utility` define a value for
+every shared task with cost data, so a zero-success task stays in the
+comparison — use them when the question is "what did this arm cost / earn per
+task attempted", and cite `costPerSolved` only as the compatible historical
+view.
 
 There is no post-hoc exclusion: no "drop timeouts", no "drop the slow task", no
 switching the primary comparison. If the completeness check reports problems
@@ -598,12 +660,55 @@ name a page refresh as memory drift.
 Freeze one bank per experiment. Never compare arms measured on different banks.
 For A4/A5 use two separate experiments, each with its own frozen fingerprint.
 
+### Strict content snapshots (page bodies)
+
+The digest above proves the Pages **tree** and stats, not the page **content**:
+bodies are not part of the tree, so an edit that keeps the node count is
+invisible to it. `--strict-fingerprint` captures format
+`dsh-hindsight-tuner/bank-fingerprint-strict@1` instead: it walks the tree,
+fetches every body (`GET .../pages/<id>`, with the legacy `/knowledge-base`
+fallback on an unrouted 404), and records `pageHashes` (sha256 of CRLF-normalised
+content, never trimmed, sorted by page id), the tree and stats hashes, optional
+repository/history-cutoff/backend metadata, and a `rootHash` over the
+content-bearing fields. Coverage is explicit, not implied:
+
+- `coverage.pageBodies: "complete"` means every page body was read and hashed;
+  `"partial"` lists `coverage.unreadablePages` and marks the whole snapshot
+  `partial`. A partial capture can only reproduce the pages it could read — it is
+  never a complete frozen-bank proof.
+- `coverage.atomicFacts` stays `"unavailable"`: the backend exposes no atomic
+  fact or index export, so no digest here can prove facts or embeddings.
+- Strict verification re-captures and reports changed/added/removed pages by id,
+  path and hash (never body text). An expected-partial baseline verifies as
+  `label: "partial"`; a complete baseline that can no longer read every page
+  fails instead of being downgraded silently.
+- `--fingerprint-allow-partial` accepts a partial capture (warning + labelled
+  evidence) instead of aborting; without it an unreadable body is a hard error
+  naming the page.
+- `--strict-fingerprint` refuses a legacy tree+stats file passed to
+  `--verify-fingerprint`: that file cannot answer the page-content question.
+  Recapture once with `--fingerprint-out <file> --strict-fingerprint`.
+- Cost: strict capture is N sequential page requests, so use it for experiments
+  and audits, not the online path.
+
+```sh
+# capture strict before the run
+node eval/ab.mjs --tasks tasks.json --arms A3-V,A3-T --primary A3-V:A3-T --repeats 5 \
+  --fingerprint-out experiments/p2-bank-strict.json --strict-fingerprint
+# later runs must reproduce every page body, not just the tree
+node eval/ab.mjs --tasks tasks.json --arms A3-V,A3-T --primary A3-V:A3-T --repeats 5 \
+  --verify-fingerprint experiments/p2-bank-strict.json --strict-fingerprint
+```
+
 ## Reproducibility checklist
 
 Record with every reported result:
 
 1. **Worktree base SHA** – in `report.worktrees[]` (and the task cwd commits).
 2. **Bank fingerprint** – the sha256 and the fingerprint file; assert `bank.verified`.
+   With `--strict-fingerprint`, also record the format
+   (`bank-fingerprint-strict@1`), `bank.partial` and `bank.coverage` (a partial
+   snapshot is labelled evidence, not a complete frozen bank).
 3. **Arm env** – `report.arms[].env` (what was pinned on top of the task env).
 4. **Tuner settings, plugin version and config pin** – the report pins
    `experiment.plugin` (name/version), `experiment.bankId` and
@@ -636,11 +741,13 @@ Record with every reported result:
                rubric scoring ran) an advisory rubric result */ ],
   "runs": [ /* taskId, arm, repeat, passed, attempts, successAtAttempt,
                tokens, cost, durationMs */ ],
-  "metrics": { "A3": { /* summarizeArm fields, plus `rubric` advisory stats when
-                          rubric rows exist */ }, "A1": { ... } },
+  "metrics": { "A3": { /* summarizeArm fields (incl. costPerAssigned,
+                          costUnit, utilityPerRun), plus `rubric` advisory
+                          stats when rubric rows exist */ }, "A1": { ... } },
   "completeness": { "ok": true, "problems": [] },
   "leakage": { "ok": true, "checked": 12,
-               "sets": { "screening": 8, "confirmation": 4 }, "problems": [] },
+               "sets": { "screening": 8, "confirmation": 4 }, "problems": [],
+               "warnings": [] },
   "categories": { "ok": true, "strict": false, "total": 20,
                   "counts": { "convention": 5, "needle": 5, "stale-trap": 4,
                               "multi-turn": 3, "no-memory": 3 },
@@ -671,10 +778,11 @@ Record with every reported result:
 }
 ```
 
-Text reports contain the arm table, the preregistered paired comparison,
-completeness warnings, the explicit "failed, errored and timed-out runs are
-included in every rate and cost" line, the failed-run inventory, a task × arm
-solved/runs matrix, and — only when rubric scoring ran — a separate
+Text reports contain the arm table (with `cost/solved`, `cost/assigned` and
+`utility` columns plus a `cost unit:` line), the preregistered paired
+comparison, completeness warnings, the explicit "failed, errored and timed-out
+runs are included in every rate and cost" line, the failed-run inventory, a
+task × arm solved/runs matrix, and — only when rubric scoring ran — a separate
 `rubric scoring (ADVISORY …)` block that is explicitly not part of the gates,
 completeness or MIDR.
 
@@ -709,10 +817,20 @@ completeness or MIDR.
   same output differently across calls and models, and rubric results never feed
   the gates, MIDR or completeness. See
   [Optional rubric scoring](#optional-rubric-scoring-llm-as-a-judge-advisory).
-- **Leak audit proves the metadata, not the seeding.** `asOf`, `baseSha` and the
-  screening/confirmation split are asserted automatically, but whether only
-  pre-cutoff history was actually seeded into the bank is still an operator step:
-  the fingerprint freezes the resulting bank, it cannot tell how it was built.
+- **Cost is reported in two denominators.** `costPerSolved` keeps the historical
+  solved-task-only definition (null for an arm that solved nothing, and excluded
+  from the paired metric when either arm has no solved run); `costPerAssigned`
+  divides by all runs and is the fair comparison. Utility additionally needs a
+  caller-supplied `valuePerSolved`; the CLI does not choose one, so
+  `metrics[arm].utilityPerRun` is null in a plain `ab.mjs` report and the arm
+  table prints `utility: n/a`.
+- **Leak audit proves the metadata, not the seeding.** `asOf`, `baseSha`, the
+  excluded-fix ancestry check and the screening/confirmation split are asserted
+  automatically, but whether only pre-cutoff history was actually seeded into
+  the bank is still an operator step: the fingerprint freezes the resulting
+  bank, it cannot tell how it was built. An unanswerable ancestry check is only
+  a warning unless `requireAncestry: true` is passed, so a warning-free audit is
+  not proof that the base predates the fix.
 - **`state.json` drift is recorded, not fatal.** A run fails only when the tuner
   config file changes; `autoTune` bookkeeping in `state.json` is reported as
   `experiment.tuner.stateChanged` for review.
@@ -728,8 +846,8 @@ completeness or MIDR.
 | --- | --- |
 | `eval/worktree.mjs` | git worktree isolation: `repoRootOf`, `baseShaOf`, `createWorktree`, `verifyWorktree`, `disposeWorktree`, `resetWorktree`, `withWorktree` |
 | `eval/bank.mjs` | bank resolution, Pages tree/stats fingerprinting, fingerprint files, `verifyFingerprint`/`assertFrozen` |
-| `eval/stats.mjs` | attempt-row costs, `summarizeArm`, `assertComplete`, task-cluster `pairedComparison`, `formatStatsReport` |
-| `eval/leak.mjs` | leak-prevention audit: `asOf`/`baseSha` cutoff, `exclude` targets, screening/confirmation disjointness |
+| `eval/stats.mjs` | attempt-row costs, `summarizeArm` (incl. `costPerAssigned`/`costUnit`/`utilityPerRun`), `assertComplete`, task-cluster `pairedComparison` (incl. paired `costPerAssigned`/`utility`), `formatStatsReport` |
+| `eval/leak.mjs` | leak-prevention audit: `asOf`/`baseSha` cutoff, `exclude` targets, excluded-fix ancestry (`gitIsAncestor`), screening/confirmation disjointness |
 | `eval/rubric.mjs` | optional advisory rubric scoring: `normalizeRubric`, `rubricPrompt`, `parseJudgeReply`, `scoreRubric`, `createHttpJudge`, `summarizeRubric` |
 | `eval/harness.mjs` | attempts-aware `evaluate`, derived runs, `formatReport`, `writeReport` |
 | `eval/ab.mjs` | CLI: flags, task/arm loading, worktree + bank lifecycle, agent/check spawning, JSON report |
@@ -751,7 +869,11 @@ that `--reset-between-attempts` discards committed, staged, untracked and ignore
 state, starts local `node:http` fake banks to exercise fingerprint capture
 (including URL encoding and legacy fallback), drift detection and frozen
 verification, checks completeness/cost/bootstrap statistics against synthetic
-rows, drives the harness attempts loop with fake runners, and runs the real CLI
+rows (including a zero-success arm that stays in the paired `costPerAssigned`
+and `utility` metrics, and the `usd`/`tokens` cost unit), exercises the leak
+audit with an injected git-ancestry check (true/false/null/throwing, PR-style
+references skipped, warning vs `requireAncestry` problem), drives the harness
+attempts loop with fake runners, and runs the real CLI
 several times with `--dry-run` (text and JSON plans, unmet-requires refusal,
 report warning, rubric presence and `--no-rubric`) plus end-to-end runs against
 temporary repositories with fake agents and — for rubric scoring — local

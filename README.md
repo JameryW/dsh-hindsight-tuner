@@ -324,23 +324,68 @@ round number.
 never read as a successful recall. The raw per-event counts stay available in
 `activity.totals`/`recent`.
 
+## Durable writes
+
+Automatic session retention is durable by default. When a turn ends, the
+composed retain is written to
+`<DSH_HOME>/storages/dsh-hindsight-tuner/retention/<bank hash>/ops/` as one
+atomic operation file before the turn range counts as captured; the dispatcher
+then sends it from a per-bank queue. Nothing about that turn is lost if the
+process is killed, the daemon is asleep, or the first request times out:
+
+- the operation id is derived from the bank and the backend `document_id`s, so
+  re-deriving the same turn range after a crash maps onto the same file and the
+  same backend document instead of writing a duplicate memory;
+- `PENDING → DISPATCHING → ACCEPTED → APPLIED` is persisted at every step, with
+  `RETRY_WAIT` for transport failures (`timeout`, `408`, `429`, `5xx`, network)
+  and `DEAD_LETTER` for permanent `4xx` or exhausted retries;
+- `captureWatermark` moves only after the durable enqueue and `appliedWatermark`
+  only after the backend confirms, so a restart neither re-reads the same turn
+  range nor claims a write that has not landed;
+- on start the dispatcher scans every bank directory and finishes operations
+  left behind by a previous process; accepted async operations are reconciled
+  against the Hindsight operations endpoint;
+- the hook path performs no HTTP and never persists the API token — the token is
+  resolved from the operation's workspace at send time, so a rotation does not
+  require rewriting queued work;
+- an unwritable outbox (read-only scope, full disk) is not a silent drop: the
+  turn journals `retain_outbox_enqueue_failed` + `retain_outbox_fallback` and
+  falls back to the old in-process send.
+
+`flushRetains` waits only for work that is due now (bounded at 15 s) and never
+rejects; a future backoff is already durable and simply runs on the next
+process. `/hindsight retain` and the `hindsight_retain` tool keep their direct,
+user-visible call path. Two settings control the mechanism: `retainOutbox`
+(default `true`) and `retainOutboxMaxRetries` (default `5`); the journal also
+records `retain_outbox_retry`, `_ack`, `_applied`, `_dead_letter` and
+`_deferred` rows. Limits: two DSH processes can still send the same operation at
+once — correctness then rests on the stable backend `document_id` (state files are
+last-writer-wins) — and the operations endpoint is a debug window, not a durable
+audit log.
+
 ## A/B evaluation
 
 `eval/` is an experiment-grade, dependency-free harness: it runs each task in an
 isolated git worktree pinned to a recorded base SHA, gives each task up to
-`maxAttempts` attempts (every attempt is a row, failures are never dropped),
-fingerprints the Hindsight bank (`pages/tree` + memory-bearing `stats`, with the
-server's operation bookkeeping excluded so a background refresh does not count as
-drift) before the run, again
-before each new arm and once at the end (background consolidation must not
-change the memory mid-experiment; attempts also run with session retain off), and
-compares arms with a **preregistered primary** and a task-level paired
-bootstrap. Before any run it also audits leak prevention: with a memory arm,
-every task must declare `asOf` (the instant its history was frozen), a starting
-commit created after that cutoff is refused, a task may not start from a commit
-its `exclude` list names as the target fix, and the `screening`/`confirmation`
-sets may not reuse the same checkout and prompt — nor the same base commit, so
-the confirmation set cannot be selected by the checkout it confirms. The run is
+`maxAttempts` attempts (every attempt is a row, failures are never dropped), and
+fingerprints the Hindsight bank before the run, again before each new arm and
+once at the end (background consolidation must not change the memory
+mid-experiment; attempts also run with session retain off). The standard digest
+covers `pages/tree` + memory-bearing `stats` with the server's operation
+bookkeeping excluded so a background refresh does not count as drift; page
+bodies are not in that tree, so `--strict-fingerprint` additionally hashes every
+page body and reports explicit coverage (a partial capture is labelled partial,
+and atomic facts / index state stay `unavailable` — content-level evidence, not
+a full backend proof). It compares arms with a **preregistered primary** and a
+task-level paired bootstrap. Before any run it also audits leak prevention: with
+a memory arm, every task must declare `asOf` (the instant its history was
+frozen), a starting commit created after that cutoff is refused, a task may not
+start from a commit its `exclude` list names as the target fix — nor from a
+commit that already contains that fix (ancestry is checked with
+`git merge-base --is-ancestor`; an unanswerable check is a warning, never
+silent proof) — and the `screening`/`confirmation` sets may not reuse the same
+checkout and prompt, nor the same base commit, so the confirmation set cannot be
+selected by the checkout it confirms. The run is
 pinned to the plugin version and a sha256 of the tuner config; if `autoTune`
 rewrites that config mid-experiment the harness fails instead of comparing
 drifted arms. The report's `memory` block splits the paired cost into benefit,
@@ -349,7 +394,10 @@ versus one that came from distraction (regressions with no trim metadata), with
 the regressed task ids listed. It also reports **MIDR** (memory-induced
 degradation rate) and enforces a default 5% ceiling (`--midr-threshold`), plus
 warnings when tasks have no training/held-out split or cover only one agent
-family. The P1/P2 protocol enforces the promotion table in `eval/gates.mjs`:
+family. Cost is reported both per solved task (the historical gate denominator)
+and per **assigned** task (`costPerAssigned`, which keeps zero-success runs and
+is the paired cost metric), with `utility` when a value per solved task is
+supplied and `costUnit` making a token proxy distinguishable from USD. The P1/P2 protocol enforces the promotion table in `eval/gates.mjs`:
 MIDR against the protocol baseline and against the unbounded arm, success
 non-inferiority, attempts, cost per solved node (>=15% below the unbounded arm,
 <=1.05x truncation), completeness and a verified bank fingerprint, plus local
@@ -382,6 +430,15 @@ node eval/ab.mjs --tasks tasks.json --arms A3,A1 --primary A3:A1 --allow-unmet-r
 # a follow-up run must match the frozen bank, or it refuses to compare
 node eval/ab.mjs --tasks tasks.json --arms A3,A1 --primary A3:A1 --allow-unmet-requires --repeats 5 \
   --verify-fingerprint experiments/p1-bank.json
+
+# strict snapshot: hash every page body so an edit that keeps the page tree is caught
+node eval/ab.mjs --tasks tasks.json --arms A3-V,A3-T --primary A3-V:A3-T --repeats 5 \
+  --fingerprint-out experiments/p2-bank-strict.json --strict-fingerprint
+
+# if the backend cannot serve every body, accept and label the capture partial
+# (the report says partial; it is never recorded as a complete frozen bank)
+node eval/ab.mjs --tasks tasks.json --arms A3-V,A3-T --primary A3-V:A3-T --repeats 5 \
+  --fingerprint-out experiments/p2-bank-strict.json --strict-fingerprint --fingerprint-allow-partial
 
 # P1/P2 promotion gates: MIDR, non-inferiority, attempts, cost, integrity, risk categories
 node eval/gates.mjs --p1 experiments/p1-confirm.json --p2 experiments/p2-confirm.json \
@@ -635,6 +692,7 @@ node scripts/check-config-docs.mjs --write    # regenerate this table
 | `memoryLane` | `auto` | `auto` | `auto` runs the built-in engine unless `@vectorize-io/hindsight-coding-agents` is enabled; `builtin` forces it; `external` requires the external bundle; `off` disables memory governance. |
 | `builtinTools` | `auto` | `auto` | `auto` registers the native `hindsight_*` tools when the built-in lane is active; `true`/`false` override. |
 | `allowMemoryRetain` | `true` | `true` | Allow automatic session retention, `/hindsight retain`, and the `hindsight_retain` tool in built-in mode. |
+| `retainOutbox` | `true` | `true` | Queue session retains in a durable outbox before dispatch, so a process kill or HTTP timeout cannot silently drop a composed memory; `false` restores the in-process retain queue. |
 | `autoSeed` | `false` | `false` | Run background Git commit seeding when the built-in lane finds a cold or empty bank. |
 | `prewarmDaemon` | `false` | `true` | Start a stopped local daemon as soon as a session opens, so the first turn does not pay the 15-20 s cold-start cost. |
 | `pageTriggerType` | — | `cron` | Keep the seeded pages fresh: `cron` (needs `pageTriggerCron`), `threshold` (refresh after consolidation), `manual`/`none` (never auto-refresh). Mapped to Hindsight's `page_default_trigger` and the page's own `trigger`. |
@@ -684,6 +742,7 @@ node scripts/check-config-docs.mjs --write    # regenerate this table
 | `embedVersion` | — | — | Pinned `hindsight-embed` version used when launching a daemon. |
 | `embedPackagePath` | — | — | Path to a local `hindsight-embed` package used instead of a fetched one. |
 | `maxParallelRetains` | — | — | How many retain requests one session flush keeps in flight (1..64). |
+| `retainOutboxMaxRetries` | `5` | — | Delivery attempts before an unacknowledged or server-failed retain moves to the dead-letter state (1..20); the shared config value wins over the bundle row per bank. |
 | `pageRefreshEveryTurns` | — | — | Refresh page content every N turns (1..1000). |
 | `pageSearchLimit` | — | — | Maximum pages returned by one page search; `status` reports the limit binding when the observed page count reaches it. |
 | `seedLimit` | — | — | Maximum Git commits ingested by one seed (1..100000). |

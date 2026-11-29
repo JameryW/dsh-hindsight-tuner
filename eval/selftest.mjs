@@ -44,6 +44,7 @@ import {
   assertComplete,
   costOfRow,
   formatMemoryValue,
+  formatStatsReport,
   generalizationCheck,
   memoryGate,
   memoryValue,
@@ -93,7 +94,7 @@ const {
   verifyPinnedConfig,
   readPluginVersion,
 } = await import('./ab.mjs')
-import { armUsesMemory, auditTaskLeakage } from './leak.mjs'
+import { armUsesMemory, assertNoLeakage, auditTaskLeakage, gitIsAncestor } from './leak.mjs'
 import { TUNER_ENV_KEYS, normalizeConfig, parseTierEnv } from '../index.js'
 import { validateSettings } from '../lib/validate.js'
 
@@ -1277,6 +1278,126 @@ function statsChecks() {
     equal(first.nTasks, 3, 'only shared tasks are paired')
     deepEqual(first.metrics.costPerSolved, second.metrics.costPerSolved, 'deterministic bootstrap')
     equal(first.metrics.costPerSolved.meanDiff, -10, 'cost difference')
+  })
+
+  // Cost-integrity fixtures. A solves every task on attempt 2 at 100 tokens per
+  // attempt (200 per run). B solves only t3 but is much cheaper per attempt (10):
+  // B's spend on the zero-success tasks t1/t2 used to disappear from the paired
+  // cost comparison because `costPerSolved` divided only by solved runs.
+  const costTaskIds = ['t1', 't2', 't3']
+  const costRowsA = []
+  for (const taskId of costTaskIds) {
+    costRowsA.push(makeRow({ taskId, arm: 'A', attempt: 1, passed: false, tokens: 100 }))
+    costRowsA.push(makeRow({ taskId, arm: 'A', attempt: 2, passed: true, tokens: 100 }))
+  }
+  const costRowsB = []
+  for (const taskId of costTaskIds) {
+    const attempts = taskId === 't3' ? 1 : 3
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      costRowsB.push(makeRow({ taskId, arm: 'B', attempt, passed: taskId === 't3', tokens: 10 }))
+    }
+  }
+
+  check('summarizeArm reports cost per assigned run for a zero-success arm', () => {
+    const summaryA = summarizeArm(costRowsA)
+    const summaryB = summarizeArm(costRowsB)
+    equal(summaryA.costUnit, 'tokens', 'no price table means the token proxy unit')
+    equal(summaryA.costPerSolved, 200, 'A cost per solved still divides by solved runs')
+    equal(summaryA.costPerAssigned, 200, 'A cost per assigned divides by all runs')
+    equal(summaryB.tasks, 3, 'B is assigned all three tasks')
+    equal(summaryB.failedTasks, 2, 'B solved only t3')
+    equal(summaryB.costPerSolved, 70, 'B solved-task-only cost keeps the old denominator')
+    equal(summaryB.costPerAssigned, 23.333333, 'B cost per assigned counts every run, solved or not')
+    equal(
+      summarizeArm(costRowsB, { inputPerMTok: 1, outputPerMTok: 1, cacheReadPerMTok: 1, cacheWritePerMTok: 1 })
+        .costUnit,
+      'usd',
+      'a non-zero price table yields the USD unit',
+    )
+    equal(summarizeArm(costRowsB, ZERO_PRICES).costUnit, 'tokens', 'an all-zero table is the token proxy, not USD')
+    approx(
+      summarizeArm(costRowsB, undefined, { valuePerSolved: 100 }).utilityPerRun,
+      10,
+      1e-6,
+      'B utility charges failed attempts: (-30 - 30 + 90) / 3',
+    )
+    equal(summarizeArm(costRowsB).utilityPerRun, null, 'utility is null without valuePerSolved')
+    approx(
+      summarizeArm(costRowsB, undefined, { valuePerSolved: 0 }).utilityPerRun,
+      -23.333333,
+      1e-6,
+      'value 0 charges the whole spend, including failed attempts',
+    )
+    const empty = summarizeArm([])
+    equal(empty.costPerAssigned, null, 'an empty arm has no cost per assigned')
+    equal(empty.costUnit, 'tokens', 'an empty arm still names its unit')
+    equal(empty.utilityPerRun, null, 'an empty arm has no utility')
+  })
+
+  check('pairedComparison keeps zero-success tasks in cost/assigned and utility', () => {
+    const comparison = pairedComparison(costRowsA, costRowsB, { seed: 7, bootstraps: 500, valuePerSolved: 100 })
+    equal(comparison.nTasks, 3, 'all shared tasks paired')
+    equal(comparison.costUnit, 'tokens', 'cost unit comes from the absent price table')
+    equal(comparison.metrics.costPerSolved.n, 1, 'solved-only cost keeps the historical n=1 denominator')
+    equal(comparison.metrics.costPerSolved.meanDiff, -190, 'solved-only cost difference is unchanged')
+    equal(comparison.metrics.costPerAssigned.n, 3, 'cost/assigned pairs every task, including zero-success tasks')
+    approx(comparison.metrics.costPerAssigned.meanDiff, -176.666667, 1e-6, 'B is cheaper per assigned run')
+    equal(comparison.metrics.costPerAssigned.signs.negative, 3, 'every task favours the cheaper arm on assigned cost')
+    equal(
+      comparison.metrics.costAssigned,
+      comparison.metrics.costPerAssigned,
+      'the roadmap spelling costAssigned aliases the same metric object',
+    )
+    equal(comparison.metrics.utility.n, 3, 'utility pairs every task')
+    approx(comparison.metrics.utility.meanDiff, 110, 1e-6, 'utility difference: mean(70, 70, 190)')
+    equal(comparison.valuePerSolved, 100, 'value is recorded on the comparison')
+    const noValue = pairedComparison(costRowsA, costRowsB, { seed: 7, bootstraps: 500 })
+    equal(noValue.metrics.utility.n, 0, 'utility is unavailable without a success value')
+    equal(noValue.metrics.utility.meanDiff, null, 'no utility value is invented')
+    equal(noValue.metrics.costPerAssigned.n, 3, 'cost/assigned needs no success value')
+    throws(
+      () => pairedComparison(costRowsA, costRowsB, { valuePerSolved: 'lots' }),
+      'valuePerSolved',
+      'an invalid success value is rejected',
+    )
+  })
+
+  check('pairedComparison keeps a zero-success arm in the cost comparison', () => {
+    // The roadmap case: A solves one task and one not; B solves nothing but
+    // spends less per attempt. The solved-task-only metric has no pair at all
+    // (B has no solved run anywhere) while cost/assigned still compares both
+    // tasks, so B's lower spend is visible instead of silently dropped.
+    const oneSolved = [
+      makeRow({ taskId: 's1', arm: 'A', attempt: 1, passed: false, tokens: 100 }),
+      makeRow({ taskId: 's1', arm: 'A', attempt: 2, passed: true, tokens: 100 }),
+      makeRow({ taskId: 's2', arm: 'A', attempt: 1, passed: false, tokens: 100 }),
+    ]
+    const noneSolvedCheaper = [
+      makeRow({ taskId: 's1', arm: 'B', attempt: 1, passed: false, tokens: 10 }),
+      makeRow({ taskId: 's2', arm: 'B', attempt: 1, passed: false, tokens: 10 }),
+    ]
+    const comparison = pairedComparison(oneSolved, noneSolvedCheaper, { seed: 3, bootstraps: 200 })
+    equal(comparison.metrics.costPerSolved.n, 0, 'no solved-run cost pair when the treatment solved nothing')
+    equal(comparison.metrics.costPerAssigned.n, 2, 'assigned cost still pairs both tasks')
+    approx(comparison.metrics.costPerAssigned.meanDiff, -140, 1e-6, 'B is cheaper per assigned run (mean of -190, -90)')
+  })
+
+  check('formatStatsReport shows cost/assigned, utility and the cost unit', () => {
+    const tokenReport = formatStatsReport([
+      summarizeArm(costRowsA, undefined, { valuePerSolved: 100 }),
+      summarizeArm(costRowsB, undefined, { valuePerSolved: 100 }),
+    ])
+    includes(tokenReport, 'cost/solved', 'solved-only cost column')
+    includes(tokenReport, 'cost/assigned', 'assigned cost column')
+    includes(tokenReport, 'utility', 'utility column')
+    includes(tokenReport, 'cost unit: tokens', 'the token-proxy unit is visible')
+    includes(tokenReport, '23.33', 'cost per assigned value is rendered')
+    includes(tokenReport, '10.00', 'utility value is rendered')
+    const usdReport = formatStatsReport([
+      summarizeArm(costRowsB, { inputPerMTok: 1, outputPerMTok: 1, cacheReadPerMTok: 1, cacheWritePerMTok: 1 }),
+    ])
+    includes(usdReport, 'cost unit: usd', 'the USD unit is visible')
+    includes(usdReport, 'utility: n/a', 'a missing success value is called out, not invented')
   })
 }
 
@@ -3525,6 +3646,111 @@ async function abChecks(repoDir, tempRoot) {
       if (prevPath === undefined) delete process.env.PATH
       else process.env.PATH = prevPath
     }
+  })
+
+  // Leak ancestry (roadmap PR-04): naming the fix commit is not the only leak —
+  // starting from a commit that already DESCENDS FROM it means the fix is
+  // already in the starting tree. `isAncestor` is injectable, so these checks
+  // stay offline and need no real repository.
+  const leakFix = 'a'.repeat(40)
+  const leakBase = 'f'.repeat(40)
+  const leakTask = (overrides = {}) => ({
+    id: 'ancestry',
+    prompt: 'fix the leak',
+    cwd: repoDir,
+    baseSha: leakBase,
+    exclude: [leakFix],
+    ...overrides,
+  })
+
+  check('leak audit rejects a base commit that already contains an excluded fix', () => {
+    const calls = []
+    const audit = auditTaskLeakage([leakTask()], {
+      isAncestor: (cwd, ancestor, descendant) => {
+        calls.push([cwd, ancestor, descendant])
+        return true
+      },
+    })
+    equal(audit.ok, false, 'an ancestry hit is fatal')
+    includes(audit.problems.join('\n'), 'already contains exclude commit', 'problem explains the ancestor rule')
+    includes(audit.problems.join('\n'), 'pick the pre-fix base commit', 'problem names the remedy')
+    deepEqual(calls, [[repoDir, leakFix, leakBase]], 'isAncestor receives the excluded fix first, then the base')
+    deepEqual(audit.warnings, [], 'a definite hit is not downgraded to a warning')
+  })
+
+  check('leak audit accepts a pre-fix base and warns when ancestry cannot be answered', () => {
+    const clean = auditTaskLeakage([leakTask()], { isAncestor: () => false })
+    equal(clean.ok, true, 'a pre-fix base is accepted')
+    deepEqual(clean.warnings, [], 'no warning when the ancestry is answered')
+
+    const unknown = auditTaskLeakage([leakTask()], { isAncestor: () => null })
+    equal(unknown.ok, true, 'unknown ancestry is not fatal by default')
+    equal(unknown.warnings.length, 1, 'unknown ancestry is recorded once')
+    includes(unknown.warnings[0], 'could not verify', 'the warning says the check could not answer')
+
+    const throwing = auditTaskLeakage([leakTask()], {
+      isAncestor: () => {
+        throw new Error('git exploded')
+      },
+    })
+    equal(throwing.ok, true, 'a throwing ancestry check is unknown, not a harness crash')
+    equal(throwing.warnings.length, 1, 'a throw becomes the same warning')
+
+    const strict = auditTaskLeakage([leakTask()], { isAncestor: () => null, requireAncestry: true })
+    equal(strict.ok, false, 'requireAncestry promotes an unanswerable check to a problem')
+    includes(strict.problems.join('\n'), 'could not verify', 'the strict problem names the missing proof')
+    deepEqual(strict.warnings, [], 'the promoted finding is not duplicated as a warning')
+  })
+
+  check('assertNoLeakage throws only on problems and attaches the audit', () => {
+    const warned = assertNoLeakage([leakTask()], { isAncestor: () => null })
+    equal(warned.ok, true, 'warnings do not throw')
+    equal(warned.warnings.length, 1, 'the audit keeps the warning for reports')
+    const strictError = throws(
+      () => assertNoLeakage([leakTask()], { isAncestor: () => null, requireAncestry: true }),
+      'task leakage checks failed',
+      'a strict ancestry failure throws',
+    )
+    ok(strictError.audit && Array.isArray(strictError.audit.problems), 'the audit is attached to the error')
+    equal(strictError.audit.warnings.length, 0, 'the promoted warning is not also attached as a warning')
+    const leakError = throws(
+      () => assertNoLeakage([leakTask()], { isAncestor: () => true }),
+      'already contains exclude commit',
+      'an ancestry hit throws',
+    )
+    ok(leakError.audit && leakError.audit.ok === false, 'the attached audit records the failed rule')
+  })
+
+  check('leak audit skips PR-style references in the ancestry check', () => {
+    let calls = 0
+    const audit = auditTaskLeakage(
+      [leakTask({ exclude: ['#123', 'PR-123', 'the convention-migration commit'] })],
+      {
+        isAncestor: () => {
+          calls += 1
+          return true
+        },
+      },
+    )
+    equal(calls, 0, 'a PR/prose reference is not resolved as a commit')
+    equal(audit.ok, true, 'no ancestry problem is invented for non-SHA references')
+    equal(audit.warnings.length, 0, 'non-SHA references are skipped, not warned about')
+  })
+
+  check('gitIsAncestor answers real ancestry and leaves unknown revisions unknown', () => {
+    const headSha = git(repoDir, ['rev-parse', 'HEAD']).trim()
+    const parentSha = git(repoDir, ['rev-parse', 'HEAD~1']).trim()
+    equal(gitIsAncestor(repoDir, parentSha, headSha), true, 'the parent is an ancestor of HEAD')
+    equal(gitIsAncestor(repoDir, headSha, parentSha), false, 'HEAD is not an ancestor of its parent')
+    equal(gitIsAncestor(repoDir, headSha, headSha), true, 'a commit is its own ancestor')
+    equal(gitIsAncestor(repoDir, headSha.slice(0, 10), headSha), true, 'an abbreviated SHA resolves')
+    equal(gitIsAncestor(repoDir, leakFix, headSha), null, 'an unknown SHA is unknown, not false')
+    equal(gitIsAncestor(join(tempRoot, 'not-a-repo'), parentSha, headSha), null, 'a non-repository is unknown')
+    const real = auditTaskLeakage([
+      { id: 'real-ancestry', prompt: 'real', cwd: repoDir, baseSha: headSha, exclude: [parentSha] },
+    ])
+    equal(real.ok, false, 'the default git check rejects a base that contains the excluded fix')
+    includes(real.problems.join('\n'), 'already contains exclude commit', 'real git ancestry is a problem')
   })
 
   check('resolveAgentPreset and --agent-preset support zero-CLI providers and claude fallback', () => {

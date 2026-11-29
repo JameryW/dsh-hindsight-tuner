@@ -302,6 +302,12 @@ export function normalizeConfig(input, env = process.env) {
       ? 'auto'
       : (typeof raw.builtinTools === 'string' ? raw.builtinTools.toLowerCase() : raw.builtinTools),
     allowMemoryRetain: raw.allowMemoryRetain === undefined ? true : raw.allowMemoryRetain,
+    // Session retains are queued in a durable outbox before dispatch: a process
+    // kill or an HTTP timeout must not lose a memory that was already composed.
+    // `false` restores the pre-0.23 in-process queue (kept as an escape hatch for
+    // read-only homes and for A/B evidence that wants the old path).
+    retainOutbox: raw.retainOutbox === undefined ? true : raw.retainOutbox,
+    retainOutboxMaxRetries: raw.retainOutboxMaxRetries === undefined ? 5 : raw.retainOutboxMaxRetries,
     autoSeed: raw.autoSeed === undefined ? false : raw.autoSeed,
     // Seeded pages are only kept fresh when the bank carries a trigger. Let the
     // bundle row (or the shared config) name one; unset keeps the server default.
@@ -603,6 +609,8 @@ export function apply(ctx, rawConfig) {
   if (issueFields.has('memoryLane')) settings.memoryLane = 'auto'
   if (issueFields.has('builtinTools')) settings.builtinTools = 'auto'
   if (issueFields.has('allowMemoryRetain')) settings.allowMemoryRetain = true
+  if (issueFields.has('retainOutbox')) settings.retainOutbox = true
+  if (issueFields.has('retainOutboxMaxRetries')) settings.retainOutboxMaxRetries = 5
   if (issueFields.has('autoSeed')) settings.autoSeed = false
   settings.scenarioTiers = normalizeScenarioTiers(settings.scenarioTiers)
 
@@ -944,6 +952,12 @@ export function apply(ctx, rawConfig) {
     attachPreStep()
     if (agent?.session?.header?.origin === 'subagent') return
     ensureTuned().catch(() => {})
+    // First use of the built-in lane is also the moment to recover any retain
+    // operations a previous process left queued; it is idempotent and does no I/O
+    // unless the outbox already holds something.
+    if (resolveActiveLane(settings) === 'builtin') {
+      Promise.resolve(memoryLane.startRetentionRecovery()).catch(() => {})
+    }
     prewarmDaemon(agent)
   }
 
@@ -966,6 +980,9 @@ export function apply(ctx, rawConfig) {
     try { disposeSessionEnd?.() } catch { /* already gone */ }
     try { disposeDisposed?.() } catch { /* already gone */ }
     try { disposeDashboard?.() } catch { /* already gone */ }
+    // Cancel outbox retry timers; queued operations stay on disk for the next
+    // process. DSH shutdown must never wait on a network dispatch.
+    try { memoryLane.stopRetention() } catch { /* already gone */ }
     governor.dispose()
     flushJournal()
   })
