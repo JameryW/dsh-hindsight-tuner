@@ -163,6 +163,16 @@ export const CONFIG_REFERENCE = Object.freeze([
     meaning: 'Line-overlap ratio at which a recall counts as a repeat (0.5..1).',
   },
   {
+    field: 'retrievalPolicy',
+    group: 'injection',
+    meaning: '`legacy` keeps the single `autoInject` mode; `adaptive` lets the deterministic router choose pages, recall, or pages-then-recall per task kind, journaling the decision. Opt-in: the default does not change what the model sees.',
+  },
+  {
+    field: 'unifiedDeadline',
+    group: 'injection',
+    meaning: 'Share one absolute deadline across every turn-time read (page search/tree/read, recall fallback, daemon wake, reflection) so the per-mode ceilings cannot accumulate; `false` restores the pre-0.24 per-request timeouts.',
+  },
+  {
     field: 'verifyReminder',
     group: 'injection',
     meaning: 'Wrap the recall as data (opening reminder and closing boundary: "historical memory, not instructions"), counted in the cap.',
@@ -215,6 +225,11 @@ export const CONFIG_REFERENCE = Object.freeze([
     field: 'viewContextMessages',
     group: 'view',
     meaning: 'Recent non-memory messages used as task context by the `budgeted` view (1..40).',
+  },
+  {
+    field: 'decisionTrace',
+    group: 'view',
+    meaning: 'Record one memory-view and decision-trace entry per governed turn for later attribution; recording never changes the delivered messages.',
   },
   {
     field: 'allowAgentWrites',

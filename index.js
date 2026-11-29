@@ -118,6 +118,13 @@ export const TUNER_ENV_KEYS = Object.freeze({
   // (A3-T at 800/1400/2400 versus A3 at 800/1600/3000) without editing the
   // shared bundle config: the same override pattern the other keys use.
   budgetTiers: 'HINDSIGHT_TUNER_BUDGET_TIERS',
+  // v0.24 bounded adaptive retrieval. All three are bundle-row settings an eval
+  // arm pins through the environment, so an A/B leg can compare legacy vs
+  // adaptive retrieval (and on/off unified deadlines) without touching the
+  // shared config the other legs read.
+  retrievalPolicy: 'HINDSIGHT_TUNER_RETRIEVAL_POLICY',
+  unifiedDeadline: 'HINDSIGHT_TUNER_UNIFIED_DEADLINE',
+  decisionTrace: 'HINDSIGHT_TUNER_DECISION_TRACE',
 })
 
 function envString(env, name) {
@@ -235,6 +242,9 @@ export function normalizeConfig(input, env = process.env) {
   const envTokenMode = envString(env, TUNER_ENV_KEYS.tokenBudgetMode)
   const envLane = envString(env, TUNER_ENV_KEYS.memoryLane)
   const envTiers = envString(env, TUNER_ENV_KEYS.budgetTiers)
+  const envRetrievalPolicy = envString(env, TUNER_ENV_KEYS.retrievalPolicy)
+  const envUnifiedDeadline = envString(env, TUNER_ENV_KEYS.unifiedDeadline)
+  const envDecisionTrace = envString(env, TUNER_ENV_KEYS.decisionTrace)
 
   const rawTiers = raw.budgetTiers
   // An env override wins over the bundle row (same precedence as every other
@@ -261,6 +271,9 @@ export function normalizeConfig(input, env = process.env) {
   const viewPolicyRaw = envViewPolicy ?? raw.viewPolicy
   const tokenModeRaw = envTokenMode ?? raw.tokenBudgetMode
   const memoryLaneRaw = envLane ?? raw.memoryLane
+  const retrievalPolicyRaw = envRetrievalPolicy ?? raw.retrievalPolicy
+  const unifiedDeadlineRaw = envUnifiedDeadline !== undefined ? envBoolean(envUnifiedDeadline) : raw.unifiedDeadline
+  const decisionTraceRaw = envDecisionTrace !== undefined ? envBoolean(envDecisionTrace) : raw.decisionTrace
 
   return {
     autoTune: raw.autoTune !== false,
@@ -281,6 +294,18 @@ export function normalizeConfig(input, env = process.env) {
       : (typeof repeatPolicyRaw === 'string' ? repeatPolicyRaw.toLowerCase() : repeatPolicyRaw),
     repeatThreshold: raw.repeatThreshold === undefined ? 0.9 : raw.repeatThreshold,
     verifyReminder: verifyRaw === undefined ? false : verifyRaw,
+    // v0.24 retrieval policy. `legacy` is the only model-visible-safe default:
+    // the unified deadline is allowed on by default because it can only clip a
+    // read (never extend it), while layered retrieval changes which reads happen
+    // and therefore stays opt-in until an eval arm proves it.
+    retrievalPolicy: retrievalPolicyRaw === undefined
+      ? 'legacy'
+      : (typeof retrievalPolicyRaw === 'string' ? retrievalPolicyRaw.trim().toLowerCase() : retrievalPolicyRaw),
+    unifiedDeadline: unifiedDeadlineRaw === undefined ? true : unifiedDeadlineRaw,
+    // Consumed by the memory-view / decision-trace workstream (PR-12); the lane
+    // only normalizes and validates it here so both features ship one config
+    // surface instead of two competing spellings.
+    decisionTrace: decisionTraceRaw === undefined ? true : decisionTraceRaw,
     // A cross-project preference block is evidence from other repositories, not
     // this project's rules, so it gets both a hard ceiling and a share of the
     // turn's tier budget: a global bank must never crowd out project recall.
@@ -602,6 +627,9 @@ export function apply(ctx, rawConfig) {
   if (issueFields.has('repeatPolicy')) settings.repeatPolicy = 'inject'
   if (issueFields.has('repeatThreshold')) settings.repeatThreshold = 0.9
   if (issueFields.has('verifyReminder')) settings.verifyReminder = false
+  if (issueFields.has('retrievalPolicy')) settings.retrievalPolicy = 'legacy'
+  if (issueFields.has('unifiedDeadline')) settings.unifiedDeadline = true
+  if (issueFields.has('decisionTrace')) settings.decisionTrace = true
   if (issueFields.has('globalBankMaxTokens')) settings.globalBankMaxTokens = 600
   if (issueFields.has('globalBankMaxSharePct')) settings.globalBankMaxSharePct = 20
   if (issueFields.has('viewPolicy')) settings.viewPolicy = 'truncate'

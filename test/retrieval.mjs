@@ -1,0 +1,911 @@
+#!/usr/bin/env node
+/**
+ * Regression suite for v0.24 "Bounded Adaptive Retrieval" (roadmap PR-08 +
+ * PR-09).
+ *
+ * The two failures this file pins:
+ *   1. Every turn-time read used to carry its own relative timeout, so page
+ *      search + tree + page reads + recall fallback + daemon wake could add up
+ *      to several times the configured inject budget. `createDeadline` gives the
+ *      whole retrieval phase one absolute instant and clips every request
+ *      against it; this suite proves a slow server cannot overrun it, that a
+ *      retry cannot spend a second budget, and that a sequential second read is
+ *      cut off at the same absolute instant.
+ *   2. The built-in lane had one `autoInject` mode for the whole session. The
+ *      layered router (opt-in) chooses pages / recall / pages-then-recall from
+ *      the deterministic task classification; this suite pins the decision table
+ *      and drives real adaptive/wake/legacy reads through a mock Hindsight
+ *      server to prove the journal and the requests agree.
+ *
+ * Everything runs offline against a local `node:http` mock Hindsight server plus
+ * a scratch `DSH_HOME`/`HINDSIGHT_CONFIG`. No real daemon, no network, no LLM,
+ * Windows-safe (ephemeral loopback port, node:path, unref'd timers, no POSIX
+ * permissions).
+ *
+ * Coverage:
+ *   0. router decision table: task kind / firstTurn / explicit mode -> action,
+ *      reason, policyVersion, budget hints, clamping, determinism
+ *   1. deadline: remaining/elapsed/expired/timeoutFor, abort at the absolute
+ *      instant, parent-signal propagation, dispose safety, and a child process
+ *      proving the timer does not keep the process alive
+ *   2. http-client: DEADLINE normalization (status 0, wording, errorCode), the
+ *      legacy "timed out after Nms" wording, no retry after a deadline, retry
+ *      budget clipped by the deadline, and GET singleflight isolation
+ *   3. adaptive lane: debug prompt -> recall (never pages), first-turn hybrid ->
+ *      pages then recall fallback, edit prompt -> pages
+ *   4. bounded lane: slow server returns within the absolute budget with a
+ *      `retrieval_deadline` row; a sequential second read shares the deadline; a
+ *      transient retry and a daemon wake cannot extend it; legacy
+ *      `unifiedDeadline: false` keeps the old per-request timeouts
+ *   5. defaults/compat: `retrievalPolicy: legacy` is the default and changes
+ *      nothing model-visible; env `HINDSIGHT_TUNER_RETRIEVAL_POLICY` pins
+ *      adaptive; the three new config keys normalize/validate/default as
+ *      documented
+ *
+ * Zero dependencies. Run with `node test/retrieval.mjs`.
+ */
+
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { createServer } from 'node:http'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+import { createDeadline, DEFAULT_DEADLINE_LABEL } from '../lib/runtime/deadline.js'
+import {
+  HYBRID_RECALL_MIN_REMAINING_MS,
+  RETRIEVAL_POLICY_VERSION,
+  routeRetrieval,
+} from '../lib/retrieval/router.js'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const ROOT = dirname(HERE)
+const scratch = mkdtempSync(join(tmpdir(), 'dsh-hindsight-retrieval-'))
+const homeDir = join(scratch, 'home')
+const configPath = join(scratch, 'coding-agent.json')
+const workDir = join(scratch, 'workspace')
+const BANK = 'retrieval-bank'
+
+mkdirSync(workDir, { recursive: true })
+
+const ENV_KEYS = [
+  'DSH_HOME',
+  'HOME',
+  'USERPROFILE',
+  'HINDSIGHT_CONFIG',
+  'HINDSIGHT_API_URL',
+  'HINDSIGHT_API_TOKEN',
+  'HINDSIGHT_API_PORT',
+  'HINDSIGHT_BANK_ID',
+  'HINDSIGHT_AUTO_INJECT',
+  'HINDSIGHT_DISABLED',
+  'HINDSIGHT_RETAIN_SESSIONS',
+  'HINDSIGHT_DISABLE_HOOKS',
+  'HINDSIGHT_SERVER_MODE',
+  'HINDSIGHT_INJECT_TIMEOUT_MS',
+  'HINDSIGHT_RECALL_TIMEOUT_MS',
+  'HINDSIGHT_RECALL_TOOL_TIMEOUT_MS',
+  'HINDSIGHT_REFLECT_TIMEOUT_MS',
+  'HINDSIGHT_NO_DAEMON_SPAWN',
+  'HINDSIGHT_TUNER_VIEW_POLICY',
+  'HINDSIGHT_TUNER_BUDGET_POLICY',
+  'HINDSIGHT_TUNER_MAX_INJECT_TOKENS',
+  'HINDSIGHT_TUNER_TOKEN_MODE',
+  'HINDSIGHT_TUNER_REPEAT_POLICY',
+  'HINDSIGHT_TUNER_VERIFY_REMINDER',
+  'HINDSIGHT_TUNER_MEMORY_LANE',
+  'HINDSIGHT_TUNER_BUDGET_TIERS',
+  'HINDSIGHT_TUNER_RETRIEVAL_POLICY',
+  'HINDSIGHT_TUNER_UNIFIED_DEADLINE',
+  'HINDSIGHT_TUNER_DECISION_TRACE',
+  'DSH_PROFILE',
+  'DSH_PROFILE_DIR',
+  'DSH_WEB_URL',
+]
+const savedEnv = new Map(ENV_KEYS.map((key) => [key, process.env[key]]))
+
+// Isolate the environment BEFORE importing any plugin module, so the journal and
+// every scratch path land inside this test's temp directory. `HINDSIGHT_NO_
+// DAEMON_SPAWN` keeps the wake path from ever launching a real `hindsight-embed`.
+process.env.DSH_HOME = homeDir
+process.env.HINDSIGHT_CONFIG = configPath
+for (const key of ENV_KEYS) {
+  if (key === 'DSH_HOME' || key === 'HINDSIGHT_CONFIG') continue
+  delete process.env[key]
+}
+process.env.HINDSIGHT_NO_DAEMON_SPAWN = '1'
+
+const { createMemoryLane, retrievalPolicyFor, unifiedDeadlineFor } = await import('../lib/memory-lane.js')
+const { invalidatePagesCache, requestHindsight } = await import('../lib/http-client.js')
+const { normalizeConfig } = await import('../index.js')
+const { flushJournal } = await import('../lib/log.js')
+const { validateConfig, validateSettings } = await import('../lib/validate.js')
+
+// ---------------------------------------------------------------------------
+// Check harness (same shape as test/reliability.mjs)
+// ---------------------------------------------------------------------------
+
+let checks = 0
+
+async function check(name, body) {
+  try {
+    await body()
+    checks += 1
+    console.log(`ok   ${name}`)
+  } catch (error) {
+    console.error(`FAIL ${name}`)
+    cleanup()
+    throw error
+  }
+}
+
+/**
+ * Deterministic teardown. Defined as a hoisted function so a failed check can
+ * tear the mock server down before the rejection propagates (a still-listening
+ * server would otherwise keep the process alive and turn a clear failure into a
+ * hang). Safe to call twice.
+ */
+function cleanup() {
+  for (const timer of pendingTimers) clearTimeout(timer)
+  pendingTimers.clear()
+  for (const socket of sockets) {
+    try { socket.destroy() } catch { /* best effort */ }
+  }
+  sockets.clear()
+  try { server.close() } catch { /* already closed */ }
+  try { flushJournal() } catch { /* diagnostics only */ }
+  for (const [key, value] of savedEnv) {
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
+  try {
+    rmSync(scratch, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+  } catch {
+    // Best effort: the assertions already ran.
+  }
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** Resolve true when `signal` aborts, false when the timeout wins. */
+function waitForAbort(signal, timeoutMs = 2000) {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve(true)
+      return
+    }
+    let settled = false
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(value)
+    }
+    const timer = setTimeout(() => finish(false), timeoutMs)
+    signal.addEventListener('abort', () => finish(true), { once: true })
+  })
+}
+
+/** Run a tiny ESM program in a child process and prove it exits on its own. */
+function runNodeChild(script, timeoutMs = 8000) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
+    child.stdout.on('data', (chunk) => { stdout += chunk })
+    child.stderr.on('data', (chunk) => { stderr += chunk })
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL')
+      reject(new Error(`child did not exit within ${timeoutMs}ms; an un-unref'd deadline timer keeps the process alive. stdout: ${stdout.trim()} stderr: ${stderr.trim()}`))
+    }, timeoutMs)
+    child.once('error', (error) => {
+      clearTimeout(timer)
+      reject(error)
+    })
+    child.once('exit', (code, signal) => {
+      clearTimeout(timer)
+      resolve({ code, signal, stdout, stderr })
+    })
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Mock Hindsight server
+// ---------------------------------------------------------------------------
+
+const requests = []
+const sockets = new Set()
+const pendingTimers = new Set()
+let activeHandler = null
+
+function bankPath(suffix) {
+  return `/v1/default/banks/${BANK}${suffix}`
+}
+
+function sendJson(response, status, payload) {
+  if (response.writableEnded || response.destroyed) return
+  response.writeHead(status, { 'content-type': 'application/json' })
+  response.end(JSON.stringify(payload))
+}
+
+/** Respond after `ms`, tracked so the process can be cleaned up deterministically. */
+function later(ms, fn) {
+  const timer = setTimeout(() => {
+    pendingTimers.delete(timer)
+    try {
+      fn()
+    } catch {
+      // A response for a test that already finished; ignore.
+    }
+  }, ms)
+  pendingTimers.add(timer)
+  return timer
+}
+
+const server = createServer((request, response) => {
+  const url = new URL(request.url, 'http://127.0.0.1')
+  const chunks = []
+  request.on('data', (chunk) => chunks.push(chunk))
+  request.on('end', () => {
+    let body = null
+    const text = Buffer.concat(chunks).toString('utf8')
+    if (text) {
+      try {
+        body = JSON.parse(text)
+      } catch {
+        body = text
+      }
+    }
+    const entry = { method: request.method, path: url.pathname, query: url.search, body }
+    requests.push(entry)
+    const send = (status, payload) => sendJson(response, status, payload)
+    try {
+      if (typeof activeHandler === 'function') activeHandler(entry, send)
+      else send(404, { detail: 'Not Found' })
+    } catch (error) {
+      send(500, { detail: String(error?.message ?? error) })
+    }
+  })
+})
+server.on('connection', (socket) => {
+  sockets.add(socket)
+  socket.once('close', () => sockets.delete(socket))
+})
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+const { port: mockPort } = server.address()
+const baseUrl = `http://127.0.0.1:${mockPort}`
+
+function setHandler(handler) {
+  activeHandler = handler
+  requests.length = 0
+}
+
+function requestPaths() {
+  return requests.map((entry) => `${entry.method} ${entry.path}`)
+}
+
+function countRequests(method, suffix) {
+  return requests.filter((entry) => entry.method === method && entry.path.endsWith(suffix)).length
+}
+
+// ---------------------------------------------------------------------------
+// Config / lane helpers
+// ---------------------------------------------------------------------------
+
+const FACT_RESULTS = [
+  { id: 'm1', text: 'Pitfall: a per-request timeout does not bound the whole read.', type: 'fact' },
+  { id: 'm2', text: 'The lane must share one absolute deadline per turn.', type: 'observation' },
+]
+
+function writeConfig(overrides = {}) {
+  writeFileSync(configPath, JSON.stringify({
+    serverMode: 'self-hosted',
+    apiUrl: baseUrl,
+    bankId: BANK,
+    dynamicBankId: false,
+    autoInject: 'pages',
+    injectTimeoutMs: 7000,
+    pageSearchLimit: 5,
+    manageBankConfig: false,
+    autoSeed: false,
+    autoReflect: false,
+    retainSessions: false,
+    ...overrides,
+  }, null, 2))
+}
+
+function settingsFor(overrides = {}, env = {}) {
+  return normalizeConfig(overrides, env)
+}
+
+const legacySettings = () => settingsFor({}, {})
+const adaptiveSettings = () => settingsFor({}, { HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'adaptive' })
+
+function journalEntries() {
+  flushJournal()
+  try {
+    const text = readFileSync(join(homeDir, 'storages', 'dsh-hindsight-tuner', 'tuner.jsonl'), 'utf8')
+    return text.split('\n').filter((line) => line.trim()).map((line) => JSON.parse(line))
+  } catch {
+    return []
+  }
+}
+
+/** Journal rows emitted by this check (snapshot by length, because the file is append-only). */
+async function withJournal(body) {
+  const before = journalEntries().length
+  const result = await body()
+  return { result, rows: journalEntries().slice(before) }
+}
+
+function eventRow(rows, name) {
+  return rows.find((row) => row.event === name) ?? null
+}
+
+function recallHandler({ recallResults = FACT_RESULTS, recallDelay = 0 } = {}) {
+  return (entry, send) => {
+    if (entry.method === 'POST' && entry.path === bankPath('/memories/recall')) {
+      if (recallDelay > 0) {
+        later(recallDelay, () => send(200, { results: recallResults }))
+        return
+      }
+      send(200, { results: recallResults })
+      return
+    }
+    send(404, { detail: 'Not Found' })
+  }
+}
+
+function runLane(settings, { promptText, firstTurn = false, cwd = workDir } = {}) {
+  const lane = createMemoryLane(settings)
+  return lane.fetchTurnRecall({ cwd, promptText, firstTurn })
+}
+
+// ---------------------------------------------------------------------------
+// 0. Router decision table (pure)
+// ---------------------------------------------------------------------------
+
+await check('router table: task kind, first turn, and explicit modes choose the documented action', () => {
+  const base = { mode: 'pages', firstTurn: false, pageLimit: 7, recallMaxTokens: 1500, deadlineMs: 5000 }
+  const expected = [
+    { prompt: 'Debug the crash in lib/http-client.js', action: 'recall', reason: 'debug/failure prompt: recall atomic facts first', view: 'utility-ranked' },
+    { prompt: 'Implement the retry policy in lib/http-client.js', action: 'pages', reason: 'edit task: structured pages first', view: 'truncate' },
+    { prompt: 'Review the deadline handling in the lane', action: 'pages', reason: 'review task: structured pages first', view: 'truncate' },
+    { prompt: 'Why does the recall fallback time out?', action: 'pages', reason: 'question task: structured pages first', view: 'truncate' },
+    { prompt: 'hello there', action: 'pages', reason: 'no task signal: structured pages first', view: 'truncate' },
+  ]
+  for (const row of expected) {
+    const decision = routeRetrieval({ ...base, promptText: row.prompt })
+    assert.equal(decision.action, row.action, `${row.prompt} -> ${row.action}`)
+    assert.equal(decision.reason, row.reason)
+    assert.equal(decision.viewPolicy, row.view)
+    assert.equal(decision.budgetTokens, 1500)
+    assert.equal(decision.deadlineMs, 5000)
+    assert.equal(decision.pageLimit, 7)
+    assert.equal(decision.recallTopK, 6, '1500 tokens / 250 per hit')
+    assert.equal(decision.allowReflectionTool, false)
+    assert.equal(decision.policyVersion, RETRIEVAL_POLICY_VERSION)
+    assert.deepEqual(routeRetrieval({ ...base, promptText: row.prompt }), decision, 'deterministic')
+  }
+
+  const firstTurnDebug = routeRetrieval({ ...base, promptText: 'Debug the crash', firstTurn: true })
+  assert.equal(firstTurnDebug.action, 'hybrid', 'first turn outranks the task kind')
+  assert.equal(
+    firstTurnDebug.reason,
+    `first turn: pages first, recall fallback when pages is empty and at least ${HYBRID_RECALL_MIN_REMAINING_MS}ms remain`,
+  )
+  assert.equal(routeRetrieval({ ...base, promptText: 'hello', firstTurn: undefined, turn: 0 }).action, 'hybrid', 'turn 0 counts as the first turn when no explicit flag is given')
+  assert.equal(routeRetrieval({ ...base, promptText: 'hello', turn: 3 }).action, 'pages', 'a later turn is not first')
+
+  const none = routeRetrieval({ ...base, promptText: 'Debug the crash', mode: 'none' })
+  assert.equal(none.action, 'none', 'an explicit opt-out is never overridden')
+  assert.equal(none.budgetTokens, 0)
+  assert.equal(none.deadlineMs, 0)
+  assert.equal(none.pageLimit, 0)
+  assert.equal(none.recallTopK, 0)
+  assert.match(none.reason, /explicit opt-out/)
+
+  const reflect = routeRetrieval({ ...base, promptText: 'Debug the crash', mode: 'reflect' })
+  assert.equal(reflect.action, 'recall', 'reflect is represented as recall evidence')
+  assert.equal(reflect.budgetTokens, 0, 'the router does not budget a reflection it does not own')
+  assert.match(reflect.reason, /never auto-reflects/)
+
+  const clamped = routeRetrieval({ promptText: 'hello', pageLimit: 100, recallMaxTokens: 50, deadlineMs: -5 })
+  assert.equal(clamped.pageLimit, 25, 'page limit clamped to 25')
+  assert.equal(clamped.budgetTokens, 100, 'recall budget clamped to 100')
+  assert.equal(clamped.deadlineMs, 0, 'a negative/unknown deadline is 0')
+  assert.equal(routeRetrieval({ promptText: 'hello', pageLimit: 0 }).pageLimit, 5, 'invalid page limit falls back to 5')
+})
+
+// ---------------------------------------------------------------------------
+// 1. Deadline unit tests
+// ---------------------------------------------------------------------------
+
+await check('deadline: absolute arithmetic, timeoutFor clamping and interval fields', () => {
+  let nowMs = 10_000
+  const deadline = createDeadline(500, { label: 'unit', now: () => nowMs })
+  try {
+    assert.equal(deadline.budgetMs, 500)
+    assert.equal(deadline.label, 'unit')
+    assert.equal(deadline.startedAt, 10_000)
+    assert.equal(deadline.deadlineAt, 10_500)
+    assert.equal(deadline.remaining(), 500)
+    assert.equal(deadline.elapsed(), 0)
+    assert.equal(deadline.expired(), false)
+    assert.equal(deadline.timeoutFor(100), 100)
+    assert.equal(deadline.timeoutFor(5000), 500)
+    assert.equal(deadline.timeoutFor(), 500, 'no request ceiling means all remaining')
+    assert.equal(deadline.timeoutFor(0), 0)
+    assert.equal(deadline.timeoutFor(-10), 0)
+    nowMs = 10_300
+    assert.equal(deadline.remaining(), 200)
+    assert.equal(deadline.elapsed(), 300)
+    assert.equal(deadline.timeoutFor(1000), 200, 'clipped to the remaining budget')
+    nowMs = 10_500
+    assert.equal(deadline.remaining(), 0)
+    assert.equal(deadline.expired(), true)
+    assert.equal(deadline.timeoutFor(1000), 0)
+    nowMs = 10_700
+    assert.equal(deadline.remaining(), 0, 'never negative')
+    assert.equal(deadline.elapsed(), 700)
+  } finally {
+    deadline.dispose()
+  }
+  const fallback = createDeadline(100)
+  try {
+    assert.equal(fallback.label, DEFAULT_DEADLINE_LABEL)
+  } finally {
+    fallback.dispose()
+  }
+})
+
+await check('deadline: aborts at the absolute instant, never aborts from dispose, and is idempotent', async () => {
+  const abandoned = createDeadline(40)
+  abandoned.dispose()
+  abandoned.dispose()
+  assert.equal(abandoned.disposed, true)
+  await sleep(90)
+  assert.equal(abandoned.signal.aborted, false, 'dispose clears the timer instead of aborting')
+  assert.equal(abandoned.expired(), true, 'the clock still moved past it')
+
+  const armed = createDeadline(30)
+  const aborted = await waitForAbort(armed.signal, 2000)
+  assert.equal(aborted, true, 'the deadline aborts its own signal')
+  assert.equal(armed.abortCause, 'deadline')
+  armed.dispose()
+
+  const zero = createDeadline(0)
+  assert.equal(zero.expired(), true)
+  assert.equal(zero.signal.aborted, true, 'an empty budget is already over')
+  zero.dispose()
+  assert.doesNotThrow(() => createDeadline(-1).dispose())
+})
+
+await check('deadline: a parent signal propagates and dispose removes the listener', async () => {
+  const parent = new AbortController()
+  const deadline = createDeadline(10_000, { signal: parent.signal })
+  try {
+    assert.equal(deadline.signal.aborted, false)
+    parent.abort()
+    assert.equal(await waitForAbort(deadline.signal, 1000), true)
+    assert.equal(deadline.abortCause, 'parent')
+  } finally {
+    deadline.dispose()
+  }
+
+  const abortedParent = new AbortController()
+  abortedParent.abort()
+  const inherited = createDeadline(10_000, { signal: abortedParent.signal })
+  try {
+    assert.equal(inherited.signal.aborted, true, 'an already-aborted parent aborts immediately')
+    assert.equal(inherited.abortCause, 'parent')
+  } finally {
+    inherited.dispose()
+  }
+})
+
+await check('deadline: an armed timer does not keep the process alive (unref + child process)', async () => {
+  const deadlineUrl = pathToFileURL(join(ROOT, 'lib/runtime/deadline.js')).href
+  const startedAt = Date.now()
+  const child = await runNodeChild(
+    `import { createDeadline } from ${JSON.stringify(deadlineUrl)}\ncreateDeadline(60000)\nconsole.log('armed')`,
+    6000,
+  )
+  assert.equal(child.code, 0, `child exited cleanly (stderr: ${child.stderr.trim()})`)
+  assert.match(child.stdout, /armed/)
+  assert.ok(Date.now() - startedAt < 5000, 'a live 60s deadline must not delay process exit')
+})
+
+// ---------------------------------------------------------------------------
+// 2. HTTP client: deadline normalization, retry clipping, singleflight isolation
+// ---------------------------------------------------------------------------
+
+setHandler((entry, send) => {
+  if (entry.path === '/timeout-only') return later(1500, () => send(200, { ok: true }))
+  if (entry.path === '/deadline-abort') return later(1500, () => send(200, { ok: true }))
+  if (entry.path === '/retry-then-hang') {
+    const attempts = requests.filter((row) => row.path === '/retry-then-hang').length
+    if (attempts === 1) return send(502, { detail: 'bad gateway' })
+    return later(1500, () => send(200, { ok: true }))
+  }
+  if (entry.path === '/singleflight-shared') return later(150, () => send(200, { ok: true }))
+  if (entry.path === '/singleflight-deadlines') return later(300, () => send(200, { ok: true }))
+  send(404, { detail: 'Not Found' })
+})
+
+await check('http-client: expired deadline returns the normalized DEADLINE failure without a request', async () => {
+  requests.length = 0
+  const stale = createDeadline(0)
+  try {
+    const res = await requestHindsight({ apiUrl: baseUrl, path: '/deadline-abort', timeoutMs: 1000, deadline: stale })
+    assert.equal(res.ok, false)
+    assert.equal(res.status, 0)
+    assert.equal(res.errorCode, 'DEADLINE')
+    assert.equal(res.error, 'retrieval deadline exceeded after 0ms')
+    assert.equal(requests.length, 0, 'an already-expired deadline must not open a socket')
+  } finally {
+    stale.dispose()
+  }
+})
+
+await check('http-client: per-request timeout keeps the legacy wording (no errorCode leak)', async () => {
+  requests.length = 0
+  const res = await requestHindsight({ apiUrl: baseUrl, path: '/timeout-only', timeoutMs: 150 })
+  assert.equal(res.ok, false)
+  assert.equal(res.status, 0)
+  assert.equal(res.error, 'timed out after 150ms')
+  assert.equal(Object.hasOwn(res, 'errorCode'), false, 'existing callers see the byte-identical shape')
+})
+
+await check('http-client: a fired absolute deadline aborts in flight and does not retry', async () => {
+  requests.length = 0
+  const deadline = createDeadline(200)
+  try {
+    const startedAt = Date.now()
+    const res = await requestHindsight({ apiUrl: baseUrl, path: '/deadline-abort', timeoutMs: 5000, deadline })
+    const elapsed = Date.now() - startedAt
+    assert.equal(res.errorCode, 'DEADLINE')
+    assert.equal(res.error, 'retrieval deadline exceeded after 200ms')
+    assert.equal(res.status, 0)
+    assert.ok(elapsed <= 200 + 1200, `returned within budget + tolerance (got ${elapsed}ms)`)
+    assert.equal(requests.length, 1, 'a deadline failure is final: exactly one attempt')
+  } finally {
+    deadline.dispose()
+  }
+})
+
+await check('http-client: the transient retry budget is clipped by the absolute deadline', async () => {
+  requests.length = 0
+  // 1 s leaves CI scheduling ample room for the immediate 502 and the 50 ms
+  // retry delay while still being far below the server's 1.5 s hang, so the
+  // retry always starts and the second attempt is always deadline-bound.
+  const deadline = createDeadline(1000)
+  try {
+    const startedAt = Date.now()
+    const res = await requestHindsight({ apiUrl: baseUrl, path: '/retry-then-hang', timeoutMs: 5000, deadline })
+    const elapsed = Date.now() - startedAt
+    assert.equal(res.errorCode, 'DEADLINE')
+    assert.ok(elapsed <= 1000 + 1500, `the retry could not spend a second full budget (got ${elapsed}ms)`)
+    assert.equal(requests.length, 2, 'one transient retry was attempted, then the deadline stopped it')
+  } finally {
+    deadline.dispose()
+  }
+})
+
+await check('http-client: GET singleflight is skipped for cancellable reads but kept for plain reads', async () => {
+  // Plain GETs keep sharing one in-flight promise (pre-0.24 behaviour).
+  requests.length = 0
+  const plain = await Promise.all([
+    requestHindsight({ apiUrl: baseUrl, path: '/singleflight-shared', timeoutMs: 2000 }),
+    requestHindsight({ apiUrl: baseUrl, path: '/singleflight-shared', timeoutMs: 2000 }),
+  ])
+  assert.deepEqual(plain.map((res) => res.ok), [true, true])
+  assert.equal(countRequests('GET', '/singleflight-shared'), 1, 'plain duplicates share one request')
+
+  // Cancellable reads never share: the first caller's abort must not poison the
+  // second caller's turn, and the two have different budgets.
+  requests.length = 0
+  const short = createDeadline(100)
+  const long = createDeadline(3000)
+  try {
+    const [aborted, completed] = await Promise.all([
+      requestHindsight({ apiUrl: baseUrl, path: '/singleflight-deadlines', timeoutMs: 5000, deadline: short, retry: false }),
+      requestHindsight({ apiUrl: baseUrl, path: '/singleflight-deadlines', timeoutMs: 5000, deadline: long, retry: false }),
+    ])
+    assert.equal(aborted.errorCode, 'DEADLINE')
+    assert.equal(completed.ok, true, 'the second caller still gets its own result')
+    assert.equal(countRequests('GET', '/singleflight-deadlines'), 2, 'each budget owns its own request')
+  } finally {
+    short.dispose()
+    long.dispose()
+  }
+})
+
+// ---------------------------------------------------------------------------
+// 3./4. Lane integration: adaptive routing, bounded deadline, legacy compatibility
+// ---------------------------------------------------------------------------
+
+await check('adaptive lane: a debug prompt reads recall and never pages', async () => {
+  writeConfig({ autoInject: 'pages' })
+  invalidatePagesCache()
+  setHandler((entry, send) => {
+    if (entry.method === 'POST' && entry.path === bankPath('/memories/recall')) return send(200, { results: FACT_RESULTS })
+    if (entry.path === bankPath('/pages/search')) return send(500, { detail: 'pages must not be read for a debug prompt' })
+    send(404, { detail: 'Not Found' })
+  })
+  const { result: text, rows } = await withJournal(() => runLane(adaptiveSettings(), {
+    promptText: 'Debug the crash in lib/http-client.js',
+  }))
+  assert.match(text, /## Hindsight recalled memories/)
+  assert.match(text, /Pitfall: a per-request timeout does not bound the whole read\./)
+  assert.equal(countRequests('GET', '/pages/search'), 0, 'adaptive recall did not touch pages')
+  assert.equal(countRequests('POST', '/memories/recall'), 1)
+
+  const policy = eventRow(rows, 'retrieval_policy')
+  assert.ok(policy, 'the router decision is journaled')
+  assert.equal(policy.action, 'recall')
+  assert.equal(policy.reason, 'debug/failure prompt: recall atomic facts first')
+  assert.equal(policy.policyVersion, RETRIEVAL_POLICY_VERSION)
+  assert.equal(policy.budgetTokens, 2000)
+  assert.equal(policy.deadlineMs, 7000)
+  assert.equal(policy.mode, 'pages')
+  assert.ok(Number.isInteger(policy.elapsed))
+
+  const deadlineRow = eventRow(rows, 'retrieval_deadline')
+  assert.ok(deadlineRow, 'the absolute deadline is journaled')
+  assert.equal(deadlineRow.budget, 7000)
+  assert.equal(deadlineRow.source, 'pages')
+  assert.equal(deadlineRow.expired, false)
+  assert.equal(typeof deadlineRow.elapsed, 'number')
+})
+
+await check('adaptive lane: first turn is hybrid, pages first and recall only when pages is empty', async () => {
+  writeConfig({ autoInject: 'pages' })
+  invalidatePagesCache()
+  setHandler((entry, send) => {
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/search')) {
+      return send(200, { results: [{ id: 'p1', name: 'Budget rules', path: 'budget-rules', snippet: '' }] })
+    }
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/p1')) {
+      return send(200, { id: 'p1', name: 'Budget rules', content: '' })
+    }
+    if (entry.method === 'POST' && entry.path === bankPath('/memories/recall')) {
+      return send(200, { results: FACT_RESULTS })
+    }
+    send(404, { detail: 'Not Found' })
+  })
+  const { result: text, rows } = await withJournal(() => runLane(adaptiveSettings(), {
+    promptText: 'hello there, where do I start?',
+    firstTurn: true,
+  }))
+  assert.match(text, /## Hindsight recalled memories/, 'pages produced no text, so the recall fallback ran')
+  const order = requestPaths()
+  assert.equal(order[0], `GET ${bankPath('/pages/search')}`, 'pages are tried first')
+  assert.ok(order.indexOf(`POST ${bankPath('/memories/recall')}`) > order.indexOf(`GET ${bankPath('/pages/search')}`))
+
+  const policy = eventRow(rows, 'retrieval_policy')
+  assert.equal(policy.action, 'hybrid')
+  assert.equal(
+    policy.reason,
+    `first turn: pages first, recall fallback when pages is empty and at least ${HYBRID_RECALL_MIN_REMAINING_MS}ms remain`,
+  )
+  assert.equal(eventRow(rows, 'retrieval_deadline').budget, 7000)
+})
+
+await check('adaptive lane: an edit prompt reads pages (recall is not consulted)', async () => {
+  writeConfig({ autoInject: 'recall' })
+  invalidatePagesCache()
+  setHandler((entry, send) => {
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/search')) {
+      return send(200, { results: [{ id: 'p1', name: 'Budget rules', path: 'budget-rules', content: 'Pages rule: cap the recall.' }] })
+    }
+    if (entry.path === bankPath('/memories/recall')) return send(500, { detail: 'recall must not be read for an edit prompt' })
+    send(404, { detail: 'Not Found' })
+  })
+  const { result: text, rows } = await withJournal(() => runLane(adaptiveSettings(), {
+    promptText: 'Implement the retry policy in lib/http-client.js',
+  }))
+  assert.match(text, /## Budget rules \(pageId: p1\)/)
+  assert.match(text, /Pages rule: cap the recall\./)
+  assert.equal(countRequests('POST', '/memories/recall'), 0, 'adaptive pages action replaced the legacy recall mode')
+  assert.equal(eventRow(rows, 'retrieval_policy').action, 'pages')
+})
+
+await check('bounded lane: a slow server cannot overrun the absolute inject budget', async () => {
+  writeConfig({ autoInject: 'pages', injectTimeoutMs: 600 })
+  invalidatePagesCache()
+  setHandler((entry, send) => {
+    if (entry.path === bankPath('/pages/search')) return later(4000, () => send(200, { results: [] }))
+    send(404, { detail: 'Not Found' })
+  })
+  const { result: outcome, rows } = await withJournal(async () => {
+    const startedAt = Date.now()
+    const value = await runLane(legacySettings(), { promptText: 'hello there' })
+    return { value, elapsed: Date.now() - startedAt }
+  })
+  const elapsed = outcome.elapsed
+  assert.equal(outcome.value, null, 'a timed-out search injects nothing')
+  assert.ok(elapsed <= 600 + 1200, `lane returned within budget + tolerance (got ${elapsed}ms)`)
+  assert.ok(elapsed < 3000, `the 4s server response was never waited for (got ${elapsed}ms)`)
+
+  const deadlineRow = eventRow(rows, 'retrieval_deadline')
+  assert.equal(deadlineRow.budget, 600)
+  assert.equal(deadlineRow.source, 'pages')
+  assert.equal(deadlineRow.expired, true)
+  assert.ok(deadlineRow.elapsed <= 600 + 1200)
+  const failure = eventRow(rows, 'builtin_failed')
+  assert.ok(failure)
+  assert.match(failure.error, /retrieval deadline exceeded after 600ms/)
+})
+
+await check('bounded lane: one absolute deadline is shared by sequential search + tree reads', async () => {
+  writeConfig({ autoInject: 'pages', injectTimeoutMs: 600 })
+  invalidatePagesCache()
+  setHandler((entry, send) => {
+    if (entry.path === bankPath('/pages/search')) return later(450, () => send(200, { results: [] }))
+    if (entry.path === bankPath('/pages/tree')) return later(450, () => send(200, { roots: [] }))
+    send(404, { detail: 'Not Found' })
+  })
+  const startedAt = Date.now()
+  const value = await runLane(legacySettings(), { promptText: 'hello there' })
+  const elapsed = Date.now() - startedAt
+  assert.equal(value, null)
+  assert.equal(countRequests('GET', '/pages/search'), 1)
+  assert.equal(countRequests('GET', '/pages/tree'), 1, 'the tree read was attempted, then clipped')
+  // Two unclipped 450 ms reads would take >= 900 ms; the shared deadline cuts the
+  // second read at the 600 ms absolute instant.
+  assert.ok(elapsed <= 600 + 350, `sequential reads share one deadline (got ${elapsed}ms)`)
+  assert.ok(elapsed < 900, `the second read did not get its own full timeout (got ${elapsed}ms)`)
+})
+
+await check('bounded lane: a transient retry cannot extend the deadline', async () => {
+  writeConfig({ autoInject: 'pages', injectTimeoutMs: 700 })
+  invalidatePagesCache()
+  setHandler((entry, send) => {
+    if (entry.path !== bankPath('/pages/search')) return send(404, { detail: 'Not Found' })
+    const attempts = countRequests('GET', '/pages/search')
+    if (attempts === 1) return send(502, { detail: 'bad gateway' })
+    return later(4000, () => send(200, { results: [] }))
+  })
+  const startedAt = Date.now()
+  const value = await runLane(legacySettings(), { promptText: 'hello there' })
+  const elapsed = Date.now() - startedAt
+  assert.equal(value, null)
+  assert.equal(countRequests('GET', '/pages/search'), 2, 'one transient retry happened, then the deadline stopped it')
+  assert.ok(elapsed <= 700 + 1200, `the retry stayed inside the budget (got ${elapsed}ms)`)
+  assert.ok(elapsed < 3000)
+})
+
+await check('bounded lane: a daemon wake is skipped once the deadline is spent', async () => {
+  writeConfig({ serverMode: 'daemon', apiPort: mockPort, autoInject: 'pages', injectTimeoutMs: 700 })
+  invalidatePagesCache()
+  setHandler((entry, send) => {
+    if (entry.path === bankPath('/pages/search')) return later(4000, () => send(200, { results: [] }))
+    if (entry.path === '/health') return later(4000, () => send(200, { status: 'ok' }))
+    send(404, { detail: 'Not Found' })
+  })
+  const startedAt = Date.now()
+  const value = await runLane(legacySettings(), { promptText: 'hello there' })
+  const elapsed = Date.now() - startedAt
+  assert.equal(value, null)
+  assert.equal(countRequests('GET', '/health'), 0, 'no wake probe was spent after the deadline')
+  assert.ok(elapsed <= 700 + 1200, `the wake path did not extend the budget (got ${elapsed}ms)`)
+})
+
+await check('legacy lane: unifiedDeadline: false keeps the old per-request timeouts and journals nothing new', async () => {
+  writeConfig({ autoInject: 'pages', injectTimeoutMs: 500, unifiedDeadline: false })
+  invalidatePagesCache()
+  setHandler((entry, send) => {
+    if (entry.path === bankPath('/pages/search')) return later(3000, () => send(200, { results: [] }))
+    send(404, { detail: 'Not Found' })
+  })
+  const { result: outcome, rows } = await withJournal(async () => {
+    const startedAt = Date.now()
+    const value = await runLane(legacySettings(), { promptText: 'hello there' })
+    return { value, elapsed: Date.now() - startedAt }
+  })
+  assert.equal(outcome.value, null)
+  assert.equal(eventRow(rows, 'retrieval_deadline'), null, 'no absolute deadline exists when unified deadlines are off')
+  const failure = eventRow(rows, 'builtin_failed')
+  assert.match(failure.error, /timed out after 500ms/, 'the per-request timeout wording is preserved')
+  assert.ok(outcome.elapsed <= 500 + 1200)
+})
+
+await check('legacy lane: the default policy is legacy and keeps the single autoInject mode', async () => {
+  writeConfig({ autoInject: 'pages' })
+  invalidatePagesCache()
+  setHandler((entry, send) => {
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/search')) {
+      return send(200, { results: [{ id: 'p1', name: 'Budget rules', path: 'budget-rules', content: 'Pages rule: cap the recall.' }] })
+    }
+    if (entry.path === bankPath('/memories/recall')) return send(500, { detail: 'legacy pages mode must not recall' })
+    send(404, { detail: 'Not Found' })
+  })
+  const settings = legacySettings()
+  assert.equal(settings.retrievalPolicy, 'legacy', 'adaptive retrieval is opt-in')
+  const { result: text, rows } = await withJournal(() => runLane(settings, {
+    promptText: 'Debug the crash in lib/http-client.js',
+  }))
+  assert.match(text, /## Budget rules \(pageId: p1\)/, 'legacy pages mode is unchanged even for a debug prompt')
+  assert.equal(eventRow(rows, 'retrieval_policy'), null, 'no router decision is journaled in legacy mode')
+  assert.ok(eventRow(rows, 'retrieval_deadline'), 'the unified deadline still bounds the legacy mode')
+  assert.equal(countRequests('POST', '/memories/recall'), 0)
+})
+
+await check('env override pins the adaptive policy end-to-end', async () => {
+  writeConfig({ autoInject: 'pages' })
+  invalidatePagesCache()
+  setHandler(recallHandler())
+  process.env.HINDSIGHT_TUNER_RETRIEVAL_POLICY = 'adaptive'
+  try {
+    const settings = normalizeConfig({})
+    assert.equal(settings.retrievalPolicy, 'adaptive', 'HINDSIGHT_TUNER_RETRIEVAL_POLICY overrides the bundle default')
+    const { result: text, rows } = await withJournal(() => runLane(settings, {
+      promptText: 'Debug the crash in lib/http-client.js',
+    }))
+    assert.match(text, /## Hindsight recalled memories/)
+    assert.equal(eventRow(rows, 'retrieval_policy').action, 'recall')
+    assert.equal(countRequests('GET', '/pages/search'), 0)
+  } finally {
+    delete process.env.HINDSIGHT_TUNER_RETRIEVAL_POLICY
+  }
+})
+
+// ---------------------------------------------------------------------------
+// 5. Config surface
+// ---------------------------------------------------------------------------
+
+await check('config: v0.24 keys have the documented defaults, env overrides and validation', () => {
+  const base = normalizeConfig({}, {})
+  assert.equal(base.retrievalPolicy, 'legacy')
+  assert.equal(base.unifiedDeadline, true)
+  assert.equal(base.decisionTrace, true)
+
+  const env = normalizeConfig({}, {
+    HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'adaptive',
+    HINDSIGHT_TUNER_UNIFIED_DEADLINE: '0',
+    HINDSIGHT_TUNER_DECISION_TRACE: 'false',
+  })
+  assert.equal(env.retrievalPolicy, 'adaptive')
+  assert.equal(env.unifiedDeadline, false)
+  assert.equal(env.decisionTrace, false)
+
+  // A typo is reported rather than silently normalized, and apply() resets it.
+  const invalid = normalizeConfig({}, {
+    HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'sometimes',
+    HINDSIGHT_TUNER_UNIFIED_DEADLINE: 'maybe',
+    HINDSIGHT_TUNER_DECISION_TRACE: 'perhaps',
+  })
+  const issues = validateSettings(invalid).issues.map((issue) => issue.field)
+  for (const field of ['retrievalPolicy', 'unifiedDeadline', 'decisionTrace']) {
+    assert.ok(issues.includes(field), `${field} is validated`)
+  }
+
+  // The shared-config validator accepts the same keys.
+  assert.deepEqual(validateConfig({ retrievalPolicy: 'adaptive', unifiedDeadline: false, decisionTrace: false }), [])
+  assert.equal(validateConfig({ retrievalPolicy: 'nonsense' }).length, 1)
+  assert.equal(validateConfig({ unifiedDeadline: 'yes' }).length, 1)
+
+  // Layer precedence helpers: shared profile wins, bundle/env is the fallback.
+  assert.equal(retrievalPolicyFor({}, {}), 'legacy')
+  assert.equal(retrievalPolicyFor({ retrievalPolicy: 'adaptive' }, { retrievalPolicy: 'legacy' }), 'adaptive')
+  assert.equal(retrievalPolicyFor({ retrievalPolicy: 'broken' }, { retrievalPolicy: 'adaptive' }), 'adaptive')
+  assert.equal(unifiedDeadlineFor({}, {}), true)
+  assert.equal(unifiedDeadlineFor({}, { unifiedDeadline: false }), false)
+  assert.equal(unifiedDeadlineFor({ unifiedDeadline: false }, { unifiedDeadline: true }), false)
+})
+
+// ---------------------------------------------------------------------------
+// Cleanup
+// ---------------------------------------------------------------------------
+
+cleanup()
+console.log(`retrieval: ${checks} check groups passed`)
+console.log('retrieval: all checks passed')

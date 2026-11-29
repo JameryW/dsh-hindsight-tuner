@@ -49,6 +49,19 @@
         # not injected again (the earlier message is still in context).
         repeatPolicy: skip
         repeatThreshold: 0.9
+        # legacy: keep the single autoInject mode exactly as before. adaptive
+        # (opt-in experiment, gated on the P2-style eval) lets the deterministic
+        # router choose pages / recall / pages-then-recall per task kind.
+        retrievalPolicy: legacy
+        # One absolute deadline per turn-time read, so page search + tree + read
+        # + recall fallback + daemon wake cannot accumulate past the mode budget.
+        # It only clips reads, never extends them; false restores per-request
+        # timeouts.
+        unifiedDeadline: true
+        # Record one memory-view + decision-trace entry per governed turn for
+        # later attribution. Recording is record-only: delivered messages and
+        # governance decisions are unchanged.
+        decisionTrace: true
         # Keep the four seeded pages fresh. Hindsight skips a tick when nothing
         # changed, so a daily 03:00 UTC refresh costs one synthesis per changed
         # page per day instead of leaving every page stale forever.

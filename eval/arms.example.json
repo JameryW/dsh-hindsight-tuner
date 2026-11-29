@@ -47,9 +47,10 @@
       "arms": [
         "A3",
         "A3-T",
-        "A3-V"
+        "A3-V",
+        "A3-R"
       ],
-      "notes": "Preregistered primary comparison is A3-V vs A3-T (budgeted view vs truncation at the same ceiling). A3-V vs A3 is the secondary upper-bound check: same success without the unbounded payload, and at least 15% lower cost per solved node. Gate thresholds are enforced by eval/gates.mjs: MIDR <= 5% against A1 and A3, success non-inferiority (CI low >= -2%), attempts improved, cost per solved node >= 15% below A3 and <= 1.05x A3-T, plus per-category MIDR <= 5% on stale-trap and no-memory.",
+      "notes": "Preregistered primary comparison is A3-V vs A3-T (budgeted view vs truncation at the same ceiling). A3-V vs A3 is the secondary upper-bound check: same success without the unbounded payload, and at least 15% lower cost per solved node. Gate thresholds are enforced by eval/gates.mjs: MIDR <= 5% against A1 and A3, success non-inferiority (CI low >= -2%), attempts improved, cost per solved node >= 15% below A3 and <= 1.05x A3-T, plus per-category MIDR <= 5% on stale-trap and no-memory. A3-R (adaptive retrieval router) is an exploratory candidate and does not change the preregistered primary; report it next to A3-T and judge it with costPerAssigned/latency as well as success.",
       "secondary": "A3-V:A3"
     },
     {
@@ -245,6 +246,45 @@
         "raw.viewPolicy": "budgeted",
         "raw.repeatPolicy": "skip",
         "raw.verifyReminder": true
+      },
+      "requires": []
+    },
+    {
+      "name": "A3-R",
+      "gate": "P2",
+      "label": "adaptive retrieval (candidate)",
+      "description": "Same pinned governance as A3-T (maxInjectTokens=2400, adaptive tiers 800/1400/2400, calibrated accounting, truncate view, repeatPolicy=skip, verifyReminder=true, pageSearchLimit=12) plus HINDSIGHT_TUNER_RETRIEVAL_POLICY=adaptive: one deterministic router chooses pages, recall, or pages-then-recall from the prompt and one absolute deadline bounds the turn. This is a candidate arm, not a new preregistered primary: its benefit must be shown on a frozen confirmation set before the router can replace a single autoInject mode.",
+      "hypothesis": "Selecting recall for debugging turns and pages for edit/review turns lowers retrieval latency and cost per assigned task without losing success versus the fixed-mode A3-T.",
+      "env": {
+        "HINDSIGHT_AUTO_INJECT": "pages",
+        "HINDSIGHT_PAGE_SEARCH_LIMIT": "12",
+        "HINDSIGHT_TUNER_MAX_INJECT_TOKENS": "2400",
+        "HINDSIGHT_TUNER_BUDGET_POLICY": "adaptive",
+        "HINDSIGHT_TUNER_BUDGET_TIERS": "800,1400,2400",
+        "HINDSIGHT_TUNER_TOKEN_MODE": "calibrated",
+        "HINDSIGHT_TUNER_VIEW_POLICY": "truncate",
+        "HINDSIGHT_TUNER_REPEAT_POLICY": "skip",
+        "HINDSIGHT_TUNER_VERIFY_REMINDER": "true",
+        "HINDSIGHT_TUNER_RETRIEVAL_POLICY": "adaptive",
+        "HINDSIGHT_TUNER_UNIFIED_DEADLINE": "true"
+      },
+      "hint": "pages/recall chosen per task by the deterministic retrieval router",
+      "tunerSettings": {
+        "raw.autoInject": "pages",
+        "raw.pageSearchLimit": 12,
+        "raw.maxInjectTokens": 2400,
+        "raw.budgetPolicy": "adaptive",
+        "raw.budgetTiers": {
+          "light": 800,
+          "normal": 1400,
+          "deep": 2400
+        },
+        "raw.tokenBudgetMode": "calibrated",
+        "raw.viewPolicy": "truncate",
+        "raw.repeatPolicy": "skip",
+        "raw.verifyReminder": true,
+        "raw.retrievalPolicy": "adaptive",
+        "raw.unifiedDeadline": true
       },
       "requires": []
     },

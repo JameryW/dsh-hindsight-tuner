@@ -34,6 +34,10 @@ jobs:
           node test/config-docs.mjs
       - name: UI/host contract snapshots
         run: node test/contracts.mjs
+      - name: Retrieval runtime and observability
+        run: |
+          node test/retrieval.mjs
+          node test/observability.mjs
       - name: Strict memory snapshot and durable retain outbox
         run: |
           node test/snapshot.mjs

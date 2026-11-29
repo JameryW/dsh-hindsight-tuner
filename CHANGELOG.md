@@ -1,5 +1,81 @@
 # Changelog
 
+## 0.24.0
+
+- **A turn's retrieval can no longer overrun its budget: one absolute deadline**
+  (`lib/runtime/deadline.js`, `lib/http-client.js`, `lib/memory-lane.js`,
+  `test/retrieval.mjs`): every turn-time read used to carry its own relative
+  timeout, so a slow bank could make page search + tree + page reads + cold-bank
+  recall fallback + daemon wake each spend a full window — several times the
+  budget the user configured. The lane now opens one `createDeadline()` from the
+  same per-mode ceiling it used before (`injectTimeoutMs` for Pages,
+  `recallDeadline` for Recall, `reflectTimeoutMs` for reflection), passes it
+  through every sub-read, and `requestHindsight()` clips each attempt and retry
+  to `min(timeout, remaining)`, forwards the deadline's single `AbortSignal` to
+  `fetch`, skips the in-flight GET singleflight for cancellable reads, and
+  returns a normalized `DEADLINE` failure instead of retrying into a budget that
+  is already gone. A retry whose window was derived from the remaining time is
+  classified as budget exhaustion (an equal-millisecond comparison used to leak
+  it as an ordinary `timed out after Nms`). The deadline timer is `unref()`ed and
+  disposed in `finally`; a slow read now returns within the configured budget
+  instead of accumulating past it. It can only clip a read, never extend one, so
+  it is on by default (`unifiedDeadline: false` restores the pre-0.24 path and
+  journals no new row). The journal gains one `retrieval_deadline` row per
+  bounded turn read (budget, elapsed, expired, source). Tool calls and
+  `/hindsight recall|reflect` keep their own single-call deadlines.
+- **Opt-in layered retrieval router** (`lib/retrieval/router.js`,
+  `lib/memory-lane.js`, `index.js`, `lib/validate.js`,
+  `scripts/config-reference.mjs`, `cordis.patch.yml`, `README.md`,
+  `test/retrieval.mjs`): the built-in lane had one `autoInject` mode for the
+  whole session. `retrievalPolicy: adaptive` (env
+  `HINDSIGHT_TUNER_RETRIEVAL_POLICY`, default **legacy**) adds a pure,
+  deterministic router that reuses `lib/scenario.js`'s lexical classifier and
+  chooses per turn: debug/failure prompt → targeted recall; edit/review/
+  question/default → Pages; first turn → hybrid (Pages first, recall only when
+  Pages produced no text and at least 400 ms remain); `autoInject: none` stays
+  none; explicit `reflect` is never auto-chosen. The decision is journaled as
+  `retrieval_policy` with action, reason, stable `policyVersion` (`@1`) and
+  elapsed time; the hybrid fallback reuses the same recall read (budget,
+  daemon-wake clipping, cold-bank auto-seed) instead of a second code path. The
+  model-visible default does not change — a new `A3-R` candidate arm pins the
+  router for real-task evaluation, and promotion requires a frozen-set win in
+  success/cost/latency, not a token drop. `unifiedDeadline` and `decisionTrace`
+  are added to the same config surface (defaults `true`), with env pins for
+  arms and the generated README table regenerated.
+- **MemoryView registry and content-free decision traces (record-only)**
+  (`lib/governor/view-registry.js`, `lib/observability/trace.js`,
+  `lib/governor.js`, `test/observability.mjs`): the journal could say that
+  memory was injected but not reconstruct which blocks were delivered, how
+  consecutive views relate, or what decision the governor took. Every governed
+  turn now registers one bounded in-memory MemoryView
+  (`dsh-hindsight-tuner/memory-view@1`: viewId, snapshotId, sequence,
+  baseViewId for full→delta→reentry links, selected/omitted provisional block
+  ids, rendered-text hash/tokens, delivery mode) and writes one content-free
+  DecisionTrace line to `<DSH_HOME>/storages/dsh-hindsight-tuner/decisions.jsonl`
+  (`dsh-hindsight-tuner/memory-decision-trace@1`: numeric context features only,
+  available/selected action, `propensity: 1`, policyVersion, snapshot/view ids,
+  retrieval latency, injected tokens, `outcome: null`). The trace writer is
+  buffered (250 ms unref'd timer, rotation at ~1 MB), allowlist-validates fields
+  and rejects text-bearing keys, and can never throw on the pre-step path;
+  recording is disabled by `decisionTrace: false` or
+  `HINDSIGHT_TUNER_DECISION_TRACE=0`. Journal rows `memory_view` and
+  `memory_decision` are appended after the existing events. Honest limits are
+  documented: provisional block ids are content-prefix hashes, the registry is
+  in-memory and bounded, deterministic propensity 1 cannot support
+  counterfactual/IPS estimates, and task outcomes must be joined offline by
+  `traceId`/`sessionId`. Verified byte-identical model-visible decisions with
+  tracing on vs off.
+- **Evaluation plumbing** (`eval/arms.example.json`, `eval/README.md`,
+  `package.json`, `.github/workflows/test.yml`, `test/smoke.mjs`): `A3-R` is
+  added to the P2 arm matrix as an exploratory adaptive-retrieval candidate
+  (pinned A3-T governance plus `HINDSIGHT_TUNER_RETRIEVAL_POLICY=adaptive`); the
+  eval docs explain that it is not a preregistered primary and how to judge it
+  with `costPerAssigned` and latency; `npm test` and the 3-OS × 2-Node CI matrix
+  run `test/retrieval.mjs` (21 groups) and `test/observability.mjs` (22 checks),
+  and the package contract pins 0.24.0. Deferred, as the roadmap requires:
+  utility-based context compiler (PR-11), Fact Registry, and any policy
+  learning — all wait on real P1/P2/A3-R data.
+
 ## 0.23.0
 
 - **Session retention is durable: a turn range is not "kept" until it is on disk**

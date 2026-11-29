@@ -307,6 +307,7 @@ changing the memory backend.
 | 0.21 | budgeted/provenanced cross-project preferences, generated config docs, browser/host contract snapshots, optional advisory rubric scoring | must (drift and UI-contract guards); rubric after a preregistered analysis plan |
 | 0.22 | P1/P2 protocol tooling: task taxonomy, frozen screening/confirmation templates, weighted MIDR, `eval/gates.mjs` promote/opt-in/rollback | must (protocol and gate correctness); promotion itself only after the gates pass on real runs |
 | 0.23 | durable retain outbox (crash-recoverable writes, ACK reconciliation, capture/applied watermarks), strict content snapshot (page-body hashes + explicit coverage), unbiased cost/utility statistics, ancestry leak check | must (reliability and evidence correctness); no new retrieval or policy behaviour |
+| 0.24 | bounded adaptive retrieval: one absolute deadline per turn read, an opt-in deterministic retrieval router, MemoryView records and content-free decision traces | must (latency bound, record-only observability); adaptive routing is a candidate arm (A3-R), promoted only by a real-task gate |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -414,12 +415,60 @@ later evidence (P1/P2, fact promotion, policy learning) is worth trusting.
   `exclude` fix that is already an ancestor of the task's base commit is refused
   as a leak (with an explicit warning when git cannot answer).
 
-Next gates, deliberately not started here: a unified retrieval deadline and
-layered retrieval router (`L0` session memory → `L1` pages → `L2` recall → `L3`
-reflect) before any online policy changes; MemoryView/DecisionTrace structures
-before policy learning; Fact Registry and validators only after P3 shows
-pollution harm. The existing P1/P2 runs still decide whether any of that is worth
-building — v0.23 only makes their evidence harder to fake.
+Next gates: v0.24 starts the bounded retrieval runtime and the record-only
+MemoryView/DecisionTrace foundation (see §12); the utility context compiler
+(PR-11) still waits for real P1/P2 data, because its scoring weights and the
+`α` in `U/T^α` need an ablation, not a guess. Fact Registry and validators wait
+for P3 showing pollution harm. The existing P1/P2 runs still decide whether any
+of that is worth building — v0.23 made their evidence harder to fake, v0.24
+made the online path bounded and attributable.
+
+## 12. v0.24 bounded adaptive retrieval
+
+Three additions, two of them record-only; no retrieval default changed.
+
+- **One absolute deadline per turn-time read (`lib/runtime/deadline.js`,
+  `lib/http-client.js`, `lib/memory-lane.js`).** Before v0.24 every request had
+  its own relative timeout, so page search 7 s + tree 7 s + recall fallback 7 s
+  + daemon wake 3 s could block a turn far past the configured inject budget.
+  The lane now creates one deadline from the same per-mode ceiling it used
+  before (`injectTimeoutMs` for pages, `recallDeadline` for recall,
+  `reflectTimeoutMs` for reflection), passes it through every sub-read, and the
+  HTTP client clips each attempt and retry to `min(timeout, remaining)`,
+  forwards one AbortSignal to `fetch`, skips the shared GET singleflight for
+  cancellable reads, and returns a normalized `DEADLINE` failure instead of
+  retrying into a budget that is already gone. It can only clip a read, never
+  extend one, so it is on by default; `unifiedDeadline: false` restores the
+  pre-0.24 per-request timeout path and emits no new journal row. Tool and
+  `/hindsight` command reads keep their own single-call deadlines.
+- **Layered retrieval router (`lib/retrieval/router.js`, opt-in).** `autoInject`
+  still chooses one mode for the session (`pages|recall|reflect|none`). With
+  `retrievalPolicy: adaptive`, a pure rule table reuses `lib/scenario.js`'s
+  lexical task classifier and chooses per turn: debug/failure → targeted recall;
+  edit/review/question/default → Pages; first turn → hybrid (Pages first, recall
+  only when Pages produced nothing and ≥400 ms remain); `none` stays none;
+  explicit `reflect` is never auto-chosen. Every decision carries a stable
+  `policyVersion` and a specific reason and is journaled as `retrieval_policy`.
+  The default stays `legacy`; `A3-R` is the candidate arm and a real frozen-set
+  run must show a win in success/cost/latency before promotion. Hybrid is a
+  fallback, not a concatenation: Pages remain the primary source.
+- **MemoryView and DecisionTrace (`lib/governor/view-registry.js`,
+  `lib/observability/trace.js`, record-only).** Every governed turn now
+  registers one bounded in-memory MemoryView (`viewId`, `snapshotId`, sequence,
+  `baseViewId` for full→delta→reentry links, selected/omitted provisional block
+  ids, rendered text hash/tokens) and writes one content-free trace line to
+  `decisions.jsonl` (context features as numbers, available/selected action,
+  `propensity: 1`, `policyVersion`, latency, injected tokens, `outcome: null`).
+  The journal gains `memory_view`, `memory_decision` and `retrieval_deadline`
+  rows. Honest limits: block ids are content-prefix hashes, not fact identity
+  (no Fact Registry yet); the registry is in-memory and bounded, so links can
+  dangle after eviction; the policy is deterministic, so propensity 1 cannot
+  support IPS/counterfactual estimates; the plugin never sees task success, so
+  outcomes must be joined offline by `traceId`/`sessionId`.
+
+Deliberately deferred: the utility-based context compiler (PR-11) and any
+policy learning (bandit/counterfactual) until the P1/P2 (and A3-R) real-task
+runs produce the data that would justify them.
 
 The one-line summary: **Hindsight stores memory, the tuner governs memory,
 Budgeted View improves information per token, and real task A/B runs decide what

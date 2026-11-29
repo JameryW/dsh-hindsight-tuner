@@ -237,7 +237,7 @@ that file, a custom arms JSON file, or an inline JSON array. Default arms are
 | --- | --- | --- | --- |
 | P0 | Failure-feedback protocol: does structured failure information reduce attempts? | R0 no hint, R1 raw error, R2 structured pitfall | `R2:R0` |
 | P1 | Memory source: do Hindsight Pages beat no memory and handwritten conventions? | A0 no memory, A1 handwritten conventions, A2 reflect, A3 pages. A3-C is a later ablation, not the primary | `A3:A1` (A3-C vs A3 only after the screening preflight) |
-| P2 | Injection view/budget: truncation vs Budgeted View at equal memory and equal pinned budget | A3 unbounded native pages, A3-T tuner truncation, A3-V Budgeted View | `A3-V:A3-T` (secondary `A3-V:A3`) |
+| P2 | Injection view/budget: truncation vs Budgeted View at equal memory and equal pinned budget | A3 unbounded native pages, A3-T tuner truncation, A3-V Budgeted View; A3-R is the exploratory adaptive-router candidate | `A3-V:A3-T` (secondary `A3-V:A3`; A3-R is reported next to A3-T, no gate yet) |
 | P3 | Fact provenance: oracle-promoted facts vs raw session facts | A4 oracle-promoted facts, A5 raw session facts | `A4:A5` |
 
 `--primary TREATMENT:BASELINE` is preregistration: the report always shows the
@@ -264,6 +264,23 @@ unlocks); a plan lists every arm's `hint`/`requires`.
     `verifyReminder=true`, `pageSearchLimit=12`: the P2 truncation baseline.
   - `A3-V` = everything A3-T pins, with `HINDSIGHT_TUNER_VIEW_POLICY=budgeted`
     (Budgeted View + P36 evidence anchors): the P2 treatment.
+  - `A3-R` = everything A3-T pins, plus
+    `HINDSIGHT_TUNER_RETRIEVAL_POLICY=adaptive` (and the shipped
+    `HINDSIGHT_TUNER_UNIFIED_DEADLINE=true`): one deterministic router chooses
+    pages, recall, or pages-then-recall from the prompt and a single absolute
+    deadline bounds the turn. It is a **candidate**, not a preregistered
+    primary: report it beside A3-T, judge it with `costPerAssigned` and p50/p95
+    latency as well as success/MIDR, and do not promote it because injected
+    tokens fell alone. The journal carries one `retrieval_policy` row per turn
+    (action, reason, policyVersion) so a result can be attributed to the router.
+- **Memory views / decision traces:** every governed turn also writes one
+  `memory_view` row (delivery mode, block-id counts, content-hash prefix) and
+  one `memory_decision` row plus a line in
+  `<DSH_HOME>/storages/dsh-hindsight-tuner/decisions.jsonl`. Traces are
+  content-free and deterministic (`propensity=1`, `outcome=null`); the plugin
+  cannot observe task success, so join them to a task result offline by
+  `traceId`/`sessionId` with `lib/observability/trace.js#joinOutcome`. They do
+  not support counterfactual/off-policy numbers yet.
 - **Multi-provider zero-CLI preset:** pass `--agent-preset deepseek|openai|anthropic|ollama`
   (or `HINDSIGHT_EVAL_AGENT_PRESET`) to run `eval/agents/openai-compatible.mjs`
   without external `claude` CLI or agent bundles.
@@ -310,6 +327,15 @@ Two preregistered causal questions decide whether the memory governor ships:
   degrading tasks?** `A3-V` (budgeted view) versus `A3-T` (truncate) at the same
   pinned ceiling, with `A3` (unbounded) as the upper bound. Primary
   `A3-V:A3-T`, secondary `A3-V:A3`.
+
+**A3-R is a candidate, not a third primary.** It keeps the A3-T governance but
+lets the deterministic retrieval router choose pages/recall/hybrid per prompt
+and shares one absolute deadline. Run it beside A3-T, compare
+`costPerAssigned` and p50/p95 latency as well as success and MIDR, and treat a
+win as evidence for a later preregistered P2R question — not as a reason to
+flip the shipped `retrievalPolicy` default. The per-turn `retrieval_policy`
+journal row records the router action and `policyVersion`, and
+`decisions.jsonl` records the governor-side decision trace.
 
 ### Task taxonomy
 

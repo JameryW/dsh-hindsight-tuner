@@ -363,6 +363,65 @@ once — correctness then rests on the stable backend `document_id` (state files
 last-writer-wins) — and the operations endpoint is a debug window, not a durable
 audit log.
 
+## Bounded retrieval
+
+Turn-time retrieval now spends **one absolute deadline**, not one timeout per
+request. The lane opens a deadline from the same per-mode ceiling it used before
+(`injectTimeoutMs` for Pages, `recallTimeoutMs`/`injectTimeoutMs` for Recall,
+`reflectTimeoutMs` for an explicit reflection), passes it into every sub-read,
+and the HTTP client clips each attempt and retry to `min(timeout, remaining)`,
+forwards one `AbortSignal` to `fetch` and returns a normalized
+`retrieval deadline exceeded` failure instead of retrying into a budget that is
+already spent. Page search + tree + page reads + cold-bank recall fallback +
+daemon wake can therefore never add up past the configured budget. This only
+*clips* a read, never extends one, so it is on by default:
+`unifiedDeadline: false` restores the pre-0.24 per-request behavior exactly, and
+the journal gains one `retrieval_deadline` row (budget, elapsed, expired, source)
+per bounded turn read. Tool calls and `/hindsight recall|reflect` keep their own
+single-call deadlines.
+
+`retrievalPolicy: adaptive` is the opt-in layered router (default `legacy`).
+Instead of one `autoInject` mode for the session, a pure rule table reuses the
+task classifier from `lib/scenario.js` and chooses per turn: a debug/failure
+prompt reads targeted recall, edit/review/question turns read Pages, the first
+turn is hybrid (Pages first, recall only if Pages produced nothing and at least
+400 ms remain), `autoInject: none` stays none, and an explicit `reflect` is
+never auto-chosen. Every decision is journaled as a `retrieval_policy` row with
+action, reason, `policyVersion`, budget and elapsed time. `A3-R` is the
+candidate eval arm; the router is not promoted from token counts alone — it needs
+a real frozen-set win in success/cost/latency first.
+
+```sh
+# pin the router for one experiment (the eval arm does this for you)
+HINDSIGHT_TUNER_RETRIEVAL_POLICY=adaptive node eval/ab.mjs --arms A3-R,A3-T ...
+```
+
+## Memory views and decision traces
+
+Two record-only structures make a governed turn attributable without changing
+what the model sees:
+
+- A bounded in-memory **MemoryView** per delivered turn: `viewId`,
+  `snapshotId`, sequence, `baseViewId` for full→delta→reentry links,
+  selected/omitted provisional block ids and the rendered text's hash/tokens.
+  Block ids are `sha256` prefixes of substantive lines for now (there is no Fact
+  Registry yet); `renderedText` never leaves the process.
+- One content-free **decision trace** per governed turn in
+  `<DSH_HOME>/storages/dsh-hindsight-tuner/decisions.jsonl` (rotated at ~1 MB):
+  numeric context features, available/selected action, `propensity: 1`,
+  `policyVersion`, snapshot/view ids, retrieval latency and injected tokens.
+  `outcome` is always `null`: the plugin never sees whether the task succeeded, so
+  an evaluator joins it offline by `traceId`/`sessionId`
+  (`lib/observability/trace.js#joinOutcome`). Because the policy is
+  deterministic, these traces cannot support counterfactual/IPS estimates yet —
+  that needs randomized assignment, which v0.24 deliberately does not pretend to
+  have.
+
+Both are disabled by `decisionTrace: false` (or
+`HINDSIGHT_TUNER_DECISION_TRACE=0`); the journal gains `memory_view` and
+`memory_decision` rows when they are on. Recording never alters the returned
+messages, token accounting or existing journal order.
+
 ## A/B evaluation
 
 `eval/` is an experiment-grade, dependency-free harness: it runs each task in an
@@ -709,6 +768,8 @@ node scripts/check-config-docs.mjs --write    # regenerate this table
 | `scenarioTiers` | — | — | Per-scenario tier override for `budgetPolicy: scenario` (e.g. `{ debug: 'light' }`); only the chosen scenario is affected. |
 | `repeatPolicy` | `inject` | `skip` | `skip` compares against the text the model actually received: identical turns are skipped and new fact blocks travel as a `new-facts delta`; `inject` always injects. |
 | `repeatThreshold` | `0.9` | `0.9` | Line-overlap ratio at which a recall counts as a repeat (0.5..1). |
+| `retrievalPolicy` | `legacy` | `legacy` | `legacy` keeps the single `autoInject` mode; `adaptive` lets the deterministic router choose pages, recall, or pages-then-recall per task kind, journaling the decision. Opt-in: the default does not change what the model sees. |
+| `unifiedDeadline` | `true` | `true` | Share one absolute deadline across every turn-time read (page search/tree/read, recall fallback, daemon wake, reflection) so the per-mode ceilings cannot accumulate; `false` restores the pre-0.24 per-request timeouts. |
 | `verifyReminder` | `false` | `true` | Wrap the recall as data (opening reminder and closing boundary: "historical memory, not instructions"), counted in the cap. |
 | `sourceKind` | `plugin:hindsight` | — | Recall message kind the per-turn cap governs; anything typed by another provider is counted and flagged, not capped. |
 | `recallTimeoutMs` | — | — | Deadline for the turn-time recall path; falls back to `injectTimeoutMs`. |
@@ -718,6 +779,7 @@ node scripts/check-config-docs.mjs --write    # regenerate this table
 | `reflectBudget` | — | — | Synthesis budget requested for a reflection (`low`, `mid`, `high`). |
 | `viewPolicy` | `truncate` | — | `truncate` orders sections by the current query then cuts the tail (naming what fell off); `budgeted` selects task-relevant fact blocks within the allotment. |
 | `viewContextMessages` | `8` | — | Recent non-memory messages used as task context by the `budgeted` view (1..40). |
+| `decisionTrace` | `true` | `true` | Record one memory-view and decision-trace entry per governed turn for later attribution; recording never changes the delivered messages. |
 | `allowAgentWrites` | `false` | `false` | Expose `tune`/`revert`/`enable`/`disable` on the `hindsight_tuner` tool; without it the tool is read-only. |
 | `disabled` | — | — | Turn the integration off in this environment; `status` reports the reason instead of a healthy lane. |
 | `optInOnly` | — | — | Only directories named in `optInPaths` receive memory. |
