@@ -150,7 +150,9 @@ function normalizeScenarioTiers(raw) {
   return tiers
 }
 
-function normalizeConfig(input, env = process.env) {
+// Exported so `scripts/check-config-docs.mjs` can derive the documented schema
+// defaults from the real normalizer instead of a second hand-maintained table.
+export function normalizeConfig(input, env = process.env) {
   const raw = input && typeof input === 'object' ? input : {}
   const envCap = envString(env, TUNER_ENV_KEYS.maxInjectTokens)
   const envBudgetPolicy = envString(env, TUNER_ENV_KEYS.budgetPolicy)
@@ -197,6 +199,11 @@ function normalizeConfig(input, env = process.env) {
       : (typeof repeatPolicyRaw === 'string' ? repeatPolicyRaw.toLowerCase() : repeatPolicyRaw),
     repeatThreshold: raw.repeatThreshold === undefined ? 0.9 : raw.repeatThreshold,
     verifyReminder: verifyRaw === undefined ? false : verifyRaw,
+    // A cross-project preference block is evidence from other repositories, not
+    // this project's rules, so it gets both a hard ceiling and a share of the
+    // turn's tier budget: a global bank must never crowd out project recall.
+    globalBankMaxTokens: raw.globalBankMaxTokens === undefined ? 600 : raw.globalBankMaxTokens,
+    globalBankMaxSharePct: raw.globalBankMaxSharePct === undefined ? 20 : raw.globalBankMaxSharePct,
     viewPolicy: viewPolicyRaw === undefined
       ? 'truncate'
       : (typeof viewPolicyRaw === 'string' ? viewPolicyRaw.toLowerCase() : viewPolicyRaw),
@@ -423,6 +430,10 @@ async function buildStatus(settings, stats, governor, cwd = process.cwd(), sessi
       viewTurns: stats.viewTurns,
       viewKept: stats.viewKept,
       viewOmitted: stats.viewOmitted,
+      // Cross-project preference block: what this profile asked the shared-bank
+      // block to spend, and what the governor actually had to cut from it.
+      globalPrefCapped: stats.globalPrefCapped ?? 0,
+      globalPrefSavedTokens: stats.globalPrefSavedTokens ?? 0,
       trimmedTokens: stats.trimmedTokens,
       charRatio,
       lastRepeat: stats.lastRepeat,
@@ -456,6 +467,15 @@ async function buildStatus(settings, stats, governor, cwd = process.cwd(), sessi
           }
         : null,
     },
+    // The cross-project preference bank is a separate memory surface with its
+    // own ceiling and share; reporting them next to the turn budget keeps the
+    // JSON self-describing without moving any existing field.
+    injection: {
+      globalPref: {
+        maxTokens: settings.globalBankMaxTokens,
+        maxSharePct: settings.globalBankMaxSharePct,
+      },
+    },
     probe,
     sync,
     activity,
@@ -485,6 +505,8 @@ export function apply(ctx, rawConfig) {
   if (issueFields.has('repeatPolicy')) settings.repeatPolicy = 'inject'
   if (issueFields.has('repeatThreshold')) settings.repeatThreshold = 0.9
   if (issueFields.has('verifyReminder')) settings.verifyReminder = false
+  if (issueFields.has('globalBankMaxTokens')) settings.globalBankMaxTokens = 600
+  if (issueFields.has('globalBankMaxSharePct')) settings.globalBankMaxSharePct = 20
   if (issueFields.has('viewPolicy')) settings.viewPolicy = 'truncate'
   if (issueFields.has('viewContextMessages')) settings.viewContextMessages = DEFAULT_VIEW_CONTEXT_MESSAGES
   if (issueFields.has('memoryLane')) settings.memoryLane = 'auto'
@@ -527,6 +549,8 @@ export function apply(ctx, rawConfig) {
     viewTurns: 0,
     viewKept: 0,
     viewOmitted: 0,
+    globalPrefCapped: 0,
+    globalPrefSavedTokens: 0,
     trimmedTokens: 0,
     totalChars: 0,
     totalTokens: 0,

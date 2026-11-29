@@ -31,6 +31,13 @@ import {
   writeReport,
 } from './harness.mjs'
 import { armUsesMemory, auditTaskLeakage } from './leak.mjs'
+import {
+  DEFAULT_JUDGE_TIMEOUT_MS,
+  DEFAULT_MAX_OUTPUT_CHARS,
+  createHttpJudge,
+  normalizeRubric,
+  scoreRubric,
+} from './rubric.mjs'
 import * as stats from './stats.mjs'
 import {
   assertFrozen,
@@ -69,6 +76,7 @@ const DEFAULT_BOOTSTRAPS = 4000
 const DEFAULT_SEED = 20260101
 const MAX_CAPTURE_BYTES = 4 * 1024 * 1024
 const EXAMPLE_ARMS_FILE = resolve(HERE, 'arms.example.json')
+export const DEFAULT_RUBRIC_API_KEY_ENV = 'HINDSIGHT_EVAL_RUBRIC_API_KEY'
 const ENV_TO_CONFIG_KEY = Object.fromEntries(
   Object.entries(ENV_KEYS).map(([configKey, envName]) => [envName, configKey]),
 )
@@ -224,6 +232,26 @@ Bank reproducibility:
   --fingerprint-out <file>    Capture the bank fingerprint before running and write it
   --verify-fingerprint <file> Verify a frozen fingerprint before running (abort on drift)
 
+Rubric scoring (optional LLM-as-a-Judge, ADVISORY — never changes the deterministic gate):
+  A task may declare "rubric": {criteria:[{id,description,weight?,min?,max?}], passScore?}.
+  After its deterministic check passes, the agent's final output is scored against the rubric and
+  the result is attached to the attempt row, aggregated into metrics[arm].rubric and printed as an
+  advisory block. A rubric "passed": false never fails a row. A judge/parse error is recorded on
+  the row as rubric.error and only fails the row with --rubric-strict.
+  --rubric-model <id>         Judge model id (env HINDSIGHT_EVAL_RUBRIC_MODEL)
+  --rubric-endpoint <url>     OpenAI-compatible base URL or full /chat/completions URL
+                              (env HINDSIGHT_EVAL_RUBRIC_ENDPOINT, else OPENAI_BASE_URL,
+                              else DEEPSEEK_BASE_URL)
+  --rubric-api-key-env <ENV>  Env var holding the bearer token (default
+                              HINDSIGHT_EVAL_RUBRIC_API_KEY; the value is never written to the
+                              report, only the variable name)
+  --rubric-timeout <ms>       Per-judge-request timeout (default ${DEFAULT_JUDGE_TIMEOUT_MS})
+  --no-rubric                 Do not score rubrics even when tasks declare them
+  --rubric-strict             A judge/parse error fails the attempt (failureSignature
+                              rubric-judge-error); a low scoring rubric still does not fail it
+  The judge runs only when a model and an endpoint are configured; otherwise rubric scoring is
+  skipped with a warning. --dry-run reports rubric presence and never contacts a judge.
+
 Output:
   --report <file>             Write the JSON report
   --json                      Print the JSON report instead of text
@@ -242,6 +270,8 @@ const BOOLEAN_FLAGS = new Set([
   '--from-config',
   '--fresh-bank',
   '--probe-capabilities',
+  '--no-rubric',
+  '--rubric-strict',
   '--help',
   '-h',
 ])
@@ -265,6 +295,10 @@ const VALUE_FLAGS = new Set([
   '--seed',
   '--prices',
   '--midr-threshold',
+  '--rubric-model',
+  '--rubric-endpoint',
+  '--rubric-api-key-env',
+  '--rubric-timeout',
 ])
 
 /** Split a command string respecting quotes and escaped spaces without breaking Windows paths. */
@@ -337,6 +371,37 @@ function parseRate(value, flag) {
   return number
 }
 
+/** Validate a judge endpoint early so a typo fails before any worktree is created. */
+function parseJudgeEndpoint(value, flag) {
+  const text = String(value).trim()
+  if (!text) throw new Error(`${flag} requires a URL`)
+  let url
+  try {
+    url = new URL(text)
+  } catch {
+    throw new Error(`${flag} requires an absolute http(s) URL (got ${JSON.stringify(value)})`)
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error(`${flag} requires an http(s) URL (got ${url.protocol})`)
+  }
+  return text
+}
+
+/** Validate an env var name for --rubric-api-key-env (the value is read at run time). */
+function parseEnvName(value, flag) {
+  const text = String(value).trim()
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(text)) {
+    throw new Error(`${flag} requires a valid environment variable name (got ${JSON.stringify(value)})`)
+  }
+  return text
+}
+
+/** Trimmed env string or null. */
+function envString(env, key) {
+  const value = env ? env[key] : undefined
+  return typeof value === 'string' && value.trim() ? value.trim() : null
+}
+
 function parseAgentCommand(value) {
   const text = String(value).trim()
   if (!text) throw new Error('--agent-command requires a command')
@@ -370,6 +435,19 @@ function defaultOptions(env = process.env) {
   const agent = envAgent
     ? parseAgentCommand(envAgent)
     : (envPresetRaw ? resolveAgentPreset(envPresetRaw) : [...DEFAULT_AGENT])
+  // A rubric judge is usable only with a model and an endpoint. The endpoint
+  // falls back through the conventional OpenAI-compatible base URLs so a local
+  // gateway/llama.cpp-style server can be reused, but the judge is never
+  // contacted unless rubric scoring actually runs.
+  const endpointEnvName = envString(env, 'HINDSIGHT_EVAL_RUBRIC_ENDPOINT')
+    ? 'HINDSIGHT_EVAL_RUBRIC_ENDPOINT'
+    : envString(env, 'OPENAI_BASE_URL')
+      ? 'OPENAI_BASE_URL'
+      : envString(env, 'DEEPSEEK_BASE_URL')
+        ? 'DEEPSEEK_BASE_URL'
+        : null
+  const rubricEndpoint = endpointEnvName ? envString(env, endpointEnvName) : null
+  const rubricModel = envString(env, 'HINDSIGHT_EVAL_RUBRIC_MODEL')
   return {
     help: false,
     tasks: null,
@@ -401,6 +479,15 @@ function defaultOptions(env = process.env) {
     keepWorktrees: false,
     resetBetweenAttempts: false,
     allowUnmetRequires: false,
+    rubricModel,
+    rubricModelSource: rubricModel ? 'HINDSIGHT_EVAL_RUBRIC_MODEL' : null,
+    rubricEndpoint,
+    rubricEndpointSource: endpointEnvName ? `env:${endpointEnvName}` : null,
+    rubricApiKeyEnv: DEFAULT_RUBRIC_API_KEY_ENV,
+    rubricTimeoutMs: DEFAULT_JUDGE_TIMEOUT_MS,
+    noRubric: false,
+    rubricStrict: false,
+    rubricJudge: null,
   }
 }
 
@@ -454,6 +541,12 @@ export function parseArgs(argv = [], { env = process.env } = {}) {
           break
         case '--probe-capabilities':
           options.probeCapabilities = true
+          break
+        case '--no-rubric':
+          options.noRubric = true
+          break
+        case '--rubric-strict':
+          options.rubricStrict = true
           break
         default:
           options.help = true
@@ -544,6 +637,23 @@ export function parseArgs(argv = [], { env = process.env } = {}) {
           break
         case '--midr-threshold':
           options.midrThreshold = parseRate(value, flag)
+          break
+        case '--rubric-model': {
+          const model = String(value).trim()
+          if (!model) throw new Error(`${flag} requires a non-empty model id`)
+          options.rubricModel = model
+          options.rubricModelSource = flag
+          break
+        }
+        case '--rubric-endpoint':
+          options.rubricEndpoint = parseJudgeEndpoint(value, flag)
+          options.rubricEndpointSource = flag
+          break
+        case '--rubric-api-key-env':
+          options.rubricApiKeyEnv = parseEnvName(value, flag)
+          break
+        case '--rubric-timeout':
+          options.rubricTimeoutMs = parseInteger(value, flag, { min: 1 })
           break
         default:
           throw new Error(`unknown argument: ${token}`)
@@ -658,6 +768,19 @@ export function readTasks(file) {
       }
       checkCwd = raw.checkCwd
     }
+    // A rubric is validated while the task file is loaded, before any worktree
+    // or agent run: a typo in a criterion id must not be discovered after
+    // spending an experiment. Rubric scoring itself stays advisory.
+    let rubric
+    if (raw.rubric !== undefined && raw.rubric !== null) {
+      try {
+        rubric = normalizeRubric(raw.rubric, `task ${JSON.stringify(id)}.rubric`)
+      } catch (error) {
+        throw new Error(`${target}: ${error && error.message ? error.message : String(error)}`, {
+          cause: error,
+        })
+      }
+    }
     return {
       ...raw,
       id,
@@ -666,6 +789,7 @@ export function readTasks(file) {
       ...(env ? { env } : {}),
       ...(maxAttempts !== undefined ? { maxAttempts } : {}),
       ...(checkCwd !== undefined ? { checkCwd } : {}),
+      ...(rubric ? { rubric } : {}),
     }
   })
 }
@@ -1117,6 +1241,12 @@ function prepareIsolatedConfigKeys(baseEnv, overrideEnv) {
 
 /** Create the per-run agent + check runner, isolating HINDSIGHT_CONFIG keys overridden by arm/task env. */
 export function createRunner(options) {
+  // Rubric scoring is opt-in at the runner boundary: a task may declare a
+  // rubric, but nothing is judged unless a judge function was injected here.
+  // This keeps `--no-rubric` (and a library caller with no judge) a pure
+  // no-op: the row simply carries no `rubric` field.
+  const rubricJudge = typeof options.rubricJudge === 'function' ? options.rubricJudge : null
+  const rubricStrict = options.rubricStrict === true
   return async function runTask({ task, arm, attempt, previousAttempts, worktree }) {
     // A task may point at a subdirectory of its repository; the worktree is a
     // fresh checkout of the whole repo, so run relative to the recorded offset
@@ -1223,7 +1353,46 @@ export function createRunner(options) {
           note: clipTail(checkResult.stderr) || clipTail(checkResult.stdout),
         }
       }
-      return { ...base, durationMs, passed: true }
+      // The deterministic check passed, so the row is a pass. From here on the
+      // rubric is advisory: a low rubric score never flips `passed`, and a judge
+      // failure only fails the attempt when --rubric-strict asked for it.
+      let rubric = null
+      if (task.rubric && rubricJudge) {
+        let rubricResult
+        try {
+          rubricResult = await scoreRubric({
+            rubric: task.rubric,
+            task,
+            agentOutput: agentResult.stdout,
+            judge: rubricJudge,
+            check: {
+              command: check.command,
+              args: check.args ?? [],
+              passed: true,
+              exitCode: checkResult.exitCode ?? 0,
+            },
+            workspace: cwd,
+          })
+        } catch (error) {
+          // scoreRubric promises to never throw; this guard keeps a future bug
+          // from turning a rubric problem into a deterministic failure.
+          rubricResult = { scored: false, error: error && error.message ? error.message : String(error) }
+        }
+        rubric = rubricResult
+        if (rubricResult.scored === false && rubricStrict) {
+          return {
+            ...base,
+            durationMs,
+            passed: false,
+            failureSignature: 'rubric-judge-error',
+            error: `rubric judge failed: ${rubricResult.error}`,
+            rubric: rubricResult,
+          }
+        }
+      }
+      const outcome = { ...base, durationMs, passed: true }
+      if (rubric) outcome.rubric = rubric
+      return outcome
     } finally {
       if (isolated.dir) {
         try {
@@ -1386,6 +1555,53 @@ async function prepareBank(options, tasks) {
   return { info, fingerprint, resolved }
 }
 
+/**
+ * The rubric judge is usable only when both a model and an endpoint were
+ * resolved (CLI flags or env). The API key is optional: a local
+ * OpenAI-compatible server usually has no bearer auth.
+ */
+function rubricJudgeConfigured(options) {
+  return Boolean(options.rubricModel && options.rubricEndpoint)
+}
+
+/** Dry-run plan block: what rubric scoring would do, without contacting anything. */
+function buildRubricPlan(options, tasks) {
+  const declared = tasks.filter((task) => task.rubric)
+  return {
+    declared: declared.length,
+    declaredTaskIds: declared.map((task) => task.id),
+    enabled: !options.noRubric && rubricJudgeConfigured(options),
+    disabledByFlag: Boolean(options.noRubric),
+    judgeConfigured: rubricJudgeConfigured(options),
+    model: options.rubricModel ?? null,
+    modelSource: options.rubricModelSource ?? null,
+    endpoint: options.rubricEndpoint ?? null,
+    endpointSource: options.rubricEndpointSource ?? null,
+    apiKeyEnv: options.rubricApiKeyEnv,
+    strict: Boolean(options.rubricStrict),
+    timeoutMs: options.rubricTimeoutMs,
+    agentOutputLimit: DEFAULT_MAX_OUTPUT_CHARS,
+  }
+}
+
+/**
+ * Build the judge for a real experiment. Returns `null` when rubric scoring is
+ * disabled or no judge is configured: callers then leave rows without a rubric
+ * field (advisory scoring is skipped, never silently turned into a failure).
+ */
+function resolveRubricJudge(options, env = process.env) {
+  if (options.noRubric) return null
+  if (typeof options.rubricJudge === 'function') return options.rubricJudge
+  if (!rubricJudgeConfigured(options)) return null
+  const apiKey = envString(env, options.rubricApiKeyEnv)
+  return createHttpJudge({
+    endpoint: options.rubricEndpoint,
+    model: options.rubricModel,
+    apiKey,
+    timeoutMs: options.rubricTimeoutMs,
+  })
+}
+
 function buildPlan(options, tasks, armsResult, resolved, repoInfo) {
   const worktreeRoot = options.worktreeRoot ? resolve(options.worktreeRoot) : null
   const armList = armsResult.arms
@@ -1409,6 +1625,11 @@ function buildPlan(options, tasks, armsResult, resolved, repoInfo) {
       maxAttempts: task.maxAttempts ?? options.attempts,
       isolated: Boolean(options.isolate && repo),
       repo,
+      // Presence only: the plan never calls a judge, it just shows that a rubric
+      // would be scored and how many criteria it declares.
+      rubric: task.rubric
+        ? { criteria: task.rubric.criteria.length, passScore: task.rubric.passScore }
+        : null,
     }
   })
   const bankPlan = {
@@ -1444,6 +1665,7 @@ function buildPlan(options, tasks, armsResult, resolved, repoInfo) {
     attemptsDefault: options.attempts,
     plannedRuns,
     maxAgentInvocations,
+    rubric: buildRubricPlan(options, tasks),
     isolation: {
       enabled: options.isolate,
       worktreeRoot,
@@ -1469,7 +1691,10 @@ function printPlan(plan, options) {
     lines.push(
       `    - ${task.id}  cwd=${task.cwd}  maxAttempts=${task.maxAttempts}` +
         `  ${task.isolated ? `isolate (repo ${task.repo}${task.cwdRel ? `, subdir ${task.cwdRel}` : ''})` : 'no worktree (shared cwd)'}` +
-        (task.cwdExists === false ? '  [cwd missing: runs will fail until the fixture exists]' : ''),
+        (task.cwdExists === false ? '  [cwd missing: runs will fail until the fixture exists]' : '') +
+        (task.rubric
+          ? `  rubric: ${task.rubric.criteria} criteria  passScore=${task.rubric.passScore}`
+          : ''),
     )
   }
   if (plan.leakage) {
@@ -1503,6 +1728,28 @@ function printPlan(plan, options) {
     `  runs: ${plan.tasks.length} tasks × ${plan.arms.length} arms × ${plan.repeats} repeats = ` +
       `${plan.plannedRuns} runs · at most ${plan.maxAgentInvocations} agent invocations`,
   )
+  if (plan.rubric) {
+    const rubric = plan.rubric
+    let text
+    if (rubric.declared === 0) {
+      text = rubric.judgeConfigured
+        ? 'no task declares a rubric (judge configured, nothing to score)'
+        : 'no task declares a rubric'
+    } else if (rubric.disabledByFlag) {
+      text = `${rubric.declared} task(s) declare a rubric · disabled by --no-rubric (no judge call)`
+    } else if (!rubric.enabled) {
+      text =
+        `${rubric.declared} task(s) declare a rubric · no judge configured ` +
+        '(set --rubric-model and --rubric-endpoint or HINDSIGHT_EVAL_RUBRIC_MODEL / ' +
+        'HINDSIGHT_EVAL_RUBRIC_ENDPOINT) → advisory rubric scoring would be skipped'
+    } else {
+      text =
+        `${rubric.declared} task(s) declare a rubric · ADVISORY judge ${rubric.model} @ ${rubric.endpoint} ` +
+        `(timeout ${rubric.timeoutMs}ms, strict ${rubric.strict ? 'on' : 'off'}, key env ${rubric.apiKeyEnv}) ` +
+        '— deterministic checks remain the only gate; --dry-run never contacts the judge'
+    }
+    lines.push(`  rubric: ${text}`)
+  }
   lines.push(
     `  isolation: ${plan.isolation.enabled ? 'on' : 'off'}` +
       (plan.isolation.enabled
@@ -1586,6 +1833,9 @@ export async function main(argv = process.argv.slice(2)) {
   if (options.freshBank && options.verifyFingerprint) {
     throw new Error('--fresh-bank cannot be combined with --verify-fingerprint: a fresh bank has no frozen baseline')
   }
+  if (options.noRubric && options.rubricStrict) {
+    throw new Error('--rubric-strict cannot be combined with --no-rubric: strictness needs rubric scoring to run')
+  }
   if (options.freshBank) {
     const { resolved: base } = resolveConfiguredBank(options, repoInfo)
     options.bank = uniqueBankId(base.bank)
@@ -1627,6 +1877,21 @@ export async function main(argv = process.argv.slice(2)) {
   }
 
   const prices = options.prices ? readPrices(options.prices) : null
+  // Rubric scoring is advisory and strictly optional. Resolve the judge now (a
+  // dry run returned above, so this path never runs without --dry-run) and say
+  // loudly when tasks ask for a rubric but no judge can be reached.
+  const rubricTasks = tasks.filter((task) => task.rubric)
+  // Build the judge only when there is something to score: a misconfigured
+  // judge must not turn an experiment without rubric tasks into a harness error.
+  const rubricJudge = rubricTasks.length > 0 ? resolveRubricJudge(options) : null
+  const rubricApiKeySet = Boolean(envString(process.env, options.rubricApiKeyEnv))
+  if (rubricTasks.length > 0 && !options.noRubric && !rubricJudge) {
+    process.stderr.write(
+      `eval: warning: ${rubricTasks.length} task(s) declare a rubric but no judge is configured ` +
+        '(--rubric-model + --rubric-endpoint, or HINDSIGHT_EVAL_RUBRIC_MODEL / ' +
+        'HINDSIGHT_EVAL_RUBRIC_ENDPOINT); advisory rubric scoring is skipped\n',
+    )
+  }
   const bank = await prepareBank(options, tasks)
   // When a fingerprint was captured or verified, re-check it before every new
   // arm and once at the end: one check before the experiment cannot notice a
@@ -1654,7 +1919,7 @@ export async function main(argv = process.argv.slice(2)) {
     evaluation = await evaluate({
       tasks,
       arms: armsResult.arms,
-      runTask: createRunner(options),
+      runTask: createRunner({ ...options, rubricJudge }),
       repeats: options.repeats,
       primary,
       prices,
@@ -1669,8 +1934,15 @@ export async function main(argv = process.argv.slice(2)) {
         : (row) => {
             const outcome = row.passed ? 'pass' : 'fail'
             const signature = row.failureSignature ? ` (${row.failureSignature})` : ''
+            // Rubric telemetry is advisory: say what was scored, never change
+            // the pass/fail token printed next to it.
+            const rubric = row.rubric
+              ? row.rubric.scored === true
+                ? ` rubric=${Number(row.rubric.score).toFixed(3)}`
+                : ' rubric=error'
+              : ''
             process.stderr.write(
-              `[${row.arm} ${row.taskId} r${row.repeat} a${row.attempt}] ${outcome}${signature}\n`,
+              `[${row.arm} ${row.taskId} r${row.repeat} a${row.attempt}] ${outcome}${signature}${rubric}\n`,
             )
           },
     })
@@ -1710,6 +1982,27 @@ export async function main(argv = process.argv.slice(2)) {
       bootstraps: options.bootstraps,
       alpha: 0.05,
       midrThreshold: options.midrThreshold,
+      // Rubric scoring configuration is recorded for reproducibility, but the
+      // key VALUE never is: only the env var name and whether it was set. The
+      // advisory note is part of the report so a reader cannot mistake a rubric
+      // score for evidence of correctness.
+      rubric: {
+        declaredTasks: rubricTasks.map((task) => task.id),
+        enabled: Boolean(rubricJudge),
+        skippedByFlag: Boolean(options.noRubric),
+        judgeConfigured: rubricJudgeConfigured(options),
+        strict: Boolean(options.rubricStrict),
+        model: rubricJudge ? options.rubricModel ?? null : null,
+        modelSource: options.rubricModelSource ?? null,
+        endpoint: rubricJudge ? options.rubricEndpoint ?? null : null,
+        endpointSource: options.rubricEndpointSource ?? null,
+        apiKeyEnv: options.rubricApiKeyEnv,
+        apiKeySet: rubricJudge ? rubricApiKeySet : false,
+        timeoutMs: options.rubricTimeoutMs,
+        agentOutputLimit: DEFAULT_MAX_OUTPUT_CHARS,
+        advisory:
+          'rubric scores are advisory; deterministic check exit codes, MIDR and completeness remain the only gates',
+      },
       prices: options.prices ? resolve(options.prices) : null,
       costUnit: prices ? 'USD' : 'tokens (zero prices: cost = total tokens)',
       platform: process.platform,

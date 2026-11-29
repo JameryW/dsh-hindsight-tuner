@@ -45,6 +45,9 @@ const ENV_KEYS = [
   'HINDSIGHT_DISABLED',
   'DSH_PROFILE',
   'DSH_PROFILE_DIR',
+  // The verify-live child probes a running DSH web GUI only when this is set.
+  // A developer shell that exports it must not make this test depend on a GUI.
+  'DSH_WEB_URL',
 ]
 const savedEnv = new Map(ENV_KEYS.map((key) => [key, process.env[key]]))
 const checks = []

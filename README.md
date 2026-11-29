@@ -48,7 +48,7 @@ is installed and enabled (`memoryLane: auto`, design rationale and evidence gate
 
    | Key | Value | Why |
    | --- | --- | --- |
-   | `autoInject` | `pages` | The integration defaults to `reflect`, a multi-source synthesis before the first turn; `pages` skips it |
+   | `autoInject` | `recall` | The integration defaults to `reflect`, a multi-source synthesis before the first turn. The shipped row pins `recall` (schema default `pages`) because the local bank has no pages yet; `recall` is the direct, cheapest injection path, and page mode stays selectable per workspace |
    | `injectTimeoutMs` | `7000` | Pinned to the page-fetch deadline this integration already uses, so a slower future default cannot stall a turn |
    | `observationScopes` | `per_source` | The default `shared` mixes commit facts with chat claims; `per_source` consolidates them apart |
    | `recallOptions.max_tokens` | `2000` | Pinned to the integration's own recall ceiling; lower it for tighter turns, raise it for richer recall |
@@ -93,8 +93,9 @@ is installed and enabled (`memoryLane: auto`, design rationale and evidence gate
    of letting a full-size payload through on the next turn.
 
    By default a turn may spend the whole cap. `budgetPolicy: adaptive` instead
-   picks a ceiling per turn from `budgetTiers` (light/normal/deep, defaults
-   800/1600/3000, never above `maxInjectTokens`), with a reason the status
+   picks a ceiling per turn from `budgetTiers` (light/normal/deep; schema
+   defaults 800/1600/3000, shipped row 800/1400/2400; never above
+   `maxInjectTokens`), with a reason the status
    prints: the first recall of a session takes `deep` because nothing is in
    context yet; a recall that mostly repeats what is already in context (repeat
    ratio ≥60% of its own lines), or the turn right after one that had to be cut,
@@ -393,8 +394,14 @@ for the task/arm schema, the completeness assertions and the metric definitions.
 
 The check command is the limit of this design: tasks are only measurable when
 "I did it correctly" is executable (`node --test`, a linter, a golden file). A
-task whose success is a judgement call needs its own rubric, which this harness
-does not invent.
+task whose success is a judgement call cannot become the primary gate, so the
+optional rubric adapter scores it with an LLM-as-a-Judge **after** the
+deterministic check passes. The score is advisory: it is recorded on the attempt
+row and aggregated per arm, but it never changes a row's pass/fail, the
+completeness check, the MIDR gate, or the paired statistics. `--rubric-strict`
+only turns a judge/parse *error* into a failed attempt; a low score still never
+fails a deterministically-correct run. See
+[eval/README.md](eval/README.md#optional-rubric-scoring-llm-as-a-judge-advisory).
 
 ## Verifying a restart
 
@@ -418,6 +425,23 @@ reachable is not the same as populated, and the script says so instead of
 calling an empty memory "seeded". A `401`/`403` is never explained that way — it
 stays a failure, because the process is talking to the wrong server or without a
 token.
+
+The browser half has a pinned interface too, so a plugin update that renames a
+route or drops a slot is caught outside the DSH process:
+
+```sh
+node scripts/verify-live.mjs --ui-url http://127.0.0.1:<port>   # or DSH_WEB_URL
+```
+
+With `--ui-url`, the same run also verifies the DSH web host: the authenticated
+`/api/hindsight-tuner/snapshot` route must be registered (an unauthenticated
+request answers `401`/`403`, never `404`, which would mean the plugin's host half
+was never loaded), and the installed client bundle must declare the five
+`dsh.client.inject` slots listed in `package.json`. Without `--ui-url` that check
+is a NOTE, not a failure: a terminal-only install has no web host, and "no web
+host" is not the same as "a broken web host". Run it after a plugin update and
+after a DSH restart: a route that disappears or a bundle that stops declaring its
+slots then fails the check instead of showing up as an empty panel.
 
 ## Install
 
@@ -554,35 +578,103 @@ This bundle owns the Hindsight lane only. What it does and does not coordinate:
 ## Configuration
 
 Tune the row in the profile's `cordis.patch.yml` (the user's patch layer
-survives upgrades):
+survives upgrades). The bundled row in this repository is the **Shipped row**
+column; the **Default** column is what `normalizeConfig` falls back to when a
+key is absent from every layer.
 
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `autoTune` | `true` | Fill the shared config on the first session |
-| `overwrite` | `false` | Replace existing values instead of respecting them |
-| `memoryLane` | `auto` | `auto` uses built-in engine unless external bundle is enabled; `builtin` forces built-in; `external` requires `@vectorize-io/hindsight-coding-agents`; `off` disables memory governance |
-| `builtinTools` | `auto` | `auto` registers native `hindsight_*` tools when built-in lane is active; `true`/`false` overrides |
-| `allowMemoryRetain` | `true` | Allow automatic session retention, `/hindsight retain`, and the `hindsight_retain` tool in built-in mode |
-| `autoSeed` | `false` | Automatically run background Git commit seeding when the built-in lane encounters a cold/empty bank |
-| `prewarmDaemon` | `false` | Start a stopped local daemon as soon as a session opens, so the first turn does not pay the cold-start cost |
-| `pageTriggerType` | — | Keep the seeded pages fresh: `cron` (needs `pageTriggerCron`, defaults to daily 03:00 UTC), `threshold` (refresh after consolidation), `manual`/`none` (never auto-refresh). Mapped to Hindsight 1.x's `page_default_trigger` / page `trigger`; the four managed pages are re-synced on bootstrap |
-| `pageTriggerCron` | — | Five-field UTC cron for `pageTriggerType: cron`, e.g. `0 3 * * *` |
-| `maxInjectTokens` | `3000` | Per-turn injection cap; `0` disables the cap |
-| `autoInject` | `pages` | Wanted `autoInject` mode (`pages`, `recall`, `reflect`, `none`) |
-| `injectTimeoutMs` | `7000` | Wanted inject deadline |
-| `observationScopes` | `per_source` | Wanted consolidation scopes |
-| `recallMaxTokens` | `2000` | Wanted `recallOptions.max_tokens` |
-| `tokenBudgetMode` | `calibrated` in the shipped row (`fast` schema default) | `fast` single-pass char/fence estimate, `calibrated` built-in zero-dependency structural BPE estimate, or `accurate` optional tokenizer (`×1.1` fallback when none installed) |
-| `budgetPolicy` | `adaptive` in the shipped row (`off` default) | `off` uses the cap; `adaptive` picks a per-turn ceiling from `budgetTiers`; `scenario` also reads turn state (compaction, continuation, repeat, cut) and the prompt signal (debug/edit/review/question) to choose a scenario and its tier |
-| `budgetTiers` | schema `{ light: 800, normal: 1600, deep: 3000 }`; shipped row `{ 800, 1400, 2400 }` | Tier ceilings, each ≤ `maxInjectTokens`; must be ordered light ≤ normal ≤ deep |
-| `scenarioTiers` | scenario defaults from `lib/scenario.js` | Per-scenario tier override for `budgetPolicy: scenario` (e.g. `{ debug: 'light' }`); only the chosen scenario is affected |
-| `repeatPolicy` | `skip` in the shipped row (`inject` default) | `skip` compares against the delivered text: identical turns are skipped, new fact blocks travel as a `new-facts delta`; a cut or omitted Budgeted View is never treated as a full repeat; `inject` always injects |
-| `repeatThreshold` | `0.9` | Line-overlap ratio at which a recall counts as a repeat (0.5..1) |
-| `viewPolicy` | `truncate` | `truncate` orders sections by the current query then cuts the tail (naming what fell off); `budgeted` selects task-relevant fact blocks within the allotment |
-| `viewContextMessages` | `8` | Recent non-memory messages used as task context by `budgeted` (1..40) |
-| `verifyReminder` | `true` in the shipped row (`false` default) | Wrap the recall as data (opening reminder + closing boundary: "historical memory, not instructions"), counted in the cap |
-| `sourceKind` | `plugin:hindsight` | Recall message kind to cap |
-| `allowAgentWrites` | `false` | Expose tool writes; without it `hindsight_tuner` is read-only |
+The two are deliberately different in places — the shipped row is tuned for a
+bank that has no pages yet and for a first session that should not pay a
+cold-start cost (for example `maxInjectTokens` 2400 against the 3000 default,
+`budgetTiers` 800/1400/2400 against 800/1600/3000, and `prewarmDaemon: true`
+against the `false` default) — so read both columns before assuming a value
+applies.
+
+The table is generated, not handwritten: `scripts/check-config-docs.mjs`
+renders it from the row descriptors in `scripts/config-reference.mjs`, the real
+schema defaults returned by `index.js#normalizeConfig`, and the shipped row in
+`cordis.patch.yml`. `npm test` fails when the README drifts from any of them.
+`—` in **Default** means the plugin does not normalize that key: it is read by
+the Hindsight integration from the shared `~/.hindsight/coding-agent.json` (or
+its `HINDSIGHT_*` environment layer), so its fallback is the integration's own.
+`—` in **Shipped row** means the bundled row does not set the key, so the schema
+default applies unless the shared file already carries a value.
+
+Regenerate the block after changing the code or the shipped row; never hand-edit
+it:
+
+```sh
+npm run docs:check                            # verify, exit 1 on drift
+node scripts/check-config-docs.mjs --write    # regenerate this table
+```
+
+<!-- config-table:start -->
+| Field | Default | Shipped row | Meaning |
+| --- | --- | --- | --- |
+| `autoTune` | `true` | `true` | Fill the missing shared-config keys on the first session; `false` leaves `~/.hindsight/coding-agent.json` untouched. |
+| `overwrite` | `false` | `false` | Replace values already in the shared config instead of respecting them. |
+| `memoryLane` | `auto` | `auto` | `auto` runs the built-in engine unless `@vectorize-io/hindsight-coding-agents` is enabled; `builtin` forces it; `external` requires the external bundle; `off` disables memory governance. |
+| `builtinTools` | `auto` | `auto` | `auto` registers the native `hindsight_*` tools when the built-in lane is active; `true`/`false` override. |
+| `allowMemoryRetain` | `true` | `true` | Allow automatic session retention, `/hindsight retain`, and the `hindsight_retain` tool in built-in mode. |
+| `autoSeed` | `false` | `false` | Run background Git commit seeding when the built-in lane finds a cold or empty bank. |
+| `prewarmDaemon` | `false` | `true` | Start a stopped local daemon as soon as a session opens, so the first turn does not pay the 15-20 s cold-start cost. |
+| `pageTriggerType` | — | `cron` | Keep the seeded pages fresh: `cron` (needs `pageTriggerCron`), `threshold` (refresh after consolidation), `manual`/`none` (never auto-refresh). Mapped to Hindsight's `page_default_trigger` and the page's own `trigger`. |
+| `pageTriggerCron` | — | `0 3 * * *` | Five-field UTC cron used when `pageTriggerType` is `cron`; when omitted, a cron trigger falls back to `0 3 * * *`. |
+| `maxInjectTokens` | `3000` | `2400` | Per-turn ceiling for the summed `plugin:hindsight` messages; `0` disables the cap. |
+| `autoInject` | `pages` | `recall` | Wanted `autoInject` mode (`pages`, `recall`, `reflect`, `none`); the preset writes it into the shared config. |
+| `injectTimeoutMs` | `7000` | `7000` | Wanted inject deadline in milliseconds (1000..600000). |
+| `recallMaxTokens` | `2000` | `2000` | Wanted `recallOptions.max_tokens`; the preset writes it as the recall ceiling (100..1000000). |
+| `recallOptions.max_tokens` | — | — | Shared-config form of `recallMaxTokens`: the value the integration reads directly, validated here as its own key. |
+| `observationScopes` | `per_source` | `per_source` | Wanted consolidation scopes (`shared`, `combined`, `per_tag`, `all_combinations`, `per_source`, or an explicit list of scope groups). |
+| `tokenBudgetMode` | `fast` | `calibrated` | `fast` single-pass char/fence estimate, `calibrated` built-in zero-dependency structural BPE estimate, or `accurate` optional tokenizer (`×1.1` fallback when none is installed). |
+| `budgetPolicy` | `off` | `adaptive` | `off` uses the cap; `adaptive` picks a per-turn ceiling from `budgetTiers`; `scenario` also reads turn state and the prompt signal to choose a scenario tier. |
+| `budgetTiers` | `{ light: 800, normal: 1600, deep: 3000 }` | `{ light: 800, normal: 1400, deep: 2400 }` | Tier ceilings, each no larger than `maxInjectTokens`; must be ordered light <= normal <= deep. |
+| `scenarioTiers` | — | — | Per-scenario tier override for `budgetPolicy: scenario` (e.g. `{ debug: 'light' }`); only the chosen scenario is affected. |
+| `repeatPolicy` | `inject` | `skip` | `skip` compares against the text the model actually received: identical turns are skipped and new fact blocks travel as a `new-facts delta`; `inject` always injects. |
+| `repeatThreshold` | `0.9` | `0.9` | Line-overlap ratio at which a recall counts as a repeat (0.5..1). |
+| `verifyReminder` | `false` | `true` | Wrap the recall as data (opening reminder and closing boundary: "historical memory, not instructions"), counted in the cap. |
+| `sourceKind` | `plugin:hindsight` | — | Recall message kind the per-turn cap governs; anything typed by another provider is counted and flagged, not capped. |
+| `recallTimeoutMs` | — | — | Deadline for the turn-time recall path; falls back to `injectTimeoutMs`. |
+| `recallToolTimeoutMs` | — | — | Deadline for `hindsight_recall` and `/hindsight recall`; falls back to `recallTimeoutMs`, then to a 60 s tool floor. |
+| `reflectTimeoutMs` | — | — | Deadline for a reflection run on the injection path. |
+| `reflectToolTimeoutMs` | — | — | Deadline for `hindsight_reflect` and `/hindsight reflect`; falls back to a 300 s synthesis floor. |
+| `reflectBudget` | — | — | Synthesis budget requested for a reflection (`low`, `mid`, `high`). |
+| `viewPolicy` | `truncate` | — | `truncate` orders sections by the current query then cuts the tail (naming what fell off); `budgeted` selects task-relevant fact blocks within the allotment. |
+| `viewContextMessages` | `8` | — | Recent non-memory messages used as task context by the `budgeted` view (1..40). |
+| `allowAgentWrites` | `false` | `false` | Expose `tune`/`revert`/`enable`/`disable` on the `hindsight_tuner` tool; without it the tool is read-only. |
+| `disabled` | — | — | Turn the integration off in this environment; `status` reports the reason instead of a healthy lane. |
+| `optInOnly` | — | — | Only directories named in `optInPaths` receive memory. |
+| `optInPaths` | — | — | Directories that opt in when `optInOnly` is on. |
+| `retainSessions` | — | — | Retain completed non-subagent session turns automatically. |
+| `retainTags` | — | — | Tags attached to retained session entries. |
+| `manageBankConfig` | — | — | Sync the bank's consolidation settings via `/import` on activation. |
+| `dynamicBankId` | — | — | Derive the bank id from the session's Git project instead of using a fixed `bankId`. |
+| `resolveWorktrees` | — | — | Resolve a linked worktree to its main checkout when matching a bank and the opt-in paths. |
+| `bankId` | — | — | Fixed bank id used when `dynamicBankId` is off. |
+| `bankIdTemplate` | — | — | Template for a derived bank id, e.g. `coding-agent::{gitProject}`. |
+| `globalBankId` | — | — | Cross-project preference bank id; unset keeps per-project isolation. |
+| `globalBankRecall` | — | — | Merge a budgeted global preference block into each turn's injected memory; enabled when `globalBankId` is set unless it is `false`. |
+| `globalBankMaxTokens` | `600` | `600` | Hard token ceiling for the cross-project preference block, counted inside `maxInjectTokens` (100..4000). |
+| `globalBankMaxSharePct` | `20` | `20` | Maximum share of the turn's chosen tier budget the global block may consume (5..50); the effective allowance is `max(60, min(globalBankMaxTokens, floor(tierBudget * pct / 100)))`, so a tiny tier still carries one usable preference line. |
+| `serverMode` | — | — | `self-hosted` (a local server at `apiUrl`) or `daemon` (a managed `hindsight-embed` daemon); a cloud endpoint is refused. |
+| `apiUrl` | — | — | Loopback URL of the Hindsight v1 API; the request layer refuses a non-loopback host, so memories cannot leave the machine. |
+| `apiToken` | — | — | Bearer token for the local server; redacted from every report. |
+| `apiPort` | — | — | Port the managed local daemon binds (1..65535). |
+| `daemonIdleTimeout` | — | — | Idle timeout handed to a started local daemon; `0` lets it outlive the DSH process. |
+| `daemonProfile` | — | — | Profile name passed when the tuner launches a managed daemon. |
+| `embedVersion` | — | — | Pinned `hindsight-embed` version used when launching a daemon. |
+| `embedPackagePath` | — | — | Path to a local `hindsight-embed` package used instead of a fetched one. |
+| `maxParallelRetains` | — | — | How many retain requests one session flush keeps in flight (1..64). |
+| `pageRefreshEveryTurns` | — | — | Refresh page content every N turns (1..1000). |
+| `pageSearchLimit` | — | — | Maximum pages returned by one page search; `status` reports the limit binding when the observed page count reaches it. |
+| `seedLimit` | — | — | Maximum Git commits ingested by one seed (1..100000). |
+| `surveyRefreshCommits` | — | — | Re-run the zero-LLM codebase survey after N new commits; `0` re-surveys on every commit. |
+| `gitIngest` | — | — | Git commit ingestion: a boolean or `auto`, `commits`, `off`, `none`. |
+| `autoReflect` | — | — | Refresh the bank with a background reflection between turns. |
+| `codebaseSurvey` | — | — | Ingest the zero-LLM architecture and exported-symbol survey into the bank. |
+| `autoUpdate` | — | — | Upstream switch for updating the managed daemon automatically; the tuner reports and validates it, the integration acts on it. |
+| `retainExtractionMode` | — | — | Extraction mode sent with each retain (`retain_extraction_mode`); the tuner validates the string, the server interprets it. |
+| `toolGuideExtra` | — | — | Extra text appended to the native memory tool guide on the first turn. |
+<!-- config-table:end -->
 
 ### Page freshness
 
@@ -590,7 +682,8 @@ The four managed pages (`Architecture`, `Conventions`, `Component Map`, `Key
 Decisions`) are seeded once. Hindsight only refreshes a page from the trigger on
 the page itself (or the bank's `page_default_trigger`), so without one a page is
 stale forever after the first write. Set `pageTriggerType: cron` (with
-`pageTriggerCron`, daily 03:00 UTC by default), `threshold` (refresh after
+`pageTriggerCron`; when it is omitted, a cron trigger falls back to
+`0 3 * * *`), `threshold` (refresh after
 consolidation), or `manual`/`none`; the built-in lane maps these onto Hindsight's
 `trigger` dict, passes the same default when it creates a page, and PATCHes the
 four owned pages when an existing bank still has no schedule. A tick is skipped
@@ -614,6 +707,39 @@ at one bank in the shared Hindsight config:
 - `globalBankRecall` (default `true`) merges a small, budgeted global preference
   block into each turn's injected memory. Set it to `false` to keep the bank for
   manual writes only.
+- The block is capped separately from the project recall:
+  - `globalBankMaxTokens` (schema default `600`, valid 100..4000) is the hard
+    token ceiling for the block, and the ceiling of the recall request that
+    fetches it. It is counted inside `maxInjectTokens` like every other injected
+    memory, so the block cannot push the turn over the per-turn cap. A
+    shared-config `globalBankMaxTokens` value lowers the recall request per
+    workspace; the governor's enforced ceiling and share still come from the
+    bundle row, so a hand-edited file cannot raise them.
+  - `globalBankMaxSharePct` (schema default `20`, valid 5..50) bounds the share
+    of the turn's chosen tier budget the block may consume: the effective
+    allowance is `max(60, min(globalBankMaxTokens, floor(tierBudget * pct / 100)))`.
+    The 60-token floor keeps one usable preference line on a tiny tier;
+    `maxInjectTokens: 0` (cap off) falls back to the hard `globalBankMaxTokens`
+    ceiling. The cap is enforced even when the whole turn would fit — a shared
+    bank silently replacing the project's own recall is exactly the case this
+    cap exists for.
+  - When the selected preferences exceed the allowance, whole bullets are kept
+    in order until the next one would not fit, and the block ends with
+    `…[global preference cut to fit its share budget]`. The provenance markers
+    survive the cut, so a capped block never reads as complete.
+  - The cap is observable: `status --json` reports
+    `injection.globalPref.{maxTokens,maxSharePct}` plus
+    `budget.globalPrefCapped` / `budget.globalPrefSavedTokens`, and the journal
+    records `global_pref_capped` (`allowed`, `before`, `after`, `share`) when a
+    block is cut. The lane's `builtin_global_recall_ok` row carries the block's
+    `tokens`.
+- The block says where it came from. Its opening line is
+  `## 全局偏好（跨项目）[global-pref]` and its footer is `[end global-pref]`; the
+  governor only treats a block as global when that opening line starts the
+  injected text, so a project page that merely mentions `[global-pref]` deeper
+  in a recall is prose, not a second block. A forged marker inside a recalled
+  item is escaped, so a shared memory cannot open or close the region early and
+  pass itself off as project recall.
 - Project turns are still retained into the project bank. Global memories are
   written only explicitly:
   - `hindsight_retain` with `scope: "global"`
@@ -701,6 +827,11 @@ at one bank in the shared Hindsight config:
 - The shared config is global: a value written here is used by Claude Code and
   Codex on the same machine too. That is the point of the shared bank, and also
   why `overwrite` defaults to off.
+- The browser surface is verified only against a running web host: after a
+  restart, run `scripts/verify-live.mjs --ui-url http://127.0.0.1:<port>` to
+  prove the host registers `/api/hindsight-tuner/snapshot` and that the installed
+  client bundle declares the five `dsh.client.inject` slots. Without `--ui-url`
+  that check is a NOTE. See [Verifying a restart](#verifying-a-restart).
 - Disabling the bundle stops the cap and the tuning. It does not revert keys
   already written; run `/hindsight revert` first if that is what you want.
 
@@ -711,12 +842,19 @@ node test/scenario.mjs     # scenario selection and tier-precedence unit tests
 node test/view.mjs         # pure selection/token-helper unit tests
 node test/smoke.mjs        # hermetic unit/behaviour tests
 node test/integration.mjs  # standalone built-in Hindsight HTTP + git + tools + optional external hooks
+node test/config-docs.mjs  # README Configuration table vs schema defaults vs shipped row
 node eval/selftest.mjs     # A/B harness orchestration, with a fake runner
+node scripts/check-config-docs.mjs  # the same drift guard as a CLI (npm run docs:check)
 node scripts/verify-live.mjs  # this machine, after a restart (not part of npm test)
 ```
 
-`npm test` runs the first five with zero external plugin dependencies. The smoke
-test is hermetic: it points `HINDSIGHT_CONFIG` and `DSH_HOME` at a scratch
+`npm test` runs the unit, smoke, integration, surface and regression suites
+wired in `package.json` — all network-free and with zero external plugin
+dependencies — plus the A/B dry-run. The config/docs guard is part of it and also
+runnable directly: `node scripts/check-config-docs.mjs` exits 1 with a readable
+drift list, and `npm run docs:check` is the same command. `scripts/verify-live.mjs`
+is deliberately not part of `npm test`: it inspects this machine, not a fixture.
+The smoke test is hermetic: it points `HINDSIGHT_CONFIG` and `DSH_HOME` at a scratch
 directory, so it never reads or writes your real memory config. The integration
 test runs a local `node:http` Hindsight v1 server against a temporary Git repo
 without `@vectorize-io/hindsight-coding-agents` installed to prove built-in

@@ -12,7 +12,10 @@ What changed from the old per-arm aggregate harness:
 - statistics are **paired at the task level** with a task-cluster bootstrap and a
   preregistered primary comparison;
 - failed, errored and timed-out runs are **never dropped**; structural gaps are
-  reported through a completeness check.
+  reported through a completeness check;
+- deterministic `check` exit codes stay the **only** gate; an optional
+  LLM-as-a-Judge rubric can score deliverables with no oracle (design reviews,
+  refactors) as an explicitly **advisory** signal.
 
 ## Quick start
 
@@ -38,18 +41,23 @@ Useful flags: `--attempts N` (default 3, per-task `maxAttempts` wins),
 `--reset-between-attempts`, `--allow-unmet-requires`, `--worktree-root <dir>`,
 `--prices <file>`, `--bootstraps N` (default 4000), `--seed N` (default
 20260101), `--midr-threshold <rate>` (default 0.05), `--fresh-bank`,
-`--probe-capabilities`, `--json`. Run `node eval/ab.mjs --help` for the complete list.
+`--probe-capabilities`, `--json`, and the optional rubric-judge flags
+`--rubric-model/--rubric-endpoint/--rubric-api-key-env/--rubric-timeout`,
+`--no-rubric`, `--rubric-strict` (see
+[Optional rubric scoring](#optional-rubric-scoring-llm-as-a-judge-advisory)).
+Run `node eval/ab.mjs --help` for the complete list.
 `--fresh-bank` derives a unique timestamped evaluation bank and refuses to
 combine with `--bank` or `--verify-fingerprint`; `--probe-capabilities` records
 whether the server exposes separated Embedding and Operation Validator support.
 
 `--dry-run` prints the matrix (tasks, arms + env, repeats, attempts, worktree
-roots, bank/fingerprint actions) and exits 0 without spawning agents or touching
-the bank. Exit code 1 means a harness error (bad flags/tasks, git failure,
-unknown arm, fingerprint drift); a **completed experiment exits 0 even when every
-task failed**. A worktree that cannot be deleted after the run is reported as a
-warning in `cleanupErrors` and does not change the exit code — the rows and the
-report are already complete.
+roots, bank/fingerprint actions, and per-task rubric presence plus the resolved
+rubric-judge configuration) and exits 0 without spawning agents, touching the
+bank or contacting a judge. Exit code 1 means a harness error (bad flags/tasks,
+git failure, unknown arm, fingerprint drift); a **completed experiment exits 0
+even when every task failed**. A worktree that cannot be deleted after the run is
+reported as a warning in `cleanupErrors` and does not change the exit code — the
+rows and the report are already complete.
 
 ### Tuner journal isolation (`DSH_HOME`)
 
@@ -117,6 +125,28 @@ and asserts that nothing resolves to `~/.dsh`.
   history; naming the starting commit there is refused.
 - `baseSha` (optional): the expected pre-fix base commit, checked against
   `asOf` and `exclude` when both are present.
+- `rubric` (optional): an LLM-as-a-Judge rubric for deliverables with no
+  deterministic oracle. The deterministic `check` still decides pass/fail; the
+  rubric score is advisory and is only computed when a judge is configured.
+  Schema:
+
+  ```json
+  "rubric": {
+    "passScore": 0.75,
+    "criteria": [
+      { "id": "evidence", "description": "Cites concrete files and lines.", "weight": 3 },
+      { "id": "accuracy", "description": "Claims match the repository.", "weight": 2,
+        "min": 0, "max": 1 }
+    ]
+  }
+  ```
+
+  `id` and `description` are required; `id`s must be unique; `weight` defaults
+  to `1` (finite, `> 0`); `min`/`max` default to `0`/`1` (finite, `min < max`,
+  one scale per criterion); `passScore` defaults to `0.7` (finite, `0..1`).
+  The rubric is validated while the task file is loaded, so a typo fails before
+  any worktree or agent run. `eval/tasks.example.json` includes a
+  code-review task with a rubric.
 
 Leak prevention is a harness error, not a warning: evidence that cannot show its
 own history cutoff is not evidence. The audit runs for `--dry-run` too, and the
@@ -274,6 +304,104 @@ first pass. Attempt rows carry `passed`, `tokens`, `usage`, `durationMs`,
 Manual metrics are deliberately not invented by the harness. Keep the audit
 sheet with the report so the numbers can be rechecked.
 
+## Optional rubric scoring (LLM-as-a-Judge, advisory)
+
+Some deliverables have no deterministic oracle at all: architecture reviews,
+design documents, refactor quality, review comments. A task may declare an
+optional `rubric` (see [Task file](#task-file)) and the harness will ask an
+OpenAI-compatible judge to score the agent's final output against it.
+
+**The deterministic check stays the only gate.** A rubric can never turn a
+failed `check` into a pass, a `rubric.passed: false` never fails a row, and no
+rubric number feeds the success rate, MIDR, cost, paired statistics or the
+completeness check. Rubric rows are aggregated separately into
+`metrics[arm].rubric` and printed in a distinct *ADVISORY* block; treat them as
+a secondary signal for human review, not evidence of correctness.
+
+### Judge flags and environment
+
+| Flag | Env fallback | Meaning |
+| --- | --- | --- |
+| `--rubric-model <id>` | `HINDSIGHT_EVAL_RUBRIC_MODEL` | judge model id (required) |
+| `--rubric-endpoint <url>` | `HINDSIGHT_EVAL_RUBRIC_ENDPOINT`, else `OPENAI_BASE_URL`, else `DEEPSEEK_BASE_URL` | base URL (`http://127.0.0.1:8080/v1`) or full `/chat/completions` URL (required) |
+| `--rubric-api-key-env <ENV>` | — (default `HINDSIGHT_EVAL_RUBRIC_API_KEY`) | env var holding the bearer token; the value is never written to the report |
+| `--rubric-timeout <ms>` | — (default 30000) | per judge request timeout |
+| `--no-rubric` | — | never score rubrics, even when tasks declare them |
+| `--rubric-strict` | — | a judge/parse error fails the attempt (`failureSignature: rubric-judge-error`); a low rubric score still does not |
+
+The judge runs only when a model **and** an endpoint are configured; otherwise a
+warning is printed and rubric scoring is skipped (rows carry no `rubric` field).
+The API key is optional so a local OpenAI-compatible server needs no auth. With
+`--rubric-strict`, a judge transport/parse error becomes a row failure; that is
+the *only* way rubric machinery can affect `passed`, and retries still follow
+`maxAttempts` as usual. `--rubric-strict` cannot be combined with `--no-rubric`.
+
+### How a judgment is produced
+
+`eval/rubric.mjs` builds a deterministic prompt from the task prompt, the rubric
+criteria (ids, weights, per-criterion `min..max` scale), the deterministic
+check command/outcome and the agent's final output (clipped to 12000 chars and
+labelled *untrusted data*). The judge must answer JSON only:
+
+```json
+{"scores":[{"id":"evidence","score":0.9,"reason":"cites src/search.js:14"}],
+ "summary":"Two findings are specific; one claim is unsupported."}
+```
+
+Replies are parsed tolerantly (markdown fences, prose before/after), but
+strictly validated: every criterion id exactly once, no unknown ids, every score
+finite and inside its own scale, score order normalized to rubric order.
+`score` is the weighted normalized mean `sum(w_i * norm_i) / sum(w_i)` and
+`passed` is `score >= passScore`. Missing/duplicate/unknown ids and
+out-of-range scores are judge errors (advisory by default, fatal only with
+`--rubric-strict`).
+
+### Row and report shape
+
+```jsonc
+"rows": [{ "...": "attempt row",
+  "rubric": {
+    "scored": true, "score": 0.833, "passScore": 0.75, "passed": true,
+    "criteria": [{ "id": "evidence", "score": 0.9, "normalized": 0.9,
+                   "weight": 3, "reason": "…" }],
+    "summary": "…", "judge": { "modelId": "served-model" }, "rawLength": 412
+  } }],
+"metrics": { "A3": { "…": "summarizeArm fields",
+                     "rubric": { "rows": 4, "scored": 4, "errors": 0,
+                                 "invalid": 0, "passed": 3, "scoreMean": 0.812,
+                                 "passRate": 75.0, "advisory": true } } },
+"experiment": { "rubric": { "declaredTasks": ["review-search-design"],
+                            "enabled": true, "strict": false,
+                            "model": "…", "modelSource": "--rubric-model",
+                            "endpoint": "…", "endpointSource": "flag",
+                            "apiKeyEnv": "HINDSIGHT_EVAL_RUBRIC_API_KEY",
+                            "apiKeySet": true, "timeoutMs": 30000,
+                            "agentOutputLimit": 12000,
+                            "advisory": "…" } }
+```
+
+A failed judgment is recorded as `"rubric": {"scored": false, "error": "…"}`.
+`--dry-run` validates rubrics, prints their presence per task and the resolved
+judge configuration, and never contacts the judge. The judge configuration is
+part of the experiment record (model, endpoint, source of each, key env var
+name); keep it with the report so the advisory numbers are reproducible.
+
+### Limitations of rubric scoring
+
+- **Judges are non-deterministic.** The same output can score differently
+  across calls, models and even prompt orderings; temperature is pinned to 0 and
+  the prompt is fixed, but provider sampling is not. Never compare tiny score
+  deltas between arms, and never report a rubric score as a task success rate.
+- **The agent's output is untrusted input.** The prompt labels it as data, but a
+  malicious agent can still write text that flatters the judge. Treat a rubric
+  score as a heuristic for human review, not a security boundary.
+- **Rubric weights and passScore are choices, not facts.** Preregister them with
+  the task file; changing them after seeing results invalidates the comparison.
+- **No automatic gate integration.** Rubric scores are reported, not tested
+  against a threshold across arms; MIDR and the paired comparison remain built
+  on deterministic rows. An aggregate rubric gate would need its own
+  preregistered analysis plan and is intentionally not implemented here.
+
 ## Statistics
 
 `pairedComparison(rowsBaseline, rowsTreatment, {seed, bootstraps, alpha})`
@@ -359,6 +487,11 @@ Record with every reported result:
 6. **Seed/bootstraps/alpha** and the preregistered `--primary`.
 7. **Prices** file when cost is in USD (otherwise note the token proxy).
 8. **Manual audit sheet** for Memory Precision / False Fact Adoption.
+9. **Rubric judge config** when rubric scoring ran: `experiment.rubric` records
+   the model, endpoint and where each came from, the timeout, `strict`, and the
+   API-key env var *name* (never the key). Keep the advisory
+   `metrics[arm].rubric` numbers beside the deterministic ones, never as a
+   substitute for them.
 
 ## Report shape
 
@@ -369,10 +502,12 @@ Record with every reported result:
   "arms": [{ "name": "A3", "env": { ... }, "hint": "...", "requires": [] }],
   "tasks": [{ "id": "...", "prompt": "...", "cwd": "...", "check": {...} }],
   "rows": [ /* one row per attempt: taskId, arm, repeat, attempt, passed, tokens,
-               usage, durationMs, cost, failureSignature, error */ ],
+               usage, durationMs, cost, failureSignature, error, and (only when
+               rubric scoring ran) an advisory rubric result */ ],
   "runs": [ /* taskId, arm, repeat, passed, attempts, successAtAttempt,
                tokens, cost, durationMs */ ],
-  "metrics": { "A3": { /* summarizeArm fields */ }, "A1": { ... } },
+  "metrics": { "A3": { /* summarizeArm fields, plus `rubric` advisory stats when
+                          rubric rows exist */ }, "A1": { ... } },
   "completeness": { "ok": true, "problems": [] },
   "leakage": { "ok": true, "checked": 12,
                "sets": { "screening": 8, "confirmation": 4 }, "problems": [] },
@@ -384,6 +519,10 @@ Record with every reported result:
                   "rel", "cwd" }],
   "experiment": { "startedAt", "finishedAt", "agent", "timeoutMs", "seed",
                   "allowUnmetRequires", "armRequires",
+                  "rubric": { "declaredTasks", "enabled", "strict", "model",
+                              "modelSource", "endpoint", "endpointSource",
+                              "apiKeyEnv", "apiKeySet", "timeoutMs",
+                              "agentOutputLimit", "advisory" },
                   "plugin": { "name": "@jameryw/dsh-hindsight-tuner", "version": "0.18.0" },
                   "bankId": "coding-agent::repo",
                   "tuner": { "configPath", "configSha256", "statePath",
@@ -395,8 +534,10 @@ Record with every reported result:
 
 Text reports contain the arm table, the preregistered paired comparison,
 completeness warnings, the explicit "failed, errored and timed-out runs are
-included in every rate and cost" line, the failed-run inventory and a task × arm
-solved/runs matrix.
+included in every rate and cost" line, the failed-run inventory, a task × arm
+solved/runs matrix, and — only when rubric scoring ran — a separate
+`rubric scoring (ADVISORY …)` block that is explicitly not part of the gates,
+completeness or MIDR.
 
 ## Limitations
 
@@ -425,6 +566,10 @@ solved/runs matrix.
   manually (or use `--keep-worktrees` deliberately).
 - **Manual metrics are not automated.** Memory Precision and False Fact Adoption
   require a human audit and a recorded sampling rule.
+- **Rubric scores are advisory and judge-dependent.** An LLM judge can score the
+  same output differently across calls and models, and rubric results never feed
+  the gates, MIDR or completeness. See
+  [Optional rubric scoring](#optional-rubric-scoring-llm-as-a-judge-advisory).
 - **Leak audit proves the metadata, not the seeding.** `asOf`, `baseSha` and the
   screening/confirmation split are asserted automatically, but whether only
   pre-cutoff history was actually seeded into the bank is still an operator step:
@@ -446,6 +591,7 @@ solved/runs matrix.
 | `eval/bank.mjs` | bank resolution, Pages tree/stats fingerprinting, fingerprint files, `verifyFingerprint`/`assertFrozen` |
 | `eval/stats.mjs` | attempt-row costs, `summarizeArm`, `assertComplete`, task-cluster `pairedComparison`, `formatStatsReport` |
 | `eval/leak.mjs` | leak-prevention audit: `asOf`/`baseSha` cutoff, `exclude` targets, screening/confirmation disjointness |
+| `eval/rubric.mjs` | optional advisory rubric scoring: `normalizeRubric`, `rubricPrompt`, `parseJudgeReply`, `scoreRubric`, `createHttpJudge`, `summarizeRubric` |
 | `eval/harness.mjs` | attempts-aware `evaluate`, derived runs, `formatReport`, `writeReport` |
 | `eval/ab.mjs` | CLI: flags, task/arm loading, worktree + bank lifecycle, agent/check spawning, JSON report |
 | `eval/selftest.mjs` | offline deterministic selftest (temp git repo, fake bank, synthetic rows, CLI dry runs) |
@@ -463,7 +609,10 @@ state, starts local `node:http` fake banks to exercise fingerprint capture
 verification, checks completeness/cost/bootstrap statistics against synthetic
 rows, drives the harness attempts loop with fake runners, and runs the real CLI
 several times with `--dry-run` (text and JSON plans, unmet-requires refusal,
-report warning) plus one end-to-end run against a temporary repository with a
-fake agent. It points `DSH_HOME` at its own temp root, so the plugin's journal
+report warning, rubric presence and `--no-rubric`) plus end-to-end runs against
+temporary repositories with fake agents and — for rubric scoring — local
+`node:http` OpenAI-compatible judges (advisory and `--rubric-strict` paths,
+including the invariant that a failed deterministic check never passes because
+of a rubric). It points `DSH_HOME` at its own temp root, so the plugin's journal
 and `state.json` never reach `~/.dsh`. It finishes in a few seconds, requires no
 network or real agent, and exits non-zero with per-check details on failure.

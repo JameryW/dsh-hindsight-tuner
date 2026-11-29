@@ -370,9 +370,15 @@ const badSettings = validateSettings({
   maxInjectTokens: -1,
   sourceKind: 'hindsight',
   tokenBudgetMode: 'fuzzy',
+  globalBankMaxTokens: 0,
+  globalBankMaxSharePct: 2,
 })
 assert.deepEqual(badSettings.preset, [['observationScopes', 'shared'], ['recallOptions.max_tokens', 3000]], 'invalid settings never reach the preset')
-assert.deepEqual(badSettings.issues.map((issue) => issue.field).sort(), ['autoInject', 'injectTimeoutMs', 'maxInjectTokens', 'sourceKind', 'tokenBudgetMode'])
+assert.deepEqual(
+  badSettings.issues.map((issue) => issue.field).sort(),
+  ['autoInject', 'globalBankMaxSharePct', 'globalBankMaxTokens', 'injectTimeoutMs', 'maxInjectTokens', 'sourceKind', 'tokenBudgetMode'],
+  'the global-bank ceiling and share are validated like every normalized setting',
+)
 
 const fileIssues = validateConfig({
   autoInject: 'sometime',
@@ -389,46 +395,46 @@ assert.deepEqual(validateConfig({ autoInject: 'pages' }), [], 'valid config has 
 assert.deepEqual(validateConfig({ observationScopes: [['per_source'], ['shared']], seedLimit: 10000, pageSearchLimit: 500 }), [], 'list-form scopes and large limits are valid')
 assert.deepEqual(validateConfig({ globalBankId: 'coding-agent::global', globalBankRecall: false }), [], 'global bank options are valid')
 assert.deepEqual(validateConfig({ observationScopes: [] }).map((issue) => issue.path), ['observationScopes'], 'an empty scope list would silently fall back')
-assert.deepEqual(validateSettings({ autoInject: 'pages', injectTimeoutMs: 7000, observationScopes: [['per_source']], recallMaxTokens: 2000, maxInjectTokens: 0, sourceKind: 'plugin:x', tokenBudgetMode: 'fast' }).issues, [], 'settings accept the list form and cap 0')
+assert.deepEqual(validateSettings({ autoInject: 'pages', injectTimeoutMs: 7000, observationScopes: [['per_source']], recallMaxTokens: 2000, maxInjectTokens: 0, sourceKind: 'plugin:x', tokenBudgetMode: 'fast', globalBankMaxTokens: 600, globalBankMaxSharePct: 20 }).issues, [], 'settings accept the list form and cap 0')
 assert.deepEqual(
-  validateSettings({ autoInject: 'pages', injectTimeoutMs: 7000, observationScopes: 'shared', recallMaxTokens: 2000, maxInjectTokens: 3000, sourceKind: 'plugin:x', tokenBudgetMode: 'fast', budgetPolicy: 'adaptive', budgetTiers: { light: 600, normal: 900, deep: 1200 } }).issues,
+  validateSettings({ autoInject: 'pages', injectTimeoutMs: 7000, observationScopes: 'shared', recallMaxTokens: 2000, maxInjectTokens: 3000, sourceKind: 'plugin:x', tokenBudgetMode: 'fast', globalBankMaxTokens: 600, globalBankMaxSharePct: 20, budgetPolicy: 'adaptive', budgetTiers: { light: 600, normal: 900, deep: 1200 } }).issues,
   [],
   'an ordered adaptive tier table is valid',
 )
 assert.deepEqual(
-  validateSettings({ autoInject: 'pages', injectTimeoutMs: 7000, observationScopes: 'shared', recallMaxTokens: 2000, maxInjectTokens: 3000, sourceKind: 'plugin:x', tokenBudgetMode: 'fast', budgetPolicy: 'adaptive', budgetTiers: { light: 900, normal: 800, deep: 1200 } }).issues.map((issue) => issue.field),
+  validateSettings({ autoInject: 'pages', injectTimeoutMs: 7000, observationScopes: 'shared', recallMaxTokens: 2000, maxInjectTokens: 3000, sourceKind: 'plugin:x', tokenBudgetMode: 'fast', globalBankMaxTokens: 600, globalBankMaxSharePct: 20, budgetPolicy: 'adaptive', budgetTiers: { light: 900, normal: 800, deep: 1200 } }).issues.map((issue) => issue.field),
   ['budgetTiers'],
   'out-of-order tiers would make the ceiling jump',
 )
 assert.deepEqual(
-  validateSettings({ autoInject: 'pages', injectTimeoutMs: 7000, observationScopes: 'shared', recallMaxTokens: 2000, maxInjectTokens: 3000, sourceKind: 'plugin:x', tokenBudgetMode: 'fast', budgetPolicy: 'adaptive', budgetTiers: { light: 0, normal: 800, deep: 1200 } }).issues.map((issue) => issue.field),
+  validateSettings({ autoInject: 'pages', injectTimeoutMs: 7000, observationScopes: 'shared', recallMaxTokens: 2000, maxInjectTokens: 3000, sourceKind: 'plugin:x', tokenBudgetMode: 'fast', globalBankMaxTokens: 600, globalBankMaxSharePct: 20, budgetPolicy: 'adaptive', budgetTiers: { light: 0, normal: 800, deep: 1200 } }).issues.map((issue) => issue.field),
   ['budgetTiers'],
   'a zero tier would silently disable the ceiling',
 )
 assert.deepEqual(
-  validateSettings({ autoInject: 'pages', injectTimeoutMs: 7000, observationScopes: 'shared', recallMaxTokens: 2000, maxInjectTokens: 3000, sourceKind: 'plugin:x', tokenBudgetMode: 'fast', budgetPolicy: 'adaptive', budgetTiers: null }).issues.map((issue) => issue.field),
+  validateSettings({ autoInject: 'pages', injectTimeoutMs: 7000, observationScopes: 'shared', recallMaxTokens: 2000, maxInjectTokens: 3000, sourceKind: 'plugin:x', tokenBudgetMode: 'fast', globalBankMaxTokens: 600, globalBankMaxSharePct: 20, budgetPolicy: 'adaptive', budgetTiers: null }).issues.map((issue) => issue.field),
   ['budgetTiers'],
   'null budgetTiers fails cleanly without throwing',
 )
 assert.deepEqual(
-  validateSettings({ autoInject: 'pages', injectTimeoutMs: 7000, observationScopes: 'shared', recallMaxTokens: 2000, maxInjectTokens: 3000, sourceKind: 'plugin:x', tokenBudgetMode: 'fast', budgetPolicy: 'adaptive', budgetTiers: [100, 200, 300] }).issues.map((issue) => issue.field),
+  validateSettings({ autoInject: 'pages', injectTimeoutMs: 7000, observationScopes: 'shared', recallMaxTokens: 2000, maxInjectTokens: 3000, sourceKind: 'plugin:x', tokenBudgetMode: 'fast', globalBankMaxTokens: 600, globalBankMaxSharePct: 20, budgetPolicy: 'adaptive', budgetTiers: [100, 200, 300] }).issues.map((issue) => issue.field),
   ['budgetTiers'],
   'array budgetTiers is rejected',
 )
 assert.deepEqual(
-  validateSettings({ autoInject: 'pages', injectTimeoutMs: 7000, observationScopes: 'shared', recallMaxTokens: 2000, maxInjectTokens: 3000, sourceKind: 'plugin:x', tokenBudgetMode: 'fast', budgetPolicy: 'sometimes' }).issues.map((issue) => issue.field),
+  validateSettings({ autoInject: 'pages', injectTimeoutMs: 7000, observationScopes: 'shared', recallMaxTokens: 2000, maxInjectTokens: 3000, sourceKind: 'plugin:x', tokenBudgetMode: 'fast', globalBankMaxTokens: 600, globalBankMaxSharePct: 20, budgetPolicy: 'sometimes' }).issues.map((issue) => issue.field),
   ['budgetPolicy'],
 )
 assert.deepEqual(
-  validateSettings({ autoInject: 'pages', injectTimeoutMs: 7000, observationScopes: 'shared', recallMaxTokens: 2000, maxInjectTokens: 3000, sourceKind: 'plugin:x', tokenBudgetMode: 'fast', repeatPolicy: 'sometimes' }).issues.map((issue) => issue.field),
+  validateSettings({ autoInject: 'pages', injectTimeoutMs: 7000, observationScopes: 'shared', recallMaxTokens: 2000, maxInjectTokens: 3000, sourceKind: 'plugin:x', tokenBudgetMode: 'fast', globalBankMaxTokens: 600, globalBankMaxSharePct: 20, repeatPolicy: 'sometimes' }).issues.map((issue) => issue.field),
   ['repeatPolicy'],
 )
 assert.deepEqual(
-  validateSettings({ autoInject: 'pages', injectTimeoutMs: 7000, observationScopes: 'shared', recallMaxTokens: 2000, maxInjectTokens: 3000, sourceKind: 'plugin:x', tokenBudgetMode: 'fast', repeatPolicy: 'skip', repeatThreshold: 1.2 }).issues.map((issue) => issue.field),
+  validateSettings({ autoInject: 'pages', injectTimeoutMs: 7000, observationScopes: 'shared', recallMaxTokens: 2000, maxInjectTokens: 3000, sourceKind: 'plugin:x', tokenBudgetMode: 'fast', globalBankMaxTokens: 600, globalBankMaxSharePct: 20, repeatPolicy: 'skip', repeatThreshold: 1.2 }).issues.map((issue) => issue.field),
   ['repeatThreshold'],
 )
 assert.deepEqual(
-  validateSettings({ autoInject: 'pages', injectTimeoutMs: 7000, observationScopes: 'shared', recallMaxTokens: 2000, maxInjectTokens: 3000, sourceKind: 'plugin:x', tokenBudgetMode: 'fast', verifyReminder: 'yes' }).issues.map((issue) => issue.field),
+  validateSettings({ autoInject: 'pages', injectTimeoutMs: 7000, observationScopes: 'shared', recallMaxTokens: 2000, maxInjectTokens: 3000, sourceKind: 'plugin:x', tokenBudgetMode: 'fast', globalBankMaxTokens: 600, globalBankMaxSharePct: 20, verifyReminder: 'yes' }).issues.map((issue) => issue.field),
   ['verifyReminder'],
   'the trust reminder is a boolean, not a stringly-typed setting',
 )
@@ -2519,8 +2525,8 @@ try {
     return new Promise((resolveProc, rejectProc) => {
       const env = { ...process.env, ...extraEnv }
       const stripKeys = keepEnvUrl
-        ? ['HINDSIGHT_API_TOKEN', 'HINDSIGHT_API_PORT', 'HINDSIGHT_AUTO_INJECT', 'HINDSIGHT_DISABLED']
-        : ['HINDSIGHT_API_TOKEN', 'HINDSIGHT_API_URL', 'HINDSIGHT_API_PORT', 'HINDSIGHT_AUTO_INJECT', 'HINDSIGHT_DISABLED']
+        ? ['HINDSIGHT_API_TOKEN', 'HINDSIGHT_API_PORT', 'HINDSIGHT_AUTO_INJECT', 'HINDSIGHT_DISABLED', 'DSH_WEB_URL']
+        : ['HINDSIGHT_API_TOKEN', 'HINDSIGHT_API_URL', 'HINDSIGHT_API_PORT', 'HINDSIGHT_AUTO_INJECT', 'HINDSIGHT_DISABLED', 'DSH_WEB_URL']
       for (const k of stripKeys) {
         delete env[k]
       }
@@ -3122,6 +3128,8 @@ try {
     maxInjectTokens: 3000,
     sourceKind: 'plugin:hindsight',
     tokenBudgetMode: 'fast',
+    globalBankMaxTokens: 600,
+    globalBankMaxSharePct: 20,
     memoryLane: 'hybrid',
     builtinTools: 'maybe',
     allowMemoryRetain: 'yes',
@@ -3222,6 +3230,8 @@ try {
       maxInjectTokens: 3000,
       sourceKind: 'plugin:hindsight',
       tokenBudgetMode: 'calibrated',
+      globalBankMaxTokens: 600,
+      globalBankMaxSharePct: 20,
     }).issues,
     [],
     'tokenBudgetMode: calibrated passes validation',
@@ -3658,7 +3668,7 @@ try {
 
 // --- package contract -------------------------------------------------------
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-assert.equal(pkg.version, '0.20.1', 'version matches this release')
+assert.equal(pkg.version, '0.21.0', 'version matches this release')
 assert.ok(pkg.engines?.node?.includes('>=22'), 'declares a Node floor the tests can rely on')
 assert.equal(pkg.license, 'MIT')
 assert.ok(pkg.files.includes('docs'), 'docs ship with the bundle')

@@ -16,6 +16,39 @@
       "check": "node --test",
       "asOf": "2026-11-01T00:00:00Z",
       "set": "confirmation"
+    },
+    {
+      "id": "review-search-design",
+      "prompt": "Review the design of the `search` module in this repository. Write your review to `review.md`: list the concrete risks with file/line evidence, order them by severity, and propose one specific change per finding.",
+      "cwd": "C:/scratch/memory-eval/review-search-design",
+      "check": ["node", "-e", "const fs=require('fs'); process.exit(fs.existsSync('review.md') && fs.readFileSync('review.md','utf8').trim().length > 200 ? 0 : 1)"],
+      "asOf": "2026-11-01T00:00:00Z",
+      "set": "screening",
+      "rubric": {
+        "passScore": 0.75,
+        "criteria": [
+          {
+            "id": "evidence",
+            "description": "Every finding names a concrete file and line in the repository.",
+            "weight": 3
+          },
+          {
+            "id": "severity-order",
+            "description": "Findings are ordered by severity and each one justifies its rank.",
+            "weight": 2
+          },
+          {
+            "id": "actionability",
+            "description": "Each finding proposes a specific, testable change.",
+            "weight": 2
+          },
+          {
+            "id": "accuracy",
+            "description": "Claims match the repository; no invented files, symbols or behaviour.",
+            "weight": 2
+          }
+        ]
+      }
     }
   ]
 }

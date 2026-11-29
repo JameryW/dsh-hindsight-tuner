@@ -1,5 +1,80 @@
 # Changelog
 
+## 0.21.0
+
+- **Cross-project preferences are budgeted, tagged, and capped**
+  (`lib/envelope.js`, `lib/memory-lane.js`, `lib/governor.js`,
+  `lib/validate.js`, `index.js`, `test/global-pref.mjs`,
+  `test/integration.mjs`): the global-bank recall used to spend up to 600
+  tokens, had no share limit, was concatenated with project recall, and was
+  indistinguishable from it — a shared bank from other repositories could
+  replace the current project's own memory and no reader could tell. The block
+  now opens with `## 全局偏好（跨项目）[global-pref]` and closes with
+  `[end global-pref]`; `globalBankMaxTokens` (default 600, 100..4000) and
+  `globalBankMaxSharePct` (default 20, 5..50) give it a hard ceiling and a
+  share of the chosen tier budget — `max(60, min(cap, floor(tierBudget * pct /
+  100)))` — enforced even when the whole turn would fit, which is exactly the
+  case this cap exists for. Only whole bullets are kept, the cut marker names
+  the loss, the footer and provenance survive the cut, and marker-shaped text
+  inside a recalled preference is escaped so a shared memory cannot close the
+  region early. The shipped row runs `verifyReminder: true`, and its envelope
+  wrapping used to escape the lane's own markers, which would have made the cap
+  a silent no-op; the governor now escapes only the untrusted tail. Status
+  reports `injection.globalPref` plus `budget.globalPrefCapped` /
+  `globalPrefSavedTokens`, and the journal records `global_pref_capped`
+  (`allowed`, `before`, `after`, `share`) with `tokens` on
+  `builtin_global_recall_ok`. A new regression suite pins cap-off, light,
+  deep, tiny-tier floor, forged-marker and framing cases.
+
+- **Configuration docs can no longer drift** (`scripts/config-reference.mjs`,
+  `scripts/check-config-docs.mjs`, `test/config-docs.mjs`, `README.md`,
+  `cordis.patch.yml`): the README Configuration table was handwritten next to
+  the real schema defaults (`index.js#normalizeConfig`) and the shipped row
+  (`cordis.patch.yml`) and had drifted — it advertised `maxInjectTokens` 3000
+  for a row that ships 2400, `autoInject` pages for a row that ships recall,
+  and `prewarmDaemon` false for a row that ships true. The table is now
+  generated from row descriptors plus the real normalizer plus the shipped row
+  between markers, `npm run docs:check` fails on drift (undocumented shipped
+  key, stale schema default, shipped/schema type mismatch, `CONFIG_RULES` key
+  without a documented row, or a documented default that no longer exists), and
+  `--write` regenerates the block. `npm test` and CI run the guard.
+
+- **Frontend contract snapshots and live injection reachability**
+  (`test/contracts.mjs`, `test/fixtures/ui-contract.json`,
+  `scripts/verify-live.mjs`): the dashboard's five `dsh.client.inject` slots,
+  module identity (`{name, inject:['slots'], apply}`), every slot registration
+  (ids/keys/orders/labels), the two same-origin routes the panel fetches, the
+  `package.json` browser-half contract and the loopback policy are pinned in a
+  generated snapshot (`UPDATE_UI_CONTRACT=1` regenerates it, mismatches print a
+  JSON-path diff). `verify-live` gains `ui` (static: the bundle declares its
+  slots, module id and both routes) and `ui-live` (`--ui-url` / `DSH_WEB_URL`;
+  an unauthenticated 401/403/405 proves the host route is registered, 404
+  proves it is not), so an upstream slot rename or an unloaded host half fails
+  verification instead of surfacing as an empty panel. `DSH_WEB_URL` is
+  stripped from the smoke and isolation child environments so a developer shell
+  cannot make those tests depend on a running GUI.
+
+- **Optional rubric scoring in the A/B harness** (`eval/rubric.mjs`,
+  `eval/ab.mjs`, `eval/harness.mjs`, `eval/selftest.mjs`, `eval/README.md`):
+  tasks may declare a `rubric` (criteria, weights, pass score). After the
+  deterministic `check` passes, the agent's final output is scored by an
+  OpenAI-compatible LLM judge and recorded on the attempt row and aggregated per
+  arm as advisory (`metrics[arm].rubric`, printed separately with an explicit
+  "not part of the deterministic gate, completeness or MIDR" label).
+  Deterministic pass/fail, completeness, MIDR and paired statistics are
+  unchanged; `--rubric-strict` only turns a judge/parse error into a failed
+  attempt, and a low score never fails a deterministically correct run.
+  `--no-rubric`, env fallbacks (`HINDSIGHT_EVAL_RUBRIC_MODEL`,
+  `HINDSIGHT_EVAL_RUBRIC_ENDPOINT`, …), the JSON-only judge protocol and the
+  report shape are documented. All new self-test checks run offline against
+  local fake judges.
+
+- **CI runs the whole suite** (`.github/workflows/test.yml`): the workflow now
+  also runs governance, global-pref, config-docs, contracts, surface,
+  isolation, fixes and the eval dry-run, which were previously local-only, so a
+  contract or documentation drift fails on PRs instead of only on the author's
+  machine.
+
 ## 0.20.1
 
 - **Daemon wake no longer kills the daemon it wakes** (`lib/http-client.js`,

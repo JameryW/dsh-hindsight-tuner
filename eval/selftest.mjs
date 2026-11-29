@@ -53,6 +53,17 @@ import {
 } from './stats.mjs'
 import { HINT_SEPARATOR, hintedPrompt } from './agents/claude-hint.mjs'
 import { resolveChatEndpoint, runOpenAiCompatibleAgent } from './agents/openai-compatible.mjs'
+import {
+  DEFAULT_JUDGE_TIMEOUT_MS,
+  DEFAULT_MAX_OUTPUT_CHARS,
+  DEFAULT_PASS_SCORE,
+  createHttpJudge,
+  normalizeRubric,
+  parseJudgeReply,
+  resolveJudgeEndpoint,
+  scoreRubric,
+  summarizeRubric,
+} from './rubric.mjs'
 import { flushJournal } from '../lib/log.js'
 import {
   WorktreeError,
@@ -1395,6 +1406,66 @@ async function harnessChecks() {
     equal(failed, 'bank moved', 'a failing bank check aborts the experiment')
   })
 
+  await checkAsync('evaluate carries rubric results and aggregates them as advisory metrics', async () => {
+    const rubricReport = await evaluate({
+      tasks: [{ id: 'review', prompt: 'review', maxAttempts: 1 }],
+      arms: [{ name: 'A', env: {} }],
+      runTask: async () => ({
+        passed: true,
+        tokens: 10,
+        rubric: {
+          scored: true,
+          score: 0.8,
+          passScore: 0.7,
+          passed: true,
+          criteria: [{ id: 'evidence', score: 0.8, normalized: 0.8, weight: 1 }],
+          summary: 'ok',
+          judge: { modelId: 'judge-x' },
+          rawLength: 42,
+        },
+      }),
+    })
+    equal(rubricReport.rows[0].rubric.scored, true, 'row carries the rubric result')
+    equal(rubricReport.rows[0].rubric.score, 0.8, 'row carries the rubric score')
+    equal(rubricReport.rows[0].rubric.judge.modelId, 'judge-x', 'row carries the judge model')
+    equal(rubricReport.metrics.A.rubric.scored, 1, 'metrics aggregate scored rows')
+    equal(rubricReport.metrics.A.rubric.rows, 1, 'metrics count rubric rows')
+    approx(rubricReport.metrics.A.rubric.scoreMean, 0.8, 1e-9, 'metrics aggregate the mean score')
+    equal(rubricReport.metrics.A.successRate, 100, 'deterministic success rate unchanged')
+    equal(rubricReport.completeness.ok, true, 'rubric rows do not affect completeness')
+    const text = formatReport(rubricReport)
+    includes(text, 'rubric scoring (ADVISORY', 'report prints the advisory rubric block')
+    includes(text, 'not part of the deterministic gate', 'advisory wording is explicit')
+
+    const weird = await evaluate({
+      tasks: [{ id: 'review', prompt: 'review', maxAttempts: 1 }],
+      arms: [{ name: 'A', env: {} }],
+      runTask: async () => ({ passed: true, rubric: 'not-an-object' }),
+    })
+    equal('rubric' in weird.rows[0], false, 'non-object rubric result dropped')
+    equal(weird.metrics.A.rubric, undefined, 'no advisory metrics without rubric rows')
+  })
+
+  await checkAsync('a failed deterministic check stays failed even when the rubric passes', async () => {
+    const gated = await evaluate({
+      tasks: [{ id: 'review', prompt: 'review', maxAttempts: 1 }],
+      arms: [{ name: 'A', env: {} }],
+      runTask: async () => ({
+        passed: false,
+        failureSignature: 'check-exit-1',
+        rubric: { scored: true, score: 1, passScore: 0.7, passed: true },
+      }),
+    })
+    equal(gated.rows[0].passed, false, 'deterministic failure preserved')
+    equal(gated.rows[0].rubric.passed, true, 'rubric verdict kept as an advisory field')
+    equal(gated.metrics.A.successRate, 0, 'success rate stays on the deterministic gate')
+    equal(gated.metrics.A.firstAttemptSuccessRate, 0, 'first-attempt rate unchanged')
+    equal(gated.runs[0].passed, false, 'derived run stays failed')
+    equal(gated.completeness.ok, true, 'completeness unaffected')
+    equal(gated.metrics.A.rubric.scored, 1, 'advisory rubric stats still aggregated')
+    equal(gated.metrics.A.rubric.passRate, 100, 'advisory rubric pass rate recorded separately')
+  })
+
   await checkAsync('writeReport writes readable JSON atomically', async () => {
     const target = join(await makeTempDir('report'), 'nested', 'report.json')
     const written = writeReport(report, target)
@@ -1420,6 +1491,520 @@ async function harnessChecks() {
 
   check('stats zero prices document the token proxy', () => {
     equal(ZERO_PRICES.inputPerMTok, 0, 'zero price')
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Rubric (LLM-as-a-Judge) checks: offline and advisory-only by construction
+// ---------------------------------------------------------------------------
+
+async function rubricChecks() {
+  const validSpec = {
+    criteria: [
+      { id: 'evidence', description: 'Cites concrete files and lines.', weight: 2 },
+      { id: 'accuracy', description: 'Claims match the repository.' },
+    ],
+  }
+  const rubric = normalizeRubric(validSpec)
+
+  check('normalizeRubric accepts a valid spec and applies documented defaults', () => {
+    equal(rubric.criteria.length, 2, 'criterion count')
+    equal(rubric.criteria[0].id, 'evidence', 'criterion id trimmed')
+    equal(rubric.criteria[0].weight, 2, 'explicit weight kept')
+    equal(rubric.criteria[1].weight, 1, 'default weight')
+    equal(rubric.criteria[0].min, 0, 'default min')
+    equal(rubric.criteria[0].max, 1, 'default max')
+    equal(rubric.passScore, DEFAULT_PASS_SCORE, 'default passScore')
+    equal(normalizeRubric({ ...validSpec, passScore: 0.4 }).passScore, 0.4, 'explicit passScore kept')
+    const scaled = normalizeRubric({
+      criteria: [{ id: 'quality', description: 'Quality', weight: 1.5, min: 1, max: 5 }],
+    })
+    equal(scaled.criteria[0].min, 1, 'custom min')
+    equal(scaled.criteria[0].max, 5, 'custom max')
+    equal(scaled.criteria[0].weight, 1.5, 'fractional weight')
+  })
+
+  check('normalizeRubric rejects malformed specs with task-validation style errors', () => {
+    throws(() => normalizeRubric(null), 'must be an object', 'null spec')
+    throws(() => normalizeRubric({}), 'criteria', 'missing criteria')
+    throws(() => normalizeRubric({ criteria: [] }), 'non-empty array', 'empty criteria')
+    throws(
+      () => normalizeRubric({ criteria: [{ description: 'no id' }] }),
+      'id must be a non-empty string',
+      'missing id',
+    )
+    throws(
+      () => normalizeRubric({ criteria: [{ id: '   ', description: 'blank id' }] }),
+      'id must be a non-empty string',
+      'blank id',
+    )
+    throws(
+      () => normalizeRubric({ criteria: [{ id: 'a' }] }),
+      'description must be a non-empty string',
+      'missing description',
+    )
+    throws(
+      () =>
+        normalizeRubric({
+          criteria: [
+            { id: 'a', description: 'first' },
+            { id: ' a ', description: 'duplicate after trim' },
+          ],
+        }),
+      'duplicate criterion id',
+      'duplicate ids',
+    )
+    throws(
+      () => normalizeRubric({ criteria: [{ id: 'a', description: 'x', weight: 0 }] }),
+      'weight must be a finite number > 0',
+      'zero weight',
+    )
+    throws(
+      () => normalizeRubric({ criteria: [{ id: 'a', description: 'x', weight: -2 }] }),
+      'weight must be a finite number > 0',
+      'negative weight',
+    )
+    throws(
+      () => normalizeRubric({ criteria: [{ id: 'a', description: 'x', min: 2, max: 2 }] }),
+      'must be less than max',
+      'min == max',
+    )
+    throws(
+      () => normalizeRubric({ criteria: [{ id: 'a', description: 'x', min: 3, max: 1 }] }),
+      'must be less than max',
+      'min > max',
+    )
+    throws(() => normalizeRubric({ ...validSpec, passScore: 1.5 }), 'passScore', 'passScore > 1')
+    throws(() => normalizeRubric({ ...validSpec, passScore: -0.1 }), 'passScore', 'passScore < 0')
+    throws(
+      () => normalizeRubric({ criteria: [{ id: 'a', description: 'x', weight: Number.NaN }] }),
+      'weight',
+      'non-finite weight',
+    )
+    let labeled = ''
+    try {
+      normalizeRubric({}, 'task "review".rubric')
+    } catch (error) {
+      labeled = error.message
+    }
+    includes(labeled, 'task "review".rubric.criteria', 'caller label appears in the message')
+  })
+
+  check('parseJudgeReply tolerates fences and prose and returns rubric-ordered scores', () => {
+    const clean = JSON.stringify({
+      scores: [
+        { id: 'accuracy', score: 0.4, reason: 'thin evidence' },
+        { id: 'evidence', score: 0.9, reason: 'names files and lines' },
+      ],
+      summary: 'Solid review with one weak claim.',
+    })
+    const variants = [
+      ['clean', clean],
+      ['fenced', `\`\`\`json\n${clean}\n\`\`\``],
+      ['prose', `Here is my assessment.\n\n${clean}\n\nThanks for reading.`],
+    ]
+    for (const [variant, text] of variants) {
+      const parsed = parseJudgeReply(text, rubric)
+      deepEqual(
+        parsed.scores.map((entry) => entry.id),
+        ['evidence', 'accuracy'],
+        `${variant}: scores returned in rubric order`,
+      )
+      equal(parsed.scores[0].score, 0.9, `${variant}: evidence score`)
+      equal(parsed.scores[0].reason, 'names files and lines', `${variant}: reason kept`)
+      equal(parsed.scores[1].score, 0.4, `${variant}: accuracy score`)
+      equal(parsed.summary, 'Solid review with one weak claim.', `${variant}: summary kept`)
+    }
+    const noSummary = parseJudgeReply(
+      JSON.stringify({ scores: [{ id: 'evidence', score: 0 }, { id: 'accuracy', score: 0 }] }),
+      rubric,
+    )
+    equal(noSummary.summary, '', 'missing summary defaults to an empty string')
+    ok(!('reason' in noSummary.scores[0]), 'missing reason is omitted')
+
+    const noisy = parseJudgeReply(
+      'Example shape: {"foo":1}. Final answer:\n```json\n' +
+        JSON.stringify({
+          scores: [
+            { id: 'evidence', score: 0.7, reason: 7 },
+            { id: 'accuracy', score: 0.2 },
+          ],
+        }) +
+        '\n```',
+      rubric,
+    )
+    equal(noisy.scores[0].score, 0.7, 'an unrelated JSON snippet before the payload is skipped')
+    ok(!('reason' in noisy.scores[0]), 'a non-string reason is dropped rather than fatal')
+  })
+
+  check('parseJudgeReply rejects missing, unknown, duplicate and out-of-range scores', () => {
+    const reply = (scores, extra = {}) => JSON.stringify({ scores, ...extra })
+    throws(
+      () => parseJudgeReply(reply([{ id: 'evidence', score: 0.5 }]), rubric),
+      'accuracy',
+      'missing criterion is named in the error',
+    )
+    throws(
+      () =>
+        parseJudgeReply(
+          reply([
+            { id: 'evidence', score: 0.5 },
+            { id: 'accuracy', score: 0.5 },
+            { id: 'bogus', score: 0.5 },
+          ]),
+          rubric,
+        ),
+      'unknown criterion',
+      'unknown criterion id rejected',
+    )
+    throws(
+      () =>
+        parseJudgeReply(
+          reply([
+            { id: 'evidence', score: 0.5 },
+            { id: 'evidence', score: 0.5 },
+            { id: 'accuracy', score: 0.5 },
+          ]),
+          rubric,
+        ),
+      'more than once',
+      'duplicate criterion id rejected',
+    )
+    throws(
+      () =>
+        parseJudgeReply(
+          reply([
+            { id: 'evidence', score: 1.5 },
+            { id: 'accuracy', score: 0.5 },
+          ]),
+          rubric,
+        ),
+      'outside its',
+      'out-of-range score rejected',
+    )
+    throws(
+      () =>
+        parseJudgeReply(
+          reply([
+            { id: 'evidence', score: 'high' },
+            { id: 'accuracy', score: 0.5 },
+          ]),
+          rubric,
+        ),
+      'finite number',
+      'non-numeric score rejected',
+    )
+    throws(() => parseJudgeReply('no json here', rubric), 'not a JSON object', 'non-JSON reply rejected')
+    throws(() => parseJudgeReply('{"scores":[]}', rubric), 'non-empty array', 'empty scores rejected')
+    throws(() => parseJudgeReply('', rubric), 'non-empty string', 'empty reply rejected')
+  })
+
+  await checkAsync('scoreRubric computes the weighted normalized score and threshold', async () => {
+    const weighted = normalizeRubric({
+      passScore: 0.7,
+      criteria: [
+        { id: 'a', description: 'first criterion', weight: 2 },
+        { id: 'b', description: 'second criterion', weight: 1 },
+      ],
+    })
+    const task = { id: 'review', prompt: 'Review the search module.' }
+    const judgeText = JSON.stringify({
+      scores: [
+        { id: 'a', score: 1 },
+        { id: 'b', score: 0.5 },
+      ],
+      summary: 'ok',
+    })
+    const judgeCalls = []
+    const judge = async (prompt, context) => {
+      judgeCalls.push({ prompt, context })
+      return { text: judgeText, modelId: 'judge-1' }
+    }
+    const scored = await scoreRubric({
+      rubric: weighted,
+      task,
+      agentOutput: 'FINAL NOTES: the cache is unbounded.',
+      judge,
+      check: { command: 'node', args: ['--test'], passed: true, exitCode: 0 },
+      workspace: '/tmp/repo',
+    })
+    equal(judgeCalls.length, 1, 'judge called once')
+    deepEqual(
+      judgeCalls[0].context.rubric.criteria.map((criterion) => criterion.id),
+      ['a', 'b'],
+      'judge receives the normalized rubric',
+    )
+    includes(judgeCalls[0].prompt, 'Review the search module.', 'prompt contains the task prompt')
+    includes(judgeCalls[0].prompt, 'FINAL NOTES', 'prompt contains the agent output')
+    includes(judgeCalls[0].prompt, 'node --test', 'prompt contains the deterministic check')
+    includes(judgeCalls[0].prompt, '/tmp/repo', 'prompt records the workspace')
+    includes(judgeCalls[0].prompt, '"scores"', 'prompt states the JSON reply shape')
+    includes(judgeCalls[0].prompt, 'untrusted data', 'agent output is labelled untrusted')
+    equal(scored.scored, true, 'scored')
+    approx(scored.score, 2.5 / 3, 1e-6, 'weighted normalized score')
+    equal(scored.passScore, 0.7, 'passScore echoed')
+    equal(scored.passed, true, 'score above the threshold passes')
+    equal(scored.criteria.length, 2, 'criteria echoed')
+    approx(scored.criteria[0].normalized, 1, 1e-9, 'first criterion normalized')
+    approx(scored.criteria[1].normalized, 0.5, 1e-9, 'second criterion normalized')
+    equal(scored.criteria[0].weight, 2, 'criterion weight echoed')
+    equal(scored.criteria[0].score, 1, 'raw score echoed')
+    equal(scored.summary, 'ok', 'summary echoed')
+    equal(scored.judge.modelId, 'judge-1', 'judge model id carried')
+    equal(scored.rawLength, judgeText.length, 'raw reply length recorded')
+  })
+
+  await checkAsync('scoreRubric normalizes custom scales and compares at passScore', async () => {
+    const task = { id: 't', prompt: 'do the task' }
+    const scale = normalizeRubric({
+      passScore: 0.5,
+      criteria: [{ id: 'quality', description: 'Quality', min: 1, max: 5 }],
+    })
+    const atThreshold = await scoreRubric({
+      rubric: scale,
+      task,
+      agentOutput: 'x',
+      judge: () => JSON.stringify({ scores: [{ id: 'quality', score: 3 }] }),
+    })
+    equal(atThreshold.score, 0.5, 'score 3 of a 1..5 scale normalizes to 0.5')
+    equal(atThreshold.passed, true, 'a score equal to passScore passes')
+    equal(atThreshold.criteria[0].normalized, 0.5, 'normalized score exposed')
+
+    const above = normalizeRubric({
+      passScore: 0.75,
+      criteria: [{ id: 'quality', description: 'Quality', min: 1, max: 5 }],
+    })
+    const belowThreshold = await scoreRubric({
+      rubric: above,
+      task,
+      agentOutput: 'x',
+      judge: () => JSON.stringify({ scores: [{ id: 'quality', score: 3 }] }),
+    })
+    equal(belowThreshold.passed, false, 'a score below passScore does not pass the rubric')
+    equal(belowThreshold.score, 0.5, 'normalized score unchanged by the threshold')
+  })
+
+  await checkAsync('scoreRubric returns {scored:false,error} instead of throwing when the judge fails', async () => {
+    const task = { id: 't', prompt: 'do the task' }
+    let thrown = null
+    let exploded = null
+    try {
+      exploded = await scoreRubric({
+        rubric,
+        task,
+        agentOutput: 'x',
+        judge: async () => {
+          throw new Error('judge exploded')
+        },
+      })
+    } catch (error) {
+      thrown = error
+    }
+    equal(thrown, null, 'scoreRubric never throws')
+    equal(exploded.scored, false, 'judge failure not scored')
+    includes(exploded.error, 'judge exploded', 'judge error message recorded')
+
+    const nonJson = await scoreRubric({ rubric, task, agentOutput: 'x', judge: () => 'It is great.' })
+    equal(nonJson.scored, false, 'non-JSON reply not scored')
+    includes(nonJson.error, 'JSON', 'parse error recorded')
+
+    const empty = await scoreRubric({ rubric, task, agentOutput: 'x', judge: () => ({ text: '' }) })
+    equal(empty.scored, false, 'empty judge text not scored')
+
+    const badRubric = await scoreRubric({
+      rubric: { criteria: [] },
+      task,
+      agentOutput: 'x',
+      judge: () => '{}',
+    })
+    equal(badRubric.scored, false, 'invalid rubric reported, not thrown')
+    includes(badRubric.error, 'criteria', 'rubric error names the problem')
+
+    const noJudge = await scoreRubric({ rubric, task, agentOutput: 'x' })
+    equal(noJudge.scored, false, 'missing judge reported, not thrown')
+    includes(noJudge.error, 'judge function', 'missing judge error names the contract')
+  })
+
+  check('summarizeRubric aggregates advisory stats and tolerates partial rows', () => {
+    const rows = [
+      { taskId: 't1', arm: 'A', rubric: { scored: true, score: 0.8, passed: true } },
+      { taskId: 't1', arm: 'A', rubric: { scored: true, score: 0.5, passed: false } },
+      { taskId: 't2', arm: 'A', rubric: { scored: false, error: 'judge exploded' } },
+      { taskId: 't2', arm: 'A' },
+      null,
+    ]
+    const summary = summarizeRubric(rows)
+    equal(summary.rows, 3, 'rows carrying a rubric result')
+    equal(summary.scored, 2, 'scored rows')
+    equal(summary.errors, 1, 'judge error rows')
+    equal(summary.invalid, 0, 'no malformed results')
+    equal(summary.passed, 1, 'rubric passes')
+    approx(summary.scoreMean, 0.65, 1e-9, 'mean normalized score')
+    approx(summary.passRate, 50, 1e-9, 'rubric pass rate in percent')
+    equal(summary.advisory, true, 'marked advisory')
+    equal(summarizeRubric([{ taskId: 't', arm: 'A' }]), null, 'rows without a rubric return null')
+    equal(summarizeRubric([]), null, 'empty rows return null')
+    throws(() => summarizeRubric('rows'), 'array of attempt rows', 'non-array rows rejected')
+
+    const withBaseline = summarizeRubric(rows, {
+      baseline: [{ rubric: { scored: true, score: 0.45, passed: false } }],
+    })
+    approx(withBaseline.baseline.scoreMean, 0.45, 1e-9, 'baseline mean recorded')
+    approx(withBaseline.scoreDelta, 0.2, 1e-9, 'advisory mean delta computed')
+    equal(withBaseline.advisory, true, 'baseline comparison stays advisory')
+    throws(
+      () => summarizeRubric(rows, { baseline: 'nope' }),
+      'baseline must be an array',
+      'invalid baseline rejected',
+    )
+  })
+
+  await checkAsync('createHttpJudge posts an OpenAI-compatible chat completion and surfaces failures', async () => {
+    equal(
+      resolveJudgeEndpoint('http://127.0.0.1:8080/v1'),
+      'http://127.0.0.1:8080/v1/chat/completions',
+      'base URL gains /chat/completions',
+    )
+    equal(
+      resolveJudgeEndpoint('http://127.0.0.1:8080/v1/'),
+      'http://127.0.0.1:8080/v1/chat/completions',
+      'trailing slash normalized',
+    )
+    equal(
+      resolveJudgeEndpoint('http://judge.example/v1/chat/completions'),
+      'http://judge.example/v1/chat/completions',
+      'full endpoint URL kept as-is',
+    )
+    throws(() => resolveJudgeEndpoint('not a url'), 'absolute http(s) URL', 'invalid URL rejected')
+    throws(() => resolveJudgeEndpoint('ftp://judge/v1'), 'http or https', 'non-http protocol rejected')
+
+    const calls = []
+    const fakeFetch = async (url, init) => {
+      calls.push({ url, init })
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            model: 'served-model',
+            choices: [{ message: { content: '{"scores":[]}' } }],
+          }),
+      }
+    }
+    const judge = createHttpJudge({
+      endpoint: 'http://127.0.0.1:8080/v1',
+      model: 'judge-model',
+      fetchImpl: fakeFetch,
+    })
+    const result = await judge('grade this')
+    equal(calls.length, 1, 'one request')
+    equal(
+      calls[0].url,
+      'http://127.0.0.1:8080/v1/chat/completions',
+      'request URL appends chat/completions',
+    )
+    equal(calls[0].init.method, 'POST', 'POST method')
+    equal(calls[0].init.headers['content-type'], 'application/json', 'JSON content type')
+    equal('authorization' in calls[0].init.headers, false, 'no bearer header without a key')
+    equal(calls[0].init.signal instanceof AbortSignal, true, 'request carries a timeout signal')
+    const body = JSON.parse(calls[0].init.body)
+    equal(body.model, 'judge-model', 'model in request body')
+    equal(body.temperature, 0, 'temperature 0 for determinism')
+    deepEqual(body.messages, [{ role: 'user', content: 'grade this' }], 'single user message')
+    equal(result.text, '{"scores":[]}', 'assistant text extracted')
+    equal(result.modelId, 'served-model', 'served model id recorded')
+
+    const keyed = createHttpJudge({
+      endpoint: 'http://127.0.0.1:8080/v1',
+      model: 'm',
+      apiKey: 'secret',
+      fetchImpl: fakeFetch,
+    })
+    await keyed('x')
+    equal(
+      calls[calls.length - 1].init.headers.authorization,
+      'Bearer secret',
+      'bearer header sent when a key is configured',
+    )
+
+    const failing = createHttpJudge({
+      endpoint: 'http://judge.example/v1',
+      model: 'm',
+      fetchImpl: async () => ({ ok: false, status: 503, text: async () => 'service down' }),
+    })
+    const httpError = await throwsAsync(() => failing('x'), '503', 'non-2xx throws with the status')
+    includes(httpError.message, 'service down', 'non-2xx error clips the response body')
+
+    const noContent = createHttpJudge({
+      endpoint: 'http://judge.example/v1',
+      model: 'm',
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ choices: [{ message: { content: null } }] }),
+      }),
+    })
+    await throwsAsync(() => noContent('x'), 'no message content', 'missing content rejected')
+
+    const timedOut = createHttpJudge({
+      endpoint: 'http://judge.example/v1',
+      model: 'm',
+      timeoutMs: 25,
+      fetchImpl: async () => {
+        const error = new Error('the operation was aborted')
+        error.name = 'TimeoutError'
+        throw error
+      },
+    })
+    const timeoutError = await throwsAsync(() => timedOut('x'), 'timed out', 'timeout wrapped clearly')
+    includes(timeoutError.message, '25ms', 'timeout message names the budget')
+    throws(
+      () => createHttpJudge({ endpoint: 'http://judge.example/v1', model: '' }),
+      'non-empty model',
+      'empty model rejected',
+    )
+    throws(
+      () => createHttpJudge({ endpoint: 'http://judge.example/v1', model: 'm', timeoutMs: 0 }),
+      'timeoutMs',
+      'zero timeout rejected',
+    )
+  })
+
+  await checkAsync('scoreRubric works end to end through createHttpJudge with an injected fetch', async () => {
+    const normalized = normalizeRubric({
+      criteria: [{ id: 'evidence', description: 'Is specific.', weight: 1 }],
+    })
+    const judge = createHttpJudge({
+      endpoint: 'http://judge.example/v1',
+      model: 'judge-model',
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            model: 'served-judge',
+            choices: [
+              {
+                message: {
+                  role: 'assistant',
+                  content: 'Here you go:\n```json\n' +
+                    JSON.stringify({ scores: [{ id: 'evidence', score: 0.8, reason: 'specific' }], summary: 'good' }) +
+                    '\n```',
+                },
+              },
+            ],
+          }),
+      }),
+    })
+    const result = await scoreRubric({
+      rubric: normalized,
+      task: { id: 't', prompt: 'do it' },
+      agentOutput: 'notes',
+      judge,
+    })
+    equal(result.scored, true, 'scored through the HTTP judge')
+    equal(result.score, 0.8, 'fenced JSON from the HTTP judge parsed')
+    equal(result.judge.modelId, 'served-judge', 'served model recorded')
   })
 }
 
@@ -1568,6 +2153,108 @@ async function abChecks(repoDir, tempRoot) {
     )
   })
 
+  check('parseArgs parses rubric-judge flags and env fallbacks', () => {
+    const defaults = parseArgs(['--tasks', 't.json'], { env: {} })
+    equal(defaults.rubricModel, null, 'no judge model by default')
+    equal(defaults.rubricEndpoint, null, 'no judge endpoint by default')
+    equal(defaults.rubricApiKeyEnv, 'HINDSIGHT_EVAL_RUBRIC_API_KEY', 'default key env name')
+    equal(defaults.rubricTimeoutMs, DEFAULT_JUDGE_TIMEOUT_MS, 'default judge timeout')
+    equal(defaults.noRubric, false, 'rubric scoring enabled by default')
+    equal(defaults.rubricStrict, false, 'judge failures advisory by default')
+
+    const flags = parseArgs(
+      [
+        '--tasks',
+        't.json',
+        '--rubric-model',
+        'judge-x',
+        '--rubric-endpoint',
+        'http://127.0.0.1:8080/v1',
+        '--rubric-api-key-env',
+        'MY_JUDGE_KEY',
+        '--rubric-timeout',
+        '5000',
+        '--rubric-strict',
+      ],
+      { env: {} },
+    )
+    equal(flags.rubricModel, 'judge-x', 'model flag')
+    equal(flags.rubricEndpoint, 'http://127.0.0.1:8080/v1', 'endpoint flag kept as a base URL')
+    equal(flags.rubricApiKeyEnv, 'MY_JUDGE_KEY', 'key env name flag')
+    equal(flags.rubricTimeoutMs, 5000, 'timeout flag')
+    equal(flags.rubricStrict, true, 'strict flag')
+    equal(flags.noRubric, false, 'no-rubric stays off')
+    equal(parseArgs(['--tasks', 't.json', '--no-rubric'], { env: {} }).noRubric, true, '--no-rubric parsed')
+
+    equal(
+      parseArgs(['--tasks', 't.json'], { env: { HINDSIGHT_EVAL_RUBRIC_MODEL: 'env-judge' } }).rubricModel,
+      'env-judge',
+      'model env fallback',
+    )
+    equal(
+      parseArgs(['--tasks', 't.json'], { env: { HINDSIGHT_EVAL_RUBRIC_ENDPOINT: 'http://rubric.example/v1' } })
+        .rubricEndpoint,
+      'http://rubric.example/v1',
+      'dedicated rubric endpoint env fallback',
+    )
+    equal(
+      parseArgs(['--tasks', 't.json'], { env: { OPENAI_BASE_URL: 'http://openai.example/v1' } }).rubricEndpoint,
+      'http://openai.example/v1',
+      'OPENAI_BASE_URL fallback',
+    )
+    equal(
+      parseArgs(['--tasks', 't.json'], { env: { DEEPSEEK_BASE_URL: 'http://deepseek.example/v1' } })
+        .rubricEndpoint,
+      'http://deepseek.example/v1',
+      'DEEPSEEK_BASE_URL fallback',
+    )
+    equal(
+      parseArgs(['--tasks', 't.json'], {
+        env: {
+          HINDSIGHT_EVAL_RUBRIC_ENDPOINT: 'http://rubric.example/v1',
+          OPENAI_BASE_URL: 'http://openai.example/v1',
+        },
+      }).rubricEndpoint,
+      'http://rubric.example/v1',
+      'dedicated rubric endpoint wins over OPENAI_BASE_URL',
+    )
+    equal(
+      parseArgs(['--tasks', 't.json'], {
+        env: { OPENAI_BASE_URL: 'http://openai.example/v1', DEEPSEEK_BASE_URL: 'http://deepseek.example/v1' },
+      }).rubricEndpoint,
+      'http://openai.example/v1',
+      'OPENAI_BASE_URL wins over DEEPSEEK_BASE_URL',
+    )
+    equal(
+      parseArgs(['--tasks', 't.json', '--rubric-model', 'cli-judge'], {
+        env: { HINDSIGHT_EVAL_RUBRIC_MODEL: 'env-judge' },
+      }).rubricModel,
+      'cli-judge',
+      'CLI model wins over env',
+    )
+
+    throws(
+      () => parseArgs(['--tasks', 't.json', '--rubric-endpoint', 'not-a-url'], { env: {} }),
+      'absolute http(s) URL',
+      'invalid endpoint rejected',
+    )
+    throws(
+      () => parseArgs(['--tasks', 't.json', '--rubric-endpoint', 'ftp://judge/v1'], { env: {} }),
+      'http(s) URL',
+      'non-http endpoint rejected',
+    )
+    throws(
+      () => parseArgs(['--tasks', 't.json', '--rubric-api-key-env', '1BAD-NAME'], { env: {} }),
+      'environment variable name',
+      'invalid key env name rejected',
+    )
+    throws(
+      () => parseArgs(['--tasks', 't.json', '--rubric-timeout', '0'], { env: {} }),
+      '>= 1',
+      'zero judge timeout rejected',
+    )
+  })
+
   const tasksFile = join(tempRoot, 'tasks.json')
   writeFileSync(
     tasksFile,
@@ -1655,6 +2342,73 @@ async function abChecks(repoDir, tempRoot) {
     const noPrompt = join(tempRoot, 'no-prompt.json')
     writeFileSync(noPrompt, JSON.stringify({ tasks: [{ id: 'x', cwd: repoDir }] }), 'utf8')
     throws(() => readTasks(noPrompt), 'needs a non-empty prompt', 'missing prompt')
+  })
+
+  const rubricTasksFile = join(tempRoot, 'rubric-tasks.json')
+  writeFileSync(
+    rubricTasksFile,
+    `${JSON.stringify(
+      {
+        tasks: [
+          {
+            id: 'review',
+            prompt: 'Review the search module and write review.md.',
+            cwd: repoDir,
+            check: ['node', '-e', 'process.exit(0)'],
+            asOf: '2020-01-01T00:00:00Z',
+            rubric: {
+              passScore: 0.8,
+              criteria: [
+                { id: 'evidence', description: 'Cites files and lines.', weight: 3 },
+                { id: 'actionability', description: 'Proposes a concrete change.' },
+              ],
+            },
+          },
+        ],
+      },
+      null,
+      2,
+    )}\n`,
+    'utf8',
+  )
+
+  check('readTasks validates and carries the optional rubric at load time', () => {
+    const tasks = readTasks(rubricTasksFile)
+    equal(tasks.length, 1, 'task count')
+    equal(tasks[0].rubric.criteria.length, 2, 'criteria count kept')
+    equal(tasks[0].rubric.criteria[0].id, 'evidence', 'criterion id kept')
+    equal(tasks[0].rubric.criteria[0].weight, 3, 'criterion weight kept')
+    equal(tasks[0].rubric.criteria[1].weight, 1, 'criterion default weight applied')
+    equal(tasks[0].rubric.passScore, 0.8, 'passScore kept')
+
+    const badCriteria = join(tempRoot, 'bad-rubric-tasks.json')
+    writeFileSync(
+      badCriteria,
+      JSON.stringify({
+        tasks: [{ id: 'bad', prompt: 'p', cwd: repoDir, check: ['node', '-e', '0'], rubric: { criteria: [] } }],
+      }),
+      'utf8',
+    )
+    throws(() => readTasks(badCriteria), 'rubric.criteria', 'invalid rubric refused at load time')
+    includes(throws(() => readTasks(badCriteria), 'criteria', 'load error is prefixed with the file').message, 'bad-rubric-tasks.json', 'error names the task file')
+
+    const badWeight = join(tempRoot, 'bad-weight-tasks.json')
+    writeFileSync(
+      badWeight,
+      JSON.stringify({
+        tasks: [
+          {
+            id: 'bad',
+            prompt: 'p',
+            cwd: repoDir,
+            check: ['node', '-e', '0'],
+            rubric: { criteria: [{ id: 'a', description: 'x', weight: 0 }] },
+          },
+        ],
+      }),
+      'utf8',
+    )
+    throws(() => readTasks(badWeight), 'weight', 'invalid weight refused at load time')
   })
 
   check('resolveArms resolves defaults, CSV names and arm files', () => {
@@ -2396,6 +3150,79 @@ async function abChecks(repoDir, tempRoot) {
     includes(textRun.stdout, 'A0', 'arm listed')
   })
 
+  const rubricDryJson = await runAbCli([
+    '--tasks',
+    rubricTasksFile,
+    '--arms',
+    'A0',
+    '--dry-run',
+    '--json',
+    '--rubric-model',
+    'judge-x',
+    '--rubric-endpoint',
+    'http://127.0.0.1:1/v1',
+  ])
+  const rubricDryText = await runAbCli([
+    '--tasks',
+    rubricTasksFile,
+    '--arms',
+    'A0',
+    '--dry-run',
+    '--rubric-model',
+    'judge-x',
+    '--rubric-endpoint',
+    'http://127.0.0.1:1/v1',
+  ])
+  const rubricDisabledDry = await runAbCli([
+    '--tasks',
+    rubricTasksFile,
+    '--arms',
+    'A0',
+    '--dry-run',
+    '--json',
+    '--no-rubric',
+  ])
+  check('ab --dry-run reports rubric presence and never contacts a judge', () => {
+    equal(rubricDryJson.status, 0, `exit code (stderr: ${rubricDryJson.stderr.trim()})`)
+    equal(rubricDryJson.stderr.trim(), '', 'no judge warnings or requests in a dry run')
+    const plan = JSON.parse(rubricDryJson.stdout)
+    equal(plan.tasks[0].rubric.criteria, 2, 'per-task criteria count in the plan')
+    equal(plan.tasks[0].rubric.passScore, 0.8, 'per-task passScore in the plan')
+    equal(plan.rubric.declared, 1, 'declared rubric tasks counted')
+    equal(plan.rubric.declaredTaskIds[0], 'review', 'declared task id recorded')
+    equal(plan.rubric.enabled, true, 'judge configured so scoring is enabled')
+    equal(plan.rubric.judgeConfigured, true, 'judge configuration recorded')
+    equal(plan.rubric.model, 'judge-x', 'judge model in the plan')
+    equal(plan.rubric.endpoint, 'http://127.0.0.1:1/v1', 'judge endpoint in the plan')
+    equal(plan.rubric.strict, false, 'strict mode off by default')
+    equal(plan.rubric.timeoutMs, DEFAULT_JUDGE_TIMEOUT_MS, 'judge timeout in the plan')
+
+    equal(rubricDryText.status, 0, `text dry run exit code (stderr: ${rubricDryText.stderr.trim()})`)
+    includes(rubricDryText.stdout, 'rubric: 2 criteria  passScore=0.8', 'per-task rubric presence')
+    includes(rubricDryText.stdout, 'rubric: 1 task(s) declare a rubric', 'rubric plan block')
+    includes(rubricDryText.stdout, 'ADVISORY judge judge-x', 'configured judge shown in the plan')
+    includes(rubricDryText.stdout, '--dry-run never contacts the judge', 'dry run is explicit about no judge call')
+
+    equal(rubricDisabledDry.status, 0, `--no-rubric dry run exit code (stderr: ${rubricDisabledDry.stderr.trim()})`)
+    const disabledPlan = JSON.parse(rubricDisabledDry.stdout)
+    equal(disabledPlan.rubric.enabled, false, '--no-rubric disables rubric scoring')
+    equal(disabledPlan.rubric.disabledByFlag, true, 'plan records the disable flag')
+  })
+
+  const rubricStrictConflict = await runAbCli([
+    '--tasks',
+    rubricTasksFile,
+    '--arms',
+    'A0',
+    '--dry-run',
+    '--no-rubric',
+    '--rubric-strict',
+  ])
+  check('ab refuses --rubric-strict together with --no-rubric', () => {
+    equal(rubricStrictConflict.status, 1, 'conflicting rubric flags refused')
+    includes(rubricStrictConflict.stderr, 'cannot be combined', 'error names the conflict')
+  })
+
   // Leak prevention and evidence pinning: an experiment that cannot show its
   // history cutoff or that lets the tuner rewrite its config mid-run is refused.
   const noCutoffTasks = join(tempRoot, 'no-cutoff-tasks.json')
@@ -2662,6 +3489,286 @@ async function abChecks(repoDir, tempRoot) {
     )
     includes(hintedPrompt('prompt', 'hint'), HINT_SEPARATOR, 'separator keeps the bytes from running together')
   })
+
+  // -------------------------------------------------------------------------
+  // Rubric (LLM-as-a-Judge) runner + CLI integration, all offline
+  // -------------------------------------------------------------------------
+
+  const rubricAgent = join(tempRoot, 'rubric-agent.mjs')
+  writeFileSync(
+    rubricAgent,
+    [
+      "process.stdout.write('Final review: src/search.js:14 misses the empty-query case.\\n')",
+      'process.exit(0)',
+    ].join('\n'),
+    'utf8',
+  )
+  const rubricTask = {
+    id: 'rubric-runner',
+    prompt: 'Review the search module.',
+    cwd: tempRoot,
+    check: { command: process.execPath, args: ['-e', 'process.exit(0)'] },
+    rubric: {
+      passScore: 0.7,
+      criteria: [{ id: 'evidence', description: 'Cites concrete lines.' }],
+    },
+  }
+  const runnerArm = { name: 'A0', env: {} }
+  const runnerArgs = {
+    task: rubricTask,
+    arm: runnerArm,
+    attempt: 1,
+    previousAttempts: [],
+    worktree: null,
+  }
+  const fakeJudgePrompts = []
+  const fakeJudge = async (prompt) => {
+    fakeJudgePrompts.push(prompt)
+    return JSON.stringify({
+      scores: [{ id: 'evidence', score: 0.9, reason: 'names a line' }],
+      summary: 'good',
+    })
+  }
+
+  await checkAsync('createRunner scores the rubric after a passing deterministic check (injected judge)', async () => {
+    const runner = createRunner({
+      agent: [process.execPath, rubricAgent],
+      timeoutMs: 15_000,
+      rubricJudge: fakeJudge,
+    })
+    const result = await runner(runnerArgs)
+    equal(result.passed, true, `deterministic gate passed (${result.error || result.note || ''})`)
+    equal(result.rubric.scored, true, 'rubric scored')
+    approx(result.rubric.score, 0.9, 1e-9, 'rubric score')
+    equal(result.rubric.passed, true, 'rubric verdict recorded')
+    equal(fakeJudgePrompts.length, 1, 'judge called once')
+    includes(fakeJudgePrompts[0], 'Review the search module.', 'judge prompt contains the task prompt')
+    includes(fakeJudgePrompts[0], 'src/search.js:14', 'judge prompt contains the agent output')
+    includes(fakeJudgePrompts[0], 'evidence', 'judge prompt contains the criterion id')
+    includes(fakeJudgePrompts[0], 'passed (exit code 0)', 'judge prompt records the deterministic outcome')
+  })
+
+  await checkAsync('createRunner treats a rubric judge error as advisory unless rubricStrict is set', async () => {
+    const brokenJudge = async () => {
+      throw new Error('judge exploded')
+    }
+    const advisory = await createRunner({
+      agent: [process.execPath, rubricAgent],
+      timeoutMs: 15_000,
+      rubricJudge: brokenJudge,
+    })(runnerArgs)
+    equal(advisory.passed, true, 'row still passes on the deterministic gate')
+    equal(advisory.rubric.scored, false, 'judge failure recorded')
+    includes(advisory.rubric.error, 'judge exploded', 'error recorded on the rubric result')
+    equal(advisory.failureSignature, undefined, 'judge failure adds no failure signature by default')
+
+    const strict = await createRunner({
+      agent: [process.execPath, rubricAgent],
+      timeoutMs: 15_000,
+      rubricJudge: brokenJudge,
+      rubricStrict: true,
+    })(runnerArgs)
+    equal(strict.passed, false, 'strict judge error fails the attempt')
+    equal(strict.failureSignature, 'rubric-judge-error', 'failure signature names the judge error')
+    includes(strict.error, 'rubric judge failed', 'error explains the strict failure')
+    equal(strict.rubric.scored, false, 'failed rubric result kept for diagnosis')
+
+    const rubricFails = await createRunner({
+      agent: [process.execPath, rubricAgent],
+      timeoutMs: 15_000,
+      rubricStrict: true,
+      rubricJudge: async () =>
+        JSON.stringify({ scores: [{ id: 'evidence', score: 0 }], summary: 'weak' }),
+    })(runnerArgs)
+    equal(rubricFails.passed, true, 'a low rubric score never fails the deterministic gate, even in strict mode')
+    equal(rubricFails.rubric.passed, false, 'low rubric verdict recorded as advisory')
+  })
+
+  await checkAsync('createRunner skips rubric scoring when no judge is configured', async () => {
+    const noJudge = await createRunner({
+      agent: [process.execPath, rubricAgent],
+      timeoutMs: 15_000,
+    })(runnerArgs)
+    equal(noJudge.passed, true, 'passes deterministically')
+    equal('rubric' in noJudge, false, 'no rubric field without a configured judge')
+
+    const noTaskRubric = await createRunner({
+      agent: [process.execPath, rubricAgent],
+      timeoutMs: 15_000,
+      rubricJudge: fakeJudge,
+    })({ ...runnerArgs, task: { ...rubricTask, rubric: undefined } })
+    equal('rubric' in noTaskRubric, false, 'no rubric field when the task declares none')
+  })
+
+  // Full CLI path against a local OpenAI-compatible judge server: no external
+  // network, but the real flag/env/HTTP wiring is exercised end to end.
+  const judgeRequests = []
+  const judgeServer = createServer((request, response) => {
+    const chunks = []
+    request.on('data', (chunk) => chunks.push(chunk))
+    request.on('end', () => {
+      let body = null
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      } catch {
+        body = null
+      }
+      judgeRequests.push({
+        path: new URL(request.url ?? '/', 'http://127.0.0.1').pathname,
+        headers: request.headers,
+        body,
+      })
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(
+        JSON.stringify({
+          model: 'served-judge',
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  scores: [{ id: 'evidence', score: 0.9, reason: 'ok' }],
+                  summary: 'good',
+                }),
+              },
+            },
+          ],
+        }),
+      )
+    })
+  })
+  await new Promise((resolveListen) => judgeServer.listen(0, '127.0.0.1', resolveListen))
+  const judgeBase = `http://127.0.0.1:${judgeServer.address().port}`
+
+  const judgeTasksFile = join(tempRoot, 'judged-tasks.json')
+  writeFileSync(
+    judgeTasksFile,
+    JSON.stringify({
+      tasks: [
+        {
+          id: 'judged',
+          prompt: 'Write a short design review.',
+          cwd: tempRoot,
+          check: ['node', '-e', 'process.exit(0)'],
+          maxAttempts: 1,
+          rubric: { passScore: 0.5, criteria: [{ id: 'evidence', description: 'Is specific.' }] },
+        },
+      ],
+    }),
+    'utf8',
+  )
+  let judgeRun = null
+  let noRubricRun = null
+  const judgeArgs = [
+    '--tasks',
+    judgeTasksFile,
+    '--arms',
+    'A0',
+    '--no-isolate',
+    '--attempts',
+    '1',
+    '--json',
+    '--agent-command',
+    JSON.stringify([process.execPath, rubricAgent]),
+    '--rubric-model',
+    'judge-model',
+    '--rubric-endpoint',
+    `${judgeBase}/v1`,
+    '--rubric-api-key-env',
+    'JUDGE_KEY',
+  ]
+  try {
+    judgeRun = await runAbCli(judgeArgs, { JUDGE_KEY: 'judge-secret' })
+    // --no-rubric must behave exactly like an unconfigured judge: the declared
+    // rubric stays in the task file, but no judge request and no row field.
+    noRubricRun = await runAbCli([...judgeArgs, '--no-rubric'], { JUDGE_KEY: 'judge-secret' })
+  } finally {
+    await new Promise((resolveClose) => judgeServer.close(resolveClose))
+  }
+  check('ab CLI scores a declared rubric through the configured judge endpoint', () => {
+    equal(judgeRun.status, 0, `exit code (stderr: ${judgeRun.stderr.trim()})`)
+    const report = JSON.parse(judgeRun.stdout)
+    equal(report.rows.length, 1, 'one attempt row')
+    equal(report.rows[0].passed, true, 'deterministic gate passed')
+    equal(report.rows[0].rubric.scored, true, 'rubric scored')
+    approx(report.rows[0].rubric.score, 0.9, 1e-9, 'rubric score on the row')
+    equal(report.rows[0].rubric.judge.modelId, 'served-judge', 'served judge model recorded')
+    equal(report.metrics.A0.rubric.scored, 1, 'metrics aggregate the rubric rows')
+    equal(report.metrics.A0.rubric.scoreMean, 0.9, 'mean advisory score')
+    equal(report.metrics.A0.successRate, 100, 'deterministic success rate unchanged')
+    equal(report.completeness.ok, true, 'completeness unaffected by rubric rows')
+    equal(report.experiment.rubric.enabled, true, 'report records the judge as enabled')
+    equal(report.experiment.rubric.model, 'judge-model', 'judge model recorded')
+    equal(report.experiment.rubric.declaredTasks[0], 'judged', 'declared rubric task recorded')
+    equal(report.experiment.rubric.apiKeyEnv, 'JUDGE_KEY', 'key env name recorded')
+    equal(report.experiment.rubric.apiKeySet, true, 'key presence recorded, never the key')
+    equal(judgeRequests.length, 1, 'one judge request')
+
+    equal(noRubricRun.status, 0, `--no-rubric exit code (stderr: ${noRubricRun.stderr.trim()})`)
+    const disabledReport = JSON.parse(noRubricRun.stdout)
+    equal(disabledReport.rows[0].passed, true, 'row passes deterministically without a rubric')
+    equal('rubric' in disabledReport.rows[0], false, '--no-rubric leaves no rubric field on the row')
+    equal(disabledReport.metrics.A0.rubric, undefined, 'no advisory metrics with --no-rubric')
+    equal(disabledReport.experiment.rubric.enabled, false, 'report records rubric scoring as disabled')
+    equal(disabledReport.experiment.rubric.skippedByFlag, true, 'report records the disable flag')
+    equal(judgeRequests.length, 1, '--no-rubric never contacts the judge')
+
+    equal(judgeRequests[0].path, '/v1/chat/completions', 'base URL gained /chat/completions')
+    equal(judgeRequests[0].headers.authorization, 'Bearer judge-secret', 'key env resolved to a bearer header')
+    equal(judgeRequests[0].body.model, 'judge-model', 'model passed through')
+    equal(judgeRequests[0].body.temperature, 0, 'judge request is deterministic')
+  })
+
+  // A failing judge: advisory by default, a row failure only with --rubric-strict.
+  const failingJudgeServer = createServer((request, response) => {
+    request.resume()
+    request.on('end', () => {
+      response.writeHead(500, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ error: 'judge overloaded' }))
+    })
+  })
+  await new Promise((resolveListen) => failingJudgeServer.listen(0, '127.0.0.1', resolveListen))
+  const failingJudgeBase = `http://127.0.0.1:${failingJudgeServer.address().port}`
+  let advisoryErrorRun = null
+  let strictErrorRun = null
+  try {
+    const baseArgs = [
+      '--tasks',
+      judgeTasksFile,
+      '--arms',
+      'A0',
+      '--no-isolate',
+      '--attempts',
+      '1',
+      '--json',
+      '--agent-command',
+      JSON.stringify([process.execPath, rubricAgent]),
+      '--rubric-model',
+      'judge-model',
+      '--rubric-endpoint',
+      `${failingJudgeBase}/v1`,
+    ]
+    advisoryErrorRun = await runAbCli(baseArgs)
+    strictErrorRun = await runAbCli([...baseArgs, '--rubric-strict'])
+  } finally {
+    await new Promise((resolveClose) => failingJudgeServer.close(resolveClose))
+  }
+  check('ab CLI keeps judge failures advisory unless --rubric-strict is set', () => {
+    equal(advisoryErrorRun.status, 0, `exit code (stderr: ${advisoryErrorRun.stderr.trim()})`)
+    const report = JSON.parse(advisoryErrorRun.stdout)
+    equal(report.rows[0].passed, true, 'row still passes on the deterministic gate')
+    equal(report.rows[0].rubric.scored, false, 'judge error recorded on the row')
+    includes(report.rows[0].rubric.error, '500', 'judge error names the HTTP status')
+    equal(report.metrics.A0.rubric.errors, 1, 'metrics count judge errors')
+    equal(report.metrics.A0.successRate, 100, 'deterministic success rate unchanged')
+    equal(report.rows[0].failureSignature, null, 'no failure signature by default')
+
+    equal(strictErrorRun.status, 0, 'a completed experiment still exits 0')
+    const strictReport = JSON.parse(strictErrorRun.stdout)
+    equal(strictReport.rows[0].passed, false, 'strict judge error fails the attempt')
+    equal(strictReport.rows[0].failureSignature, 'rubric-judge-error', 'failure signature')
+    equal(strictReport.rows[0].rubric.scored, false, 'failed rubric result recorded')
+    includes(strictReport.rows[0].error, 'rubric judge failed', 'row error explains the judge failure')
+  })
 }
 
 function runAbCli(args, extraEnv = null) {
@@ -2728,6 +3835,7 @@ try {
   await worktreeChecks(repoDir, head, previous, worktreeRoot)
   await bankChecks(repoDir, tempRoot)
   statsChecks()
+  await rubricChecks()
   await harnessChecks()
   await abChecks(repoDir, tempRoot)
 } catch (error) {

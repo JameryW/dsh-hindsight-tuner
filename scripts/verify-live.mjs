@@ -9,9 +9,21 @@
 //
 //   node scripts/verify-live.mjs
 //   node scripts/verify-live.mjs --json
+//   node scripts/verify-live.mjs --ui-url http://127.0.0.1:3000
 //
 // Exit code 0 means every hard check passed. A not-yet-seeded bank is a note,
 // not a failure: Hindsight creates it on the first real session.
+//
+// The `ui` check is static (no network): it asserts this checkout still declares
+// the five `@deepseek-ai/dsh-*` browser injection slots and that the client
+// bundle registers the same two same-origin routes the host half registers. The
+// `ui-live` check is opt-in (--ui-url or DSH_WEB_URL) and probes those routes on
+// a running web GUI without credentials: 200/401/403/405 proves the host half is
+// loaded, 404 proves it is not.
+
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { readConfigFile, tunerState } from '../lib/config-file.js'
 import {
@@ -28,6 +40,17 @@ import { isLoopbackUrl, LOCAL_ONLY_ERROR } from '../lib/local-api.js'
 import { summarizeTunerJournal } from '../lib/log.js'
 
 const STALE_MS = 15 * 60_000
+
+// Contract constants for the browser half. `REPO_ROOT` is derived from this
+// file, never from process.cwd(), so the static check still inspects the
+// checkout when the script is run against some other working directory.
+const REPO_ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
+const UI_PLUGIN_ID = '@jameryw/dsh-hindsight-tuner'
+const UI_CLIENT_EXPORT = './client'
+const UI_INJECT_PREFIX = '@deepseek-ai/dsh-'
+const UI_INJECT_COUNT = 5
+const UI_ROUTES = ['/api/hindsight-tuner/snapshot', '/api/hindsight-tuner/page']
+const UI_PROBE_TIMEOUT_MS = 3000
 
 const results = []
 function check(name, status, detail) {
@@ -79,6 +102,185 @@ function isEmptyPageTree(text) {
   }
 }
 
+// --- browser-half reachability ---------------------------------------------
+// v0.20.x moved the breakage risk into the five `@deepseek-ai/dsh-*` client
+// injection points and the two same-origin routes the panel fetches. Neither
+// failure is loud: an upstream slot rename only makes the panel disappear, and
+// a host route that was never registered answers 404. These helpers assert the
+// contract from the outside without a browser and without credentials.
+
+/**
+ * Classify one unauthenticated GET of a dashboard route.
+ *
+ * 404 is the only status that proves the route is absent. The web server's auth
+ * layer answers 401/403 before routing, so those (and 2xx/3xx, and a handler's
+ * 405) are evidence that the host half is loaded even though they do not prove
+ * this exact route: an unauthenticated probe cannot see further.
+ */
+export function classifyUiProbeStatus(status) {
+  if (status === 404) return 'missing'
+  if ((status >= 200 && status < 400) || status === 401 || status === 403 || status === 405) return 'registered'
+  return 'unexpected'
+}
+
+function probeErrorText(error) {
+  const message = String(error?.message ?? error ?? 'unknown error')
+  const cause = error?.cause
+  const causeCode = cause?.code ?? cause?.errors?.find?.((entry) => entry?.code)?.code
+  const detail = causeCode ?? cause?.message
+  return detail && !message.includes(String(detail)) ? `${message} (${detail})` : message
+}
+
+/**
+ * Static checks for the browser half of the plugin at `root`.
+ *
+ * Reads package.json (the five injection slots) and the exported client bundle
+ * (the module-loader registration, plugin id and the two route literals the
+ * panel fetches). No network and no DSH host needed.
+ */
+export function staticUiChecks({ root = REPO_ROOT } = {}) {
+  const problems = []
+  let pkg = null
+  try {
+    pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+  } catch (error) {
+    problems.push(`package.json unreadable: ${error.message}`)
+    return { ok: false, problems, detail: `missing: ${problems.join('; ')}`, slots: [], bundle: null }
+  }
+
+  const slots = Array.isArray(pkg?.dsh?.client?.inject) ? pkg.dsh.client.inject : []
+  const badSlots = slots.filter((slot) => typeof slot !== 'string' || !slot.startsWith(UI_INJECT_PREFIX))
+  if (slots.length !== UI_INJECT_COUNT || badSlots.length > 0) {
+    problems.push(
+      `dsh.client.inject must list ${UI_INJECT_COUNT} ${UI_INJECT_PREFIX}* slots (found ${slots.length}${badSlots.length > 0 ? `, ${badSlots.length} not matching ${UI_INJECT_PREFIX}*` : ''})`,
+    )
+  }
+
+  const bundleExport = pkg?.exports?.[UI_CLIENT_EXPORT]
+  let bundleSource = null
+  if (typeof bundleExport !== 'string' || bundleExport === '') {
+    problems.push(`exports['${UI_CLIENT_EXPORT}'] does not name a client bundle`)
+  } else if (!existsSync(join(root, bundleExport))) {
+    problems.push(`exports['${UI_CLIENT_EXPORT}'] bundle missing: ${bundleExport}`)
+  } else {
+    try {
+      bundleSource = readFileSync(join(root, bundleExport), 'utf8')
+    } catch (error) {
+      problems.push(`client bundle unreadable: ${error.message}`)
+    }
+  }
+
+  if (bundleSource !== null) {
+    if (!bundleSource.includes('__ModuleLoader__.load')) {
+      problems.push('client bundle does not call __ModuleLoader__.load')
+    }
+    if (!bundleSource.includes(UI_PLUGIN_ID)) {
+      problems.push(`client bundle does not declare the plugin id ${UI_PLUGIN_ID}`)
+    }
+    for (const route of UI_ROUTES) {
+      // The panel fetches same-origin relative paths (`api/...`), which the
+      // browser resolves to `/api/...`. Accept either spelling so a deliberate
+      // change to an absolute path does not read as a missing route.
+      if (!bundleSource.includes(route) && !bundleSource.includes(route.replace(/^\//, ''))) {
+        problems.push(`client bundle does not fetch ${route}`)
+      }
+    }
+  }
+
+  const detail = problems.length === 0
+    ? `client bundle ${bundleExport} declares ${slots.length} ${UI_INJECT_PREFIX}* slot(s), __ModuleLoader__.load, ${UI_PLUGIN_ID} and both routes (${UI_ROUTES.join(', ')})`
+    : `missing: ${problems.join('; ')}`
+  return { ok: problems.length === 0, problems, detail, slots, bundle: typeof bundleExport === 'string' ? bundleExport : null }
+}
+
+/**
+ * Probe the two dashboard routes on a running web GUI without credentials.
+ * Connection failures and timeouts are classified, never thrown.
+ */
+export async function probeUiRoutes({ baseUrl, timeoutMs = UI_PROBE_TIMEOUT_MS } = {}) {
+  const raw = String(baseUrl ?? '').trim()
+  let parsed = null
+  try {
+    parsed = new URL(raw)
+  } catch {
+    parsed = null
+  }
+  if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
+    return { baseUrl: raw, state: 'error', routes: [], detail: `ui url must be an http(s) URL: ${raw || '(empty)'}` }
+  }
+
+  const origin = raw.replace(/\/+$/, '')
+  const routes = []
+  for (const route of UI_ROUTES) {
+    const url = `${origin}${route}`
+    try {
+      const response = await fetch(url, {
+        method: 'GET',
+        headers: { accept: 'application/json' },
+        // The probe must never send the API token, cookies or a profile secret
+        // to the web GUI: it only asks whether the route is mounted.
+        credentials: 'omit',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(Math.max(1, timeoutMs)),
+      })
+      const status = response.status
+      try {
+        await response.text()
+      } catch {
+        // The status alone classifies the route.
+      }
+      routes.push({ route, url, status, state: classifyUiProbeStatus(status) })
+    } catch (error) {
+      routes.push({ route, url, status: null, state: 'error', error: probeErrorText(error) })
+    }
+  }
+
+  const missing = routes.filter((entry) => entry.state === 'missing')
+  const errored = routes.filter((entry) => entry.state === 'error')
+  const unexpected = routes.filter((entry) => entry.state === 'unexpected')
+  let state = 'registered'
+  if (missing.length > 0) state = 'missing'
+  else if (errored.length > 0) state = 'error'
+  else if (unexpected.length > 0) state = 'unexpected'
+
+  const observed = routes
+    .map((entry) => `${entry.route} -> ${entry.status === null ? entry.error : `HTTP ${entry.status}`}`)
+    .join(', ')
+  let detail
+  if (state === 'registered') {
+    detail = `host registered ${origin} (unauthenticated probe: ${observed})`
+  } else if (state === 'missing') {
+    detail = `route not registered — the host half is not loaded in the running DSH (${observed})`
+  } else if (state === 'error') {
+    detail = `could not reach ${origin}: ${errored.map((entry) => `${entry.route}: ${entry.error}`).join('; ')}`
+  } else {
+    detail = `unexpected probe response from ${origin} (${observed})`
+  }
+  return { baseUrl: origin, state, routes, detail }
+}
+
+/**
+ * Resolve the optional live UI target: `--ui-url <url>` / `--ui-url=<url>`
+ * wins over the `DSH_WEB_URL` environment variable.
+ */
+export function parseUiTarget(argv = process.argv.slice(2), env = process.env) {
+  let flagUrl = null
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index]
+    if (arg === '--ui-url') {
+      flagUrl = typeof argv[index + 1] === 'string' ? argv[index + 1] : ''
+      index += 1
+    } else if (arg.startsWith('--ui-url=')) {
+      flagUrl = arg.slice('--ui-url='.length)
+    }
+  }
+  const trimmedFlag = typeof flagUrl === 'string' ? flagUrl.trim() : ''
+  if (trimmedFlag) return { url: trimmedFlag, source: 'flag' }
+  const envUrl = String(env?.DSH_WEB_URL ?? '').trim()
+  if (envUrl) return { url: envUrl, source: 'env' }
+  return { url: null, source: null }
+}
+
 async function main() {
   const json = process.argv.includes('--json')
   const cwd = process.cwd()
@@ -86,6 +288,19 @@ async function main() {
   const repo = project.name
   const integration = findIntegration()
   const lane = integration.installed && integration.enabled !== false ? 'external' : 'builtin'
+
+  // Browser-half checks run before the Hindsight config checks so the static
+  // one always appears, even on a machine with no Hindsight config at all.
+  const ui = staticUiChecks({ root: REPO_ROOT })
+  check('ui', ui.ok ? 'pass' : 'fail', ui.detail)
+  const uiTarget = parseUiTarget()
+  if (!uiTarget.url) {
+    note('ui-live', 'not probed — pass --ui-url <http://127.0.0.1:port> or set DSH_WEB_URL to verify the dashboard routes are registered in the running DSH')
+  } else {
+    const probe = await probeUiRoutes({ baseUrl: uiTarget.url, timeoutMs: UI_PROBE_TIMEOUT_MS })
+    if (probe.state === 'registered') pass('ui-live', probe.detail)
+    else fail('ui-live', probe.detail)
+  }
 
   let config = null
   const read = readConfigFile()
@@ -340,7 +555,19 @@ async function main() {
   process.exitCode = failed.length === 0 ? 0 : 1
 }
 
-main().catch((error) => {
-  console.error(`verify: ${error.message}`)
-  process.exitCode = 1
-})
+// Exported helpers above are imported by test/contracts.mjs; only a direct
+// `node scripts/verify-live.mjs` invocation may perform live checks.
+const invokedDirectly = (() => {
+  try {
+    return import.meta.url === pathToFileURL(process.argv[1] ?? '').href
+  } catch {
+    return false
+  }
+})()
+
+if (invokedDirectly) {
+  main().catch((error) => {
+    console.error(`verify: ${error.message}`)
+    process.exitCode = 1
+  })
+}

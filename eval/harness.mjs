@@ -7,12 +7,18 @@
  * metrics and a structural completeness check, and keeps failed/timeout runs
  * in every metric (explicitly, never silently dropped).
  *
+ * Attempt rows may also carry an optional advisory rubric result
+ * (LLM-as-a-Judge, `eval/rubric.mjs`). It is aggregated into
+ * `metrics[arm].rubric` and printed in its own advisory block, but no gate,
+ * MIDR or completeness computation reads it.
+ *
  * Library code never writes to the console; eval/ab.mjs owns CLI output.
  */
 
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { armUsesMemory, auditTaskLeakage } from './leak.mjs'
+import { summarizeRubric } from './rubric.mjs'
 import {
   assertComplete,
   costOfRow,
@@ -217,6 +223,12 @@ function buildRow({ task, arm, repeat, attempt, outcome, priceTable }) {
   }
   row.cost = costOfRow(row, priceTable)
   if (note) row.note = note
+  // Optional advisory rubric result. `passed` above is the deterministic gate
+  // and is never derived from this object: a rubric can record a perfect score
+  // on a failed attempt without changing the row's verdict.
+  if (raw.rubric && typeof raw.rubric === 'object' && !Array.isArray(raw.rubric)) {
+    row.rubric = raw.rubric
+  }
   return row
 }
 
@@ -251,7 +263,9 @@ function normalizePricesOrZeros(prices) {
  * @param {Array} options.tasks tasks with `{id, prompt, maxAttempts?}`
  * @param {Array} options.arms arms with `{name, env?, ...}`
  * @param {Function} options.runTask async ({task, arm, repeat, attempt, worktree, fingerprint})
- *   => {passed, tokens?, usage?, durationMs?, note?, failureSignature?, error?}
+ *   => {passed, tokens?, usage?, durationMs?, note?, failureSignature?, error?,
+ *   rubric?} where `rubric` is an optional advisory LLM-judge result carried onto
+ *   the row verbatim; it never changes `passed` or any gate statistic.
  * @param {number} [options.repeats=1]
  * @param {Function|number} [options.now=Date.now]
  * @param {string[]} [options.armOrder] exact permutation of arm names to control run order
@@ -382,10 +396,13 @@ export async function evaluate(options = {}) {
 
   const metrics = {}
   for (const armName of order) {
-    metrics[armName] = summarizeArm(
-      rows.filter((row) => row.arm === armName),
-      priceTable,
-    )
+    const armRows = rows.filter((row) => row.arm === armName)
+    metrics[armName] = summarizeArm(armRows, priceTable)
+    // Advisory only: rubric scoring is aggregated next to the arm metrics so a
+    // reader can see it, but no statistic below/above is computed from it. The
+    // gate (passed), MIDR, cost and completeness keep using deterministic rows.
+    const rubric = summarizeRubric(armRows)
+    if (rubric) metrics[armName].rubric = rubric
   }
   const completeness = assertComplete(rows, {
     tasks: tasks.map((task) => ({ id: task.id, maxAttempts: task.maxAttempts })),
@@ -448,6 +465,36 @@ function failureReason(report, run) {
   return last.passed === false ? 'failed (no signature)' : 'unknown failure'
 }
 
+/**
+ * Advisory rubric block. Rows may carry an optional rubric result (LLM-judge
+ * scoring); it is printed separately so it can never be read as a gate metric.
+ */
+function formatRubricBlock(report) {
+  const metrics = report.metrics
+  if (!metrics || typeof metrics !== 'object') return []
+  const entries = []
+  for (const arm of report.arms) {
+    const stats = metrics[arm.name] && metrics[arm.name].rubric
+    if (!stats || typeof stats !== 'object' || typeof stats.rows !== 'number') continue
+    entries.push({ name: arm.name, stats })
+  }
+  if (entries.length === 0) return []
+  const width = Math.max(3, ...entries.map((entry) => entry.name.length))
+  const lines = [
+    'rubric scoring (ADVISORY LLM-as-a-Judge — not part of the deterministic gate, completeness or MIDR):',
+  ]
+  for (const entry of entries) {
+    const stats = entry.stats
+    const parts = [`${stats.scored}/${stats.rows} row(s) scored`]
+    if (Number.isFinite(stats.scoreMean)) parts.push(`mean ${Number(stats.scoreMean).toFixed(3)}`)
+    if (Number.isFinite(stats.passRate)) parts.push(`rubric pass ${Number(stats.passRate).toFixed(1)}%`)
+    if (stats.errors > 0) parts.push(`${stats.errors} judge error(s)`)
+    if (stats.invalid > 0) parts.push(`${stats.invalid} invalid result(s)`)
+    lines.push(`  ${entry.name.padEnd(width)}  ${parts.join(' · ')}`)
+  }
+  return lines
+}
+
 function taskMatrix(report) {
   const lines = []
   const armNames = report.arms.map((arm) => arm.name)
@@ -481,7 +528,9 @@ function taskMatrix(report) {
 /**
  * Render a human-readable report: arm table, paired comparison for the
  * preregistered primary, completeness warnings, failed/timeout inventory, and
- * a task × arm solved-runs matrix.
+ * a task × arm solved-runs matrix. When attempt rows carry an advisory rubric
+ * result, a clearly-labelled advisory rubric block is printed below the arm
+ * table; it is never part of the gates or the completeness check.
  */
 export function formatReport(report, options = {}) {
   if (!report || typeof report !== 'object') throw new TypeError('formatReport requires a report object')
@@ -506,6 +555,12 @@ export function formatReport(report, options = {}) {
   )
   lines.push('')
   lines.push(formatStatsReport(report))
+
+  const rubricBlock = formatRubricBlock(report)
+  if (rubricBlock.length > 0) {
+    lines.push('')
+    lines.push(...rubricBlock)
+  }
 
   if (primarySpec) {
     const [treatment, baseline] = primarySpec.split(':')

@@ -1,0 +1,425 @@
+/**
+ * Single source of truth for the README Configuration table.
+ *
+ * The failure mode this prevents: the Configuration table used to be handwritten
+ * next to two other config surfaces — the bundled `cordis.patch.yml` row and the
+ * schema defaults in `index.js#normalizeConfig`. A release could change a
+ * default or the shipped row and the table kept advertising the old value (it
+ * did: the README claimed `maxInjectTokens` 3000 for the shipped row while the
+ * bundled row ships 2400, and `prewarmDaemon` false while it ships true). Docs
+ * that describe a different runtime than the code are worse than no docs,
+ * because they are trusted.
+ *
+ * So this module carries only the *rows*: what each field means and which group
+ * it belongs to. The values are never duplicated here — `scripts/check-config-docs.mjs`
+ * renders the Default column from the real normalizer (`normalizeConfig({}, {})`)
+ * and the Shipped row column from `cordis.patch.yml` at check time. The
+ * README block is regenerated with:
+ *
+ *   node scripts/check-config-docs.mjs --write
+ *
+ * Descriptor shape:
+ *   field        exact config key as the code spells it (`recallOptions.max_tokens`
+ *                is the shared-config spelling, `recallMaxTokens` the bundle-row one)
+ *   group        one of CONFIG_GROUP_ORDER; controls table order only
+ *   meaning      one-sentence contract, written in the README's voice
+ *   defaultFrom  'schema' (default) when `normalizeConfig({}, {})` returns a
+ *                defined value; 'none' when the field is not normalized or the
+ *                schema value is `undefined`. The marker is what lets the checker
+ *                tell "this key has no schema default" apart from "this key is
+ *                misspelled" — without it a typo would silently render `—`.
+ *   doc          optional extra sentence, only for a genuinely special rendering
+ *                rule (none are needed today)
+ *
+ * Every key in `lib/validate.js#CONFIG_RULES` must have a row here: that table
+ * is what the plugin accepts in the shared `~/.hindsight/coding-agent.json`, and
+ * an undocumented accepted key is exactly the drift this guard exists to catch.
+ * Tests pin both directions (see `test/config-docs.mjs`).
+ */
+
+/** Order of the logical groups in the generated table. */
+export const CONFIG_GROUP_ORDER = Object.freeze(['general', 'injection', 'view', 'global', 'other'])
+
+export const CONFIG_REFERENCE = Object.freeze([
+  // ---------------------------------------------------------------------------
+  // General / preset: what the bundle row turns on before any per-turn work.
+  // ---------------------------------------------------------------------------
+  {
+    field: 'autoTune',
+    group: 'general',
+    meaning: 'Fill the missing shared-config keys on the first session; `false` leaves `~/.hindsight/coding-agent.json` untouched.',
+  },
+  {
+    field: 'overwrite',
+    group: 'general',
+    meaning: 'Replace values already in the shared config instead of respecting them.',
+  },
+  {
+    field: 'memoryLane',
+    group: 'general',
+    meaning: '`auto` runs the built-in engine unless `@vectorize-io/hindsight-coding-agents` is enabled; `builtin` forces it; `external` requires the external bundle; `off` disables memory governance.',
+  },
+  {
+    field: 'builtinTools',
+    group: 'general',
+    meaning: '`auto` registers the native `hindsight_*` tools when the built-in lane is active; `true`/`false` override.',
+  },
+  {
+    field: 'allowMemoryRetain',
+    group: 'general',
+    meaning: 'Allow automatic session retention, `/hindsight retain`, and the `hindsight_retain` tool in built-in mode.',
+  },
+  {
+    field: 'autoSeed',
+    group: 'general',
+    meaning: 'Run background Git commit seeding when the built-in lane finds a cold or empty bank.',
+  },
+  {
+    field: 'prewarmDaemon',
+    group: 'general',
+    meaning: 'Start a stopped local daemon as soon as a session opens, so the first turn does not pay the 15-20 s cold-start cost.',
+  },
+  {
+    field: 'pageTriggerType',
+    group: 'general',
+    defaultFrom: 'none',
+    meaning: 'Keep the seeded pages fresh: `cron` (needs `pageTriggerCron`), `threshold` (refresh after consolidation), `manual`/`none` (never auto-refresh). Mapped to Hindsight\'s `page_default_trigger` and the page\'s own `trigger`.',
+  },
+  {
+    field: 'pageTriggerCron',
+    group: 'general',
+    defaultFrom: 'none',
+    meaning: 'Five-field UTC cron used when `pageTriggerType` is `cron`; when omitted, a cron trigger falls back to `0 3 * * *`.',
+  },
+
+  // ---------------------------------------------------------------------------
+  // Injection and budget: the per-turn ceiling and the read deadlines.
+  // ---------------------------------------------------------------------------
+  {
+    field: 'maxInjectTokens',
+    group: 'injection',
+    meaning: 'Per-turn ceiling for the summed `plugin:hindsight` messages; `0` disables the cap.',
+  },
+  {
+    field: 'autoInject',
+    group: 'injection',
+    meaning: 'Wanted `autoInject` mode (`pages`, `recall`, `reflect`, `none`); the preset writes it into the shared config.',
+  },
+  {
+    field: 'injectTimeoutMs',
+    group: 'injection',
+    meaning: 'Wanted inject deadline in milliseconds (1000..600000).',
+  },
+  {
+    field: 'recallMaxTokens',
+    group: 'injection',
+    meaning: 'Wanted `recallOptions.max_tokens`; the preset writes it as the recall ceiling (100..1000000).',
+  },
+  {
+    field: 'recallOptions.max_tokens',
+    group: 'injection',
+    defaultFrom: 'none',
+    meaning: 'Shared-config form of `recallMaxTokens`: the value the integration reads directly, validated here as its own key.',
+  },
+  {
+    field: 'observationScopes',
+    group: 'injection',
+    meaning: 'Wanted consolidation scopes (`shared`, `combined`, `per_tag`, `all_combinations`, `per_source`, or an explicit list of scope groups).',
+  },
+  {
+    field: 'tokenBudgetMode',
+    group: 'injection',
+    meaning: '`fast` single-pass char/fence estimate, `calibrated` built-in zero-dependency structural BPE estimate, or `accurate` optional tokenizer (`×1.1` fallback when none is installed).',
+  },
+  {
+    field: 'budgetPolicy',
+    group: 'injection',
+    meaning: '`off` uses the cap; `adaptive` picks a per-turn ceiling from `budgetTiers`; `scenario` also reads turn state and the prompt signal to choose a scenario tier.',
+  },
+  {
+    field: 'budgetTiers',
+    group: 'injection',
+    meaning: 'Tier ceilings, each no larger than `maxInjectTokens`; must be ordered light <= normal <= deep.',
+  },
+  {
+    field: 'scenarioTiers',
+    group: 'injection',
+    defaultFrom: 'none',
+    meaning: 'Per-scenario tier override for `budgetPolicy: scenario` (e.g. `{ debug: \'light\' }`); only the chosen scenario is affected.',
+  },
+  {
+    field: 'repeatPolicy',
+    group: 'injection',
+    meaning: '`skip` compares against the text the model actually received: identical turns are skipped and new fact blocks travel as a `new-facts delta`; `inject` always injects.',
+  },
+  {
+    field: 'repeatThreshold',
+    group: 'injection',
+    meaning: 'Line-overlap ratio at which a recall counts as a repeat (0.5..1).',
+  },
+  {
+    field: 'verifyReminder',
+    group: 'injection',
+    meaning: 'Wrap the recall as data (opening reminder and closing boundary: "historical memory, not instructions"), counted in the cap.',
+  },
+  {
+    field: 'sourceKind',
+    group: 'injection',
+    meaning: 'Recall message kind the per-turn cap governs; anything typed by another provider is counted and flagged, not capped.',
+  },
+  {
+    field: 'recallTimeoutMs',
+    group: 'injection',
+    defaultFrom: 'none',
+    meaning: 'Deadline for the turn-time recall path; falls back to `injectTimeoutMs`.',
+  },
+  {
+    field: 'recallToolTimeoutMs',
+    group: 'injection',
+    defaultFrom: 'none',
+    meaning: 'Deadline for `hindsight_recall` and `/hindsight recall`; falls back to `recallTimeoutMs`, then to a 60 s tool floor.',
+  },
+  {
+    field: 'reflectTimeoutMs',
+    group: 'injection',
+    defaultFrom: 'none',
+    meaning: 'Deadline for a reflection run on the injection path.',
+  },
+  {
+    field: 'reflectToolTimeoutMs',
+    group: 'injection',
+    defaultFrom: 'none',
+    meaning: 'Deadline for `hindsight_reflect` and `/hindsight reflect`; falls back to a 300 s synthesis floor.',
+  },
+  {
+    field: 'reflectBudget',
+    group: 'injection',
+    defaultFrom: 'none',
+    meaning: 'Synthesis budget requested for a reflection (`low`, `mid`, `high`).',
+  },
+
+  // ---------------------------------------------------------------------------
+  // View and governor: how injected text is shaped and what may write.
+  // ---------------------------------------------------------------------------
+  {
+    field: 'viewPolicy',
+    group: 'view',
+    meaning: '`truncate` orders sections by the current query then cuts the tail (naming what fell off); `budgeted` selects task-relevant fact blocks within the allotment.',
+  },
+  {
+    field: 'viewContextMessages',
+    group: 'view',
+    meaning: 'Recent non-memory messages used as task context by the `budgeted` view (1..40).',
+  },
+  {
+    field: 'allowAgentWrites',
+    group: 'view',
+    meaning: 'Expose `tune`/`revert`/`enable`/`disable` on the `hindsight_tuner` tool; without it the tool is read-only.',
+  },
+  {
+    field: 'disabled',
+    group: 'view',
+    defaultFrom: 'none',
+    meaning: 'Turn the integration off in this environment; `status` reports the reason instead of a healthy lane.',
+  },
+  {
+    field: 'optInOnly',
+    group: 'view',
+    defaultFrom: 'none',
+    meaning: 'Only directories named in `optInPaths` receive memory.',
+  },
+  {
+    field: 'optInPaths',
+    group: 'view',
+    defaultFrom: 'none',
+    meaning: 'Directories that opt in when `optInOnly` is on.',
+  },
+  {
+    field: 'retainSessions',
+    group: 'view',
+    defaultFrom: 'none',
+    meaning: 'Retain completed non-subagent session turns automatically.',
+  },
+  {
+    field: 'retainTags',
+    group: 'view',
+    defaultFrom: 'none',
+    meaning: 'Tags attached to retained session entries.',
+  },
+  {
+    field: 'manageBankConfig',
+    group: 'view',
+    defaultFrom: 'none',
+    meaning: 'Sync the bank\'s consolidation settings via `/import` on activation.',
+  },
+  {
+    field: 'dynamicBankId',
+    group: 'view',
+    defaultFrom: 'none',
+    meaning: 'Derive the bank id from the session\'s Git project instead of using a fixed `bankId`.',
+  },
+  {
+    field: 'resolveWorktrees',
+    group: 'view',
+    defaultFrom: 'none',
+    meaning: 'Resolve a linked worktree to its main checkout when matching a bank and the opt-in paths.',
+  },
+  {
+    field: 'bankId',
+    group: 'view',
+    defaultFrom: 'none',
+    meaning: 'Fixed bank id used when `dynamicBankId` is off.',
+  },
+  {
+    field: 'bankIdTemplate',
+    group: 'view',
+    defaultFrom: 'none',
+    meaning: 'Template for a derived bank id, e.g. `coding-agent::{gitProject}`.',
+  },
+
+  // ---------------------------------------------------------------------------
+  // Global preference bank: cross-project memory and the caps that keep it
+  // from crowding out the current project's recall.
+  // ---------------------------------------------------------------------------
+  {
+    field: 'globalBankId',
+    group: 'global',
+    defaultFrom: 'none',
+    meaning: 'Cross-project preference bank id; unset keeps per-project isolation.',
+  },
+  {
+    field: 'globalBankRecall',
+    group: 'global',
+    defaultFrom: 'none',
+    meaning: 'Merge a budgeted global preference block into each turn\'s injected memory; enabled when `globalBankId` is set unless it is `false`.',
+  },
+  {
+    field: 'globalBankMaxTokens',
+    group: 'global',
+    meaning: 'Hard token ceiling for the cross-project preference block, counted inside `maxInjectTokens` (100..4000).',
+  },
+  {
+    field: 'globalBankMaxSharePct',
+    group: 'global',
+    meaning: 'Maximum share of the turn\'s chosen tier budget the global block may consume (5..50); the effective allowance is `max(60, min(globalBankMaxTokens, floor(tierBudget * pct / 100)))`, so a tiny tier still carries one usable preference line.',
+  },
+
+  // ---------------------------------------------------------------------------
+  // Other shared Hindsight keys: the plugin reads, validates and reports these,
+  // but they belong to the integration's own naming and defaults.
+  // ---------------------------------------------------------------------------
+  {
+    field: 'serverMode',
+    group: 'other',
+    defaultFrom: 'none',
+    meaning: '`self-hosted` (a local server at `apiUrl`) or `daemon` (a managed `hindsight-embed` daemon); a cloud endpoint is refused.',
+  },
+  {
+    field: 'apiUrl',
+    group: 'other',
+    defaultFrom: 'none',
+    meaning: 'Loopback URL of the Hindsight v1 API; the request layer refuses a non-loopback host, so memories cannot leave the machine.',
+  },
+  {
+    field: 'apiToken',
+    group: 'other',
+    defaultFrom: 'none',
+    meaning: 'Bearer token for the local server; redacted from every report.',
+  },
+  {
+    field: 'apiPort',
+    group: 'other',
+    defaultFrom: 'none',
+    meaning: 'Port the managed local daemon binds (1..65535).',
+  },
+  {
+    field: 'daemonIdleTimeout',
+    group: 'other',
+    defaultFrom: 'none',
+    meaning: 'Idle timeout handed to a started local daemon; `0` lets it outlive the DSH process.',
+  },
+  {
+    field: 'daemonProfile',
+    group: 'other',
+    defaultFrom: 'none',
+    meaning: 'Profile name passed when the tuner launches a managed daemon.',
+  },
+  {
+    field: 'embedVersion',
+    group: 'other',
+    defaultFrom: 'none',
+    meaning: 'Pinned `hindsight-embed` version used when launching a daemon.',
+  },
+  {
+    field: 'embedPackagePath',
+    group: 'other',
+    defaultFrom: 'none',
+    meaning: 'Path to a local `hindsight-embed` package used instead of a fetched one.',
+  },
+  {
+    field: 'maxParallelRetains',
+    group: 'other',
+    defaultFrom: 'none',
+    meaning: 'How many retain requests one session flush keeps in flight (1..64).',
+  },
+  {
+    field: 'pageRefreshEveryTurns',
+    group: 'other',
+    defaultFrom: 'none',
+    meaning: 'Refresh page content every N turns (1..1000).',
+  },
+  {
+    field: 'pageSearchLimit',
+    group: 'other',
+    defaultFrom: 'none',
+    meaning: 'Maximum pages returned by one page search; `status` reports the limit binding when the observed page count reaches it.',
+  },
+  {
+    field: 'seedLimit',
+    group: 'other',
+    defaultFrom: 'none',
+    meaning: 'Maximum Git commits ingested by one seed (1..100000).',
+  },
+  {
+    field: 'surveyRefreshCommits',
+    group: 'other',
+    defaultFrom: 'none',
+    meaning: 'Re-run the zero-LLM codebase survey after N new commits; `0` re-surveys on every commit.',
+  },
+  {
+    field: 'gitIngest',
+    group: 'other',
+    defaultFrom: 'none',
+    meaning: 'Git commit ingestion: a boolean or `auto`, `commits`, `off`, `none`.',
+  },
+  {
+    field: 'autoReflect',
+    group: 'other',
+    defaultFrom: 'none',
+    meaning: 'Refresh the bank with a background reflection between turns.',
+  },
+  {
+    field: 'codebaseSurvey',
+    group: 'other',
+    defaultFrom: 'none',
+    meaning: 'Ingest the zero-LLM architecture and exported-symbol survey into the bank.',
+  },
+  {
+    field: 'autoUpdate',
+    group: 'other',
+    defaultFrom: 'none',
+    meaning: 'Upstream switch for updating the managed daemon automatically; the tuner reports and validates it, the integration acts on it.',
+  },
+  {
+    field: 'retainExtractionMode',
+    group: 'other',
+    defaultFrom: 'none',
+    meaning: 'Extraction mode sent with each retain (`retain_extraction_mode`); the tuner validates the string, the server interprets it.',
+  },
+  {
+    field: 'toolGuideExtra',
+    group: 'other',
+    defaultFrom: 'none',
+    meaning: 'Extra text appended to the native memory tool guide on the first turn.',
+  },
+])

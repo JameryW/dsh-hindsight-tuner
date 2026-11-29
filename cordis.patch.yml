@@ -52,4 +52,11 @@
         # A recall is evidence, not authority: open it with a one-line reminder
         # to verify against the current code/tests. Counted in the same ceiling.
         verifyReminder: true
+        # The cross-project preference block is capped separately from the whole
+        # turn: a hard token ceiling plus a share of the chosen tier budget
+        # (min(globalBankMaxTokens, floor(tierBudget * 20 / 100))), enforced even
+        # when the turn would fit, so a shared preference bank never crowds out
+        # this project's recall. Both caps are counted inside maxInjectTokens.
+        globalBankMaxTokens: 600
+        globalBankMaxSharePct: 20
         allowAgentWrites: false

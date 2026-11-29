@@ -1,0 +1,193 @@
+{
+  "loader": {
+    "id": "@jameryw/dsh-hindsight-tuner",
+    "loads": 1
+  },
+  "module": {
+    "name": "@jameryw/dsh-hindsight-tuner",
+    "inject": [
+      "slots"
+    ],
+    "exports": [
+      "apply",
+      "inject",
+      "name"
+    ],
+    "requires": [
+      "react"
+    ]
+  },
+  "slots": {
+    "injected": [
+      "conversation.view",
+      "main",
+      "sidebar.panellist",
+      "sidebar.right.pane.tab",
+      "sidebar.right.pane.tab.title"
+    ],
+    "registrations": [
+      {
+        "slot": "conversation.view",
+        "fields": {
+          "id": "hindsight-tuner",
+          "label": "记忆系统",
+          "order": 30
+        },
+        "thunkFields": [
+          "label"
+        ],
+        "component": "function"
+      },
+      {
+        "slot": "main",
+        "fields": {
+          "key": "memory-system"
+        },
+        "thunkFields": [],
+        "component": "function"
+      },
+      {
+        "slot": "sidebar.panellist",
+        "fields": {
+          "id": "memory-system",
+          "label": "记忆系统",
+          "order": 30
+        },
+        "thunkFields": [
+          "label"
+        ],
+        "component": "function"
+      },
+      {
+        "slot": "sidebar.right.pane.tab",
+        "fields": {
+          "key": "hindsight-tuner"
+        },
+        "thunkFields": [],
+        "component": "function"
+      },
+      {
+        "slot": "sidebar.right.pane.tab.title",
+        "fields": {
+          "key": "hindsight-tuner"
+        },
+        "thunkFields": [],
+        "component": "function"
+      }
+    ]
+  },
+  "sidebarRightTabs": {
+    "id": "hindsight-tuner",
+    "kind": "hindsight-tuner",
+    "title": "记忆系统",
+    "guide": [
+      {
+        "description": "查看本地记忆系统的运行状态、注入预算与 consolidation 队列。",
+        "id": "hindsight-tuner",
+        "order": 30,
+        "title": "记忆系统"
+      }
+    ],
+    "thunkFields": [
+      "guide[0].description",
+      "guide[0].title",
+      "title"
+    ]
+  },
+  "effectLabels": [
+    "hindsight-tuner: left overview"
+  ],
+  "hostInjectDeps": [
+    [
+      "sidebarRightTabs"
+    ]
+  ],
+  "routes": {
+    "client": {
+      "snapshot": "api/hindsight-tuner/snapshot",
+      "page": "api/hindsight-tuner/page"
+    },
+    "clientSameOrigin": {
+      "snapshot": "/api/hindsight-tuner/snapshot",
+      "page": "/api/hindsight-tuner/page"
+    },
+    "host": {
+      "snapshot": "/api/hindsight-tuner/snapshot",
+      "page": "/api/hindsight-tuner/page"
+    }
+  },
+  "package": {
+    "name": "@jameryw/dsh-hindsight-tuner",
+    "dshClientInject": [
+      "@deepseek-ai/dsh-api-remotes",
+      "@deepseek-ai/dsh-client-connection",
+      "@deepseek-ai/dsh-client-ui-conversation",
+      "@deepseek-ai/dsh-client-ui-sidebar",
+      "@deepseek-ai/dsh-client-ui-sidebar-right"
+    ],
+    "dshClientPlatform": "web",
+    "dshBundlePatch": "./cordis.patch.yml",
+    "exportsClient": "./lib/ui-client.js",
+    "exportsRoot": "./index.js"
+  },
+  "localApi": {
+    "error": "cloud API access is disabled by local-only policy",
+    "loopback": [
+      {
+        "url": "http://localhost:9077",
+        "allowed": true,
+        "actual": true
+      },
+      {
+        "url": "http://127.0.0.1:9077",
+        "allowed": true,
+        "actual": true
+      },
+      {
+        "url": "http://127.1.2.3/x",
+        "allowed": true,
+        "actual": true
+      },
+      {
+        "url": "http://[::1]:9077",
+        "allowed": true,
+        "actual": true
+      },
+      {
+        "url": "https://LOCALHOST",
+        "allowed": true,
+        "actual": true
+      },
+      {
+        "url": "http://10.0.0.1",
+        "allowed": false,
+        "actual": false
+      },
+      {
+        "url": "http://8.8.8.8",
+        "allowed": false,
+        "actual": false
+      },
+      {
+        "url": "ftp://127.0.0.1",
+        "allowed": false,
+        "actual": false
+      },
+      {
+        "url": "http://127.0.0.1.evil.com",
+        "allowed": false,
+        "actual": false
+      },
+      {
+        "url": "not a url",
+        "allowed": false,
+        "actual": false
+      },
+      {
+        "url": "",
+        "allowed": false,
+        "actual": false
+      }
+    ]
+  }
+}

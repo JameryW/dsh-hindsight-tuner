@@ -250,6 +250,7 @@ changing the memory backend.
 | 0.18 | scenario-aware budget, `scenarioTiers` overrides (shipped opt-in; Pages/Recall policy optimization still after P2) | after P2 |
 | 0.19 | Oracle fact promotion, conflict detection, rollback/audit | after P3 confirms harm |
 | 0.20 | evidence-anchored selection, snapshot declarations, fresh eval banks/capability probe, MIDR + generalization gates | after the corresponding A/B gates |
+| 0.21 | budgeted/provenanced cross-project preferences, generated config docs, browser/host contract snapshots, optional advisory rubric scoring | must (drift and UI-contract guards); rubric after a preregistered analysis plan |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -275,6 +276,48 @@ cut. `agent/pre-step` still only fetches and governs pages.
   ablation.
 - A nearest-neighbour graph or spanning tree inside `agent/pre-step`. Cluster
   pages, when used, are drafted offline and judged as arm A3-C.
+
+## 10. v0.21 boundary upgrades
+
+Four upgrades, each closing a surface that previously failed silently.
+
+- **P40 — budgeted, provenanced cross-project preferences.** The global bank is
+  another repository's memory, not this project's rules. Its block now carries
+  explicit provenance (`## 全局偏好（跨项目）[global-pref]` … `[end global-pref]`),
+  a hard ceiling (`globalBankMaxTokens`, default 600) and a share of the chosen
+  tier budget (`globalBankMaxSharePct`, default 20; allowance
+  `max(60, min(cap, floor(tierBudget * pct / 100)))`). The cap is enforced after
+  the tier is chosen and even when the whole turn would fit — that is exactly
+  the case where a shared block silently replaces project recall — and only
+  whole bullets survive a cut, so a truncated block cannot read as complete.
+  The shipped row runs `verifyReminder: true`, whose envelope wrapping escaped
+  the lane's own markers; the governor now escapes only the untrusted tail,
+  otherwise the cap would have been a no-op in the default configuration.
+  `status --json` reports `injection.globalPref` and the capped/saved counters,
+  and the journal records `global_pref_capped`.
+- **P41 — generated configuration documentation.** The README table is rendered
+  from `scripts/config-reference.mjs` (meanings), `normalizeConfig({}, {})`
+  (schema defaults) and `cordis.patch.yml` (the shipped row); `npm run
+  docs:check` fails on any drift, and `--write` regenerates. The guard exists
+  because the drift was real: the table advertised `maxInjectTokens` 3000 for a
+  row shipping 2400, `autoInject` pages for a row shipping recall, and
+  `prewarmDaemon` false for a row shipping true.
+- **P42 — browser/host contract snapshots.** The five `dsh.client.inject`
+  slots, module identity, every slot registration, the two same-origin routes,
+  the package browser-half contract and the loopback policy are pinned in a
+  generated fixture with a JSON-path diff on drift. `scripts/verify-live.mjs`
+  adds a static `ui` check and an opt-in `ui-live` probe: an unauthenticated
+  401/403/405 proves the host route is registered, 404 proves it is not. Since
+  0.20.x the breakage risk moved from backend hooks into frontend containers;
+  an upstream slot rename previously only made the panel vanish.
+- **P43 — advisory rubric scoring.** The `check` exit code remains the only
+  gate. A task may declare weighted criteria; after the deterministic check
+  passes, an OpenAI-compatible LLM judge scores the agent output, and the result
+  is recorded on the attempt row and aggregated per arm under an explicit
+  advisory label. Deterministic pass/fail, completeness, MIDR and paired
+  statistics are untouched, and `--rubric-strict` only converts a judge/parse
+  error into a failed attempt. Design/review tasks get a secondary measurement
+  without making the primary evidence gates depend on a model's opinion.
 
 The one-line summary: **Hindsight stores memory, the tuner governs memory,
 Budgeted View improves information per token, and real task A/B runs decide what

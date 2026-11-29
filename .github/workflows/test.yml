@@ -21,15 +21,28 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
-      - name: Unit tests (scenario + view + tokens + preflight)
+      - name: Unit tests (scenario + view + tokens + preflight + governance + global-pref)
         run: |
           node test/scenario.mjs
           node test/view.mjs
           node test/cluster-preflight.mjs
+          node test/governance.mjs
+          node test/global-pref.mjs
+      - name: Config/documentation drift guard
+        run: |
+          node scripts/check-config-docs.mjs
+          node test/config-docs.mjs
+      - name: UI/host contract snapshots
+        run: node test/contracts.mjs
       - name: Smoke test
         run: node test/smoke.mjs
       - name: Standalone integration test
         run: node test/integration.mjs
+      - name: Surface, isolation and regression tests
+        run: |
+          node test/surface.mjs
+          node test/isolation.mjs
+          node test/fixes.mjs
       - name: A/B harness self-test
         run: node eval/selftest.mjs
       - name: A/B harness dry-run check
