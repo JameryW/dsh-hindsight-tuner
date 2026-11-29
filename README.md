@@ -581,6 +581,35 @@ survives upgrades):
 | `sourceKind` | `plugin:hindsight` | Recall message kind to cap |
 | `allowAgentWrites` | `false` | Expose tool writes; without it `hindsight_tuner` is read-only |
 
+## Global preference bank
+
+Project banks stay isolated by default. To share a small set of cross-project
+preferences (for example build conventions or review rules), point every project
+at one bank in the shared Hindsight config:
+
+```json
+{
+  "globalBankId": "coding-agent::global",
+  "globalBankRecall": true
+}
+```
+
+- `globalBankId` enables the feature; leave it unset to keep the default
+  per-project isolation.
+- `globalBankRecall` (default `true`) merges a small, budgeted global preference
+  block into each turn's injected memory. Set it to `false` to keep the bank for
+  manual writes only.
+- Project turns are still retained into the project bank. Global memories are
+  written only explicitly:
+  - `hindsight_retain` with `scope: "global"`
+  - `/hindsight retain --global <note>`
+- The first global write creates the bank automatically if it does not exist.
+- The dashboard shows a **全局偏好库** card when `globalBankId` is configured,
+  with the bank status, node/observation counts, last write, and whether automatic
+  recall is enabled.
+- Use a dedicated bank for preferences; do not point `globalBankId` at a project
+  bank unless you intentionally want project and cross-project memories merged.
+
 ## Limits
 
 - No external plugin is required: by default (`memoryLane: auto`), when

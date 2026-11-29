@@ -387,6 +387,7 @@ assert.deepEqual(fileIssues.map((issue) => issue.path).sort(), ['apiPort', 'auto
 assert.deepEqual(validateConfig({ autoInject: 'pages' }), [], 'valid config has no issues')
 // Upstream also accepts the explicit form, and has no hard cap on these numbers.
 assert.deepEqual(validateConfig({ observationScopes: [['per_source'], ['shared']], seedLimit: 10000, pageSearchLimit: 500 }), [], 'list-form scopes and large limits are valid')
+assert.deepEqual(validateConfig({ globalBankId: 'coding-agent::global', globalBankRecall: false }), [], 'global bank options are valid')
 assert.deepEqual(validateConfig({ observationScopes: [] }).map((issue) => issue.path), ['observationScopes'], 'an empty scope list would silently fall back')
 assert.deepEqual(validateSettings({ autoInject: 'pages', injectTimeoutMs: 7000, observationScopes: [['per_source']], recallMaxTokens: 2000, maxInjectTokens: 0, sourceKind: 'plugin:x', tokenBudgetMode: 'fast' }).issues, [], 'settings accept the list form and cap 0')
 assert.deepEqual(
@@ -2943,6 +2944,8 @@ try {
     ],
     'standalone profile registers hindsight_tuner first followed by all built-in Hindsight tools',
   )
+  const retainTool = standaloneDyn.tools.find((tool) => tool.name === 'hindsight_retain')
+  assert.deepEqual(retainTool.parameters.properties.scope.enum, ['project', 'global'], 'hindsight_retain can target the global preference bank')
   for (const dispose of standaloneDyn.disposers) dispose()
 
   const roStandaloneDyn = makeHarness()

@@ -17,6 +17,7 @@ import {
   DEFAULT_DAEMON_PROFILE,
   deleteDocument,
   deletePage,
+  ensureBank,
   ensureDaemonAwake,
   exportBankSnapshot,
   fetchBankStats,
@@ -1355,12 +1356,29 @@ export function apply(ctx, rawConfig) {
         return 'Refused: session retention is disabled (HINDSIGHT_RETAIN_SESSIONS=false or retainSessions: false).'
       }
       const scopes = target.effective.observationScopes ?? settings.observationScopes
+      const globalBankId = typeof target.effective.globalBankId === 'string'
+        ? target.effective.globalBankId.trim()
+        : ''
+      if (options.global && !globalBankId) {
+        return 'Refused: --global requires globalBankId in the shared Hindsight config.'
+      }
+      const bankId = options.global ? globalBankId : target.resolution.bank
       const tags = scopes === 'per_source' ? ['source:dsh', 'source:manual', 'harness:dsh'] : ['source:manual', 'harness:dsh']
+      if (options.global) tags.push('scope:global')
+      if (options.global) {
+        const bankReady = await withDaemonWake(target, 7000, () => ensureBank({
+          apiUrl: target.server.apiUrl,
+          apiToken: target.server.token,
+          tokenProvider: liveTokenProvider(cwd),
+          bankId,
+        }))
+        if (!bankReady.ok) return `Refused: could not create ${bankId} (${bankReady.status}): ${bankReady.error}`
+      }
       const res = await withDaemonWake(target, 7000, () => retainMemories({
         apiUrl: target.server.apiUrl,
         apiToken: target.server.token,
         tokenProvider: liveTokenProvider(cwd),
-        bankId: target.resolution.bank,
+        bankId,
         items: [{ content: note, context: 'manual-note' }],
         async: true,
         tags,
@@ -1368,8 +1386,8 @@ export function apply(ctx, rawConfig) {
         observationScopes: scopes,
       }))
       if (!res.ok) return `Retain failed (${res.status}): ${res.error}`
-      record({ event: 'builtin_retain_ok', bank: target.resolution.bank, count: 1 })
-      return `Retained memory item into bank ${target.resolution.bank}${res.operationId ? ` (operation ${res.operationId})` : ''}.`
+      record({ event: 'builtin_retain_ok', bank: bankId, count: 1 })
+      return `Retained memory item into ${options.global ? 'global preference ' : ''}bank ${bankId}${res.operationId ? ` (operation ${res.operationId})` : ''}.`
     }
     if (action === 'reflect') {
       const query = String(options.query ?? '').trim()
@@ -1862,7 +1880,7 @@ export function apply(ctx, rawConfig) {
     try {
       commandCtx.commands.register({
         name: 'hindsight',
-        description: 'Hindsight memory: status [--json] | stats [--json] | config [key [val]] [--unset] [--dry-run] [--json] | init [--limit N] | sync [--limit N] [--json] | survey [--dry-run] [--json] | docs [query] [--limit N] [--json] | forget <doc_id|page:id> [--json] | consolidate [--json] | ops [status|active] [--limit N] [--json] | export <file> [--json] | import <file> [--json] | daemon [status|start|stop] [--json] | pages [query] [--limit N] | read <page_id|title|path> [--json] | recall <query> [--limit N] | reflect <query> | retain <note> | seed [--limit N] | tune [--dry-run] [--overwrite] [--cap N] | revert [--dry-run] | probe | suggest | enable | disable',
+        description: 'Hindsight memory: status [--json] | stats [--json] | config [key [val]] [--unset] [--dry-run] [--json] | init [--limit N] | sync [--limit N] [--json] | survey [--dry-run] [--json] | docs [query] [--limit N] [--json] | forget <doc_id|page:id> [--json] | consolidate [--json] | ops [status|active] [--limit N] [--json] | export <file> [--json] | import <file> [--json] | daemon [status|start|stop] [--json] | pages [query] [--limit N] | read <page_id|title|path> [--json] | recall <query> [--limit N] | reflect <query> | retain <note> [--global] | seed [--limit N] | tune [--dry-run] [--overwrite] [--cap N] | revert [--dry-run] | probe | suggest | enable | disable',
         async handler(invocation) {
           const parts = String(invocation?.rawInput ?? '').trim().split(/\s+/).filter(Boolean)
           const action = parts.shift() || 'status'
@@ -1920,6 +1938,7 @@ function parseCommandFlags(parts, { allowPositional = false } = {}) {
     const part = parts[index]
     if (part === '--dry-run') flags.dryRun = true
     else if (part === '--overwrite') flags.overwrite = true
+    else if (part === '--global') flags.global = true
     else if (part === '--unset') flags.unset = true
     else if (part === '--json') flags.json = true
     else if (part === '--cap') {

@@ -9,6 +9,12 @@
   usage, page freshness, and the last failure; it refreshes every 15 seconds
   through the authenticated same-origin `/api/hindsight-tuner/snapshot` route,
   so the local daemon does not need CORS.
+- **Cross-project global preference bank**: `globalBankId` + `globalBankRecall`
+  in the shared Hindsight config merge a small, budgeted preference block from a
+  dedicated bank into each turn, while project turns continue to retain into
+  their own bank. Explicit writes use `hindsight_retain` with
+  `scope: "global"` or `/hindsight retain --global`. The dashboard exposes a
+  全局偏好库 card when configured.
 - **Client module split**: the Node-side REST client moved to
   `lib/http-client.js` / the `./http-client` export. The `./client` export is now
   the browser bundle required by `dsh.client`; internal imports and tests were
