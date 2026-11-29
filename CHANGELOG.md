@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.29.0
+
+- **Outcome attribution (observational)** (`eval/trace-capture.mjs` new,
+  `eval/agents/openai-compatible.mjs`, `eval/ab.mjs`, `eval/harness.mjs`,
+  `eval/outcomes.mjs` new, `test/trace-capture.mjs`, `test/outcomes.mjs`):
+  decision traces recorded what the governor chose but could not be tied to an
+  eval result, because report rows carried no session identity. v0.29 adds
+  capture and an offline join, without touching scoring or gates:
+  - **Capture.** The in-process openai-compatible agent now returns its
+    `sessionId`; `eval/ab.mjs --trace-dir <dir>` creates one trace directory per
+    run, sets `HINDSIGHT_TUNER_TRACE_DIR` for the attempt and its check, parses
+    the id from stdout, and passes it to the attempt row. `buildRow` adds
+    `sessionId` only for the safe bounded `^eval-…` shape, so reports without
+    capture are byte-identical. The report carries
+    `trace: {dir, env, captureErrors}`; missing ids or an unusable trace
+    directory are counted/warned, never fatal. Trace files stay content-free
+    (`propensity=1`, `outcome=null`, no prompts/claims). Default `claude` CLI
+    runs emit no id and therefore remain unjoined by design.
+  - **Join (`eval/outcomes.mjs`).** Loads rotated `decisions.jsonl.1` then
+    `decisions.jsonl` (1 MB/segment, newest-N, torn/malformed lines counted),
+    validates traces, and joins only on an exact unique `sessionId`. Duplicate
+    traces are reported as ambiguous and never resolved by an arbitrary pick;
+    rows without a session id are unjoined. Groups arm → action (optionally by
+    view presence) on success rate, attempts, tokens, cost and duration with
+    deterministic rounding, and reports unmatched/ambiguous/missing coverage.
+    Emits `dsh-hindsight-tuner/outcomes@1` with `counterfactual:false` and
+    caveats `observational` / `propensity-fixed-one` / `no-randomization`.
+    CLI: `--report`, optional `--traces` (auto-discovers `report.trace.dir`),
+    `--out`, `--json`, `--limit`; exits 1 with actionable messages for missing
+    session ids, unloadable traces, no unique match, or invalid reports.
+  - **Honest limits.** This is not random assignment and cannot estimate
+    off-policy effects; it must not be used as a promotion gate. Sessions with
+    multiple traces (multi-turn or same-millisecond ids) are excluded from
+    groups; only the active + one rotation segment are readable; the join is
+    only as complete as capture; no retrieval/default decision changed.
+- **Docs/CI/tests.** ARCHITECTURE §17 + 0.29 roadmap, README A/B
+  capture→join workflow, eval README step-by-step, CHANGELOG; version pins move
+  to 0.29.0 and `test/trace-capture.mjs` (13 checks) + `test/outcomes.mjs`
+  (24 checks) run in `npm test` and the 3-OS × 2-Node CI matrix.
+
 ## 0.28.0
 
 - **Fact seed reconciliation — invalidated facts are tombstoned from the bank**

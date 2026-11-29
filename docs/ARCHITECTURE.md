@@ -312,6 +312,7 @@ changing the memory backend.
 | 0.26 | utility context compiler: observable-feature scoring, per-token priority with configurable alpha/weights, no forced fill, status insights for retrieval/view/decision/fact families, survey-cap regression fix | opt-in `viewPolicy: utility` / `A3-U` pending a real P2R ablation; status insights are journal-derived diagnostics, not a learning signal |
 | 0.27 | fact provenance bridge: anchors `[[fact:<id>]]`, verified-fact seeding into Hindsight documents with stable ids, MemoryView real-fact attribution, explicit `hindsight_fact seed` / `/hindsight facts seed`, P3 A4/A5 protocol docs | explicit-only P3 experiment plumbing; anchors are identity hints, not proof; P3 real runs decide whether fact seeding helps |
 | 0.28 | fact seed reconciliation: durable local seed state, changed-fact upserts, tombstone deletes for invalidated/missing facts, `mode=reconcile` / command default, `facts seed-status`, status lifecycle counters | explicit-only; no background sync; state is local bookkeeping, delete is backend-dependent; P3 unchanged |
+| 0.29 | outcome attribution (observational): eval session ids in attempt rows, `--trace-dir` decision-trace capture, `eval/outcomes.mjs` join/grouping CLI with fixed-propensity caveats | observational only — no randomization, no counterfactuals, no gate changes; capture requires the in-process openai-compatible preset |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -707,6 +708,56 @@ reconciliation; it still does not run on any turn.
   v0.27 batch path but gives precise failure attribution. The state file is local
   bookkeeping, not proof that the backend content matches it, and P3 still
   decides whether seeded facts help at all.
+
+## 17. v0.29 outcome attribution (observational)
+
+The decision trace records what the governor chose, but the plugin never sees
+whether the task succeeded, so the rows were only inspectable, never attributable
+to an eval result. v0.29 closes that loop for observation — not for causal or
+counterfactual claims.
+
+- **Capture.** `eval/agents/openai-compatible.mjs` applies the plugin in-process
+  and creates one session per attempt (`eval-<timestamp>`). v0.29 returns that
+  `sessionId` in the agent JSON. `eval/ab.mjs --trace-dir <dir>` resolves and
+  creates one directory per experiment, sets `HINDSIGHT_TUNER_TRACE_DIR` for the
+  attempt and its check, parses the session id from stdout, and copies it onto
+  the attempt outcome. `eval/harness.mjs#buildRow` adds `sessionId` only when it
+  matches the safe `^eval-…` shape (bounded), so reports without capture are
+  byte-identical. The report carries
+  `trace: {dir, env, captureErrors}`; a missing id or an unusable trace
+  directory never fails a run — attempts are counted instead. Capture only
+  works for the in-process preset: the default `claude` CLI has no session id,
+  and `--trace-dir` then yields unjoined rows rather than an error.
+- **Join (`eval/outcomes.mjs`).** The CLI loads traces from the directory
+  (rotated `decisions.jsonl.1` first, then `decisions.jsonl`, 1 MB per segment,
+  newest N, torn/malformed lines counted and skipped), validates each with
+  `validateDecisionTrace`, and indexes them by `sessionId`. A row joins only when
+  its session has **exactly one** trace; several traces are reported as
+  ambiguous and never resolved by an arbitrary pick, and rows without a session
+  id are listed as unjoined. Inputs are never mutated and the tool never writes
+  to the trace store.
+- **Summarise.** Groups are arm → action (optionally split by view presence):
+  `n`, `successRate`, average attempts/tokens/cost/duration, plus coverage notes
+  for unjoined, ambiguous and missing-trace rows. Numbers are rounded
+  deterministically. The output schema is
+  `dsh-hindsight-tuner/outcomes@1` with
+  `counterfactual:false` and caveats
+  `observational`, `propensity-fixed-one`, `no-randomization` — this is a
+  descriptive table, not an effect estimate and not a promotion gate.
+- **Data and retention.** Trace files are content-free by construction
+  (`outcome:null`, no prompt/claim text). The eval-created trace directory is
+  intentional evidence and is not cleaned up by `eval/ab.mjs`; if it lives
+  inside the throwaway isolated DSH_HOME it disappears with that home. Only the
+  active file and one `.1` rotation are readable, so very long experiments need
+  a larger rotation budget in a future version. A session with multiple traces
+  (multi-turn or same-millisecond id collision) is conservatively excluded from
+  grouped statistics.
+
+Honest limits: fixed propensity and deterministic policy mean the grouping
+cannot identify off-policy effects, cannot replace randomization, and must not be
+used to promote a policy; default agent paths emit no session id; the join is
+only as complete as trace capture; duplicate sessions reduce coverage rather than
+being guessed; and no gate or default retrieval decision changed in this release.
 
 The one-line summary: **Hindsight stores memory, the tuner governs memory,
 Budgeted View improves information per token, and real task A/B runs decide what

@@ -51,6 +51,10 @@ jobs:
           node test/fact-seed.mjs
           node test/fact-link.mjs
           node test/fact-reconcile.mjs
+      - name: Eval trace capture and outcome join
+        run: |
+          node test/trace-capture.mjs
+          node test/outcomes.mjs
       - name: Strict memory snapshot and durable retain outbox
         run: |
           node test/snapshot.mjs

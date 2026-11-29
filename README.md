@@ -682,6 +682,34 @@ only turns a judge/parse *error* into a failed attempt; a low score still never
 fails a deterministically-correct run. See
 [eval/README.md](eval/README.md#optional-rubric-scoring-llm-as-a-judge-advisory).
 
+### Decision traces → outcomes (observational)
+
+Every governed turn can write a content-free decision trace
+(`propensity=1`, `outcome=null`, `traceId`/`sessionId`, chosen action/view). With
+the in-process agent preset, `--trace-dir` captures those traces and records the
+attempt's `sessionId` on the report row (plus
+`report.trace = {dir, env, captureErrors}`); a missing id never fails a run, it
+is counted. Then join offline:
+
+```sh
+node eval/ab.mjs --tasks tasks.json --arms A3-V,A3-T --primary A3-V:A3-T \
+  --agent-preset deepseek --trace-dir experiments/p2-traces \
+  --report experiments/p2.json
+
+node eval/outcomes.mjs --report experiments/p2.json        # auto-finds report.trace.dir
+node eval/outcomes.mjs --report experiments/p2.json --json --out experiments/p2-outcomes.json
+```
+
+The join attributes a row only when its session has exactly one trace; duplicate
+sessions are reported as ambiguous (never guessed) and rows without a session id
+are listed as unjoined. Output groups success, attempts, tokens, cost and
+duration by arm × action, but it is **descriptive only**: with propensity fixed
+at 1 and no randomized assignment it cannot identify off-policy/causal effects,
+it is not a promotion gate, and the output says `counterfactual:false`. Capture
+works only for the in-process openai-compatible preset — the default `claude`
+CLI emits no session id, so its rows stay unjoined. See
+[eval/README.md](eval/README.md) for the capture/join details and caveats.
+
 ## Verifying a restart
 
 The running DSH process keeps the configuration it loaded; editing the file does

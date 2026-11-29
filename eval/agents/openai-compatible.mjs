@@ -587,7 +587,10 @@ export async function runOpenAiCompatibleAgent({
           messages.push({ role: 'user', content: results })
         }
 
-        return { result: finalText, model: activeModel, provider: endpoint.provider, steps, usage }
+        // The eval harness captures this id beside the attempt row so the run's
+        // decision traces (written under HINDSIGHT_TUNER_TRACE_DIR) can be joined
+        // back to it offline. Unknown to non-eval consumers.
+        return { result: finalText, model: activeModel, provider: endpoint.provider, steps, usage, sessionId: session.header.id }
       }
 
       const messages = [
@@ -635,7 +638,10 @@ export async function runOpenAiCompatibleAgent({
         }
       }
 
-      return { result: finalText, model: activeModel, provider: endpoint.provider, steps, usage }
+      // The eval harness captures this id beside the attempt row so the run's
+        // decision traces (written under HINDSIGHT_TUNER_TRACE_DIR) can be joined
+        // back to it offline. Unknown to non-eval consumers.
+        return { result: finalText, model: activeModel, provider: endpoint.provider, steps, usage, sessionId: session.header.id }
     } finally {
       for (const dispose of disposers) {
         try { dispose() } catch { /* ignore */ }

@@ -19,6 +19,7 @@ import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { armUsesMemory, auditTaskLeakage } from './leak.mjs'
 import { summarizeRubric } from './rubric.mjs'
+import { isSafeSessionId } from './trace-capture.mjs'
 import {
   assertComplete,
   costOfRow,
@@ -182,7 +183,17 @@ function clipString(value, limit) {
   return value.length > limit ? `${value.slice(0, limit)}...` : value
 }
 
-function buildRow({ task, arm, repeat, attempt, outcome, priceTable }) {
+/**
+ * One attempt row. Exported so tests can pin the report shape directly; the
+ * harness itself is the only production caller.
+ *
+ * `sessionId` is optional and additive: it appears only when the runner passed a
+ * safe eval session id (v0.29 trace capture). It is never read by cost, gates or
+ * task matching — it exists solely to join an attempt to the plugin's decision
+ * traces offline (eval/outcomes.mjs). Runs/rows without it keep their exact
+ * pre-v0.29 shape.
+ */
+export function buildRow({ task, arm, repeat, attempt, outcome, priceTable }) {
   const context = `runTask(${task.id}, ${arm.name}, repeat ${repeat}, attempt ${attempt})`
   const raw = outcome && typeof outcome === 'object' ? outcome : {}
   let passed = raw.passed === true
@@ -223,6 +234,11 @@ function buildRow({ task, arm, repeat, attempt, outcome, priceTable }) {
   }
   row.cost = costOfRow(row, priceTable)
   if (note) row.note = note
+  // Optional observational session id for outcome attribution. Format-checked and
+  // clipped; a raw/unsafe value is omitted so a report can never carry a
+  // malformed correlation token. Not used by any metric or gate.
+  const rawSessionId = typeof raw.sessionId === 'string' ? raw.sessionId.trim() : ''
+  if (rawSessionId && isSafeSessionId(rawSessionId)) row.sessionId = rawSessionId.slice(0, 200)
   // Optional advisory rubric result. `passed` above is the deterministic gate
   // and is never derived from this object: a rubric can record a perfect score
   // on a failed attempt without changing the row's verdict.

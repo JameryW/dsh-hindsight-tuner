@@ -290,10 +290,27 @@ unlocks); a plan lists every arm's `hint`/`requires`.
   `memory_view` row (delivery mode, block-id counts, content-hash prefix) and
   one `memory_decision` row plus a line in
   `<DSH_HOME>/storages/dsh-hindsight-tuner/decisions.jsonl`. Traces are
-  content-free and deterministic (`propensity=1`, `outcome=null`); the plugin
-  cannot observe task success, so join them to a task result offline by
-  `traceId`/`sessionId` with `lib/observability/trace.js#joinOutcome`. They do
-  not support counterfactual/off-policy numbers yet.
+  content-free and deterministic (`propensity=1`, `outcome=null`), so they do
+  not support counterfactual/off-policy numbers. To attribute them to task
+  outcomes:
+  1. Run with the in-process preset and a trace directory:
+     `node eval/ab.mjs … --agent-preset deepseek --trace-dir experiments/p1-traces --report experiments/p1.json`.
+     The report then carries `trace: {dir, env, captureErrors}` and every
+     attempt row that captured a session id carries `sessionId`; missing ids
+     never fail a run and are counted instead.
+  2. Join offline:
+     `node eval/outcomes.mjs --report experiments/p1.json [--traces experiments/p1-traces] [--json] [--out outcomes.json]`.
+     It reads rotated `decisions.jsonl.1` then `decisions.jsonl` (1 MB/segment,
+     newest-N), accepts only a **unique** trace per session (duplicates are
+     reported as ambiguous, never picked arbitrarily), and groups success,
+     attempts, tokens, cost and duration by arm × action.
+  3. Treat the result as **observational**: propensity is fixed at 1, actions
+     are deterministic, and assignment is not randomized. The output says
+     `counterfactual:false` and must not be used as a promotion gate or as a
+     causal effect; unjoined rows, ambiguous sessions and skipped trace lines
+     are reported rather than silently dropped. Capture only works for the
+     in-process `openai-compatible` preset (the default `claude` CLI emits no
+     session id); a session with several traces is excluded from groups.
 - **Multi-provider zero-CLI preset:** pass `--agent-preset deepseek|openai|anthropic|ollama`
   (or `HINDSIGHT_EVAL_AGENT_PRESET`) to run `eval/agents/openai-compatible.mjs`
   without external `claude` CLI or agent bundles.

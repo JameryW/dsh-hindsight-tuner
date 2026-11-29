@@ -46,6 +46,12 @@ import {
 } from './rubric.mjs'
 import * as stats from './stats.mjs'
 import {
+  attachTraceEnv,
+  parseAgentSessionId,
+  resolveTraceDir,
+  traceReportMetadata,
+} from './trace-capture.mjs'
+import {
   assertFrozen,
   captureFingerprint,
   isStrictFingerprint,
@@ -276,6 +282,14 @@ Rubric scoring (optional LLM-as-a-Judge, ADVISORY — never changes the determin
   The judge runs only when a model and an endpoint are configured; otherwise rubric scoring is
   skipped with a warning. --dry-run reports rubric presence and never contacts a judge.
 
+Trace capture (observational outcome attribution):
+  --trace-dir <dir>           Persist plugin decision traces (decisions.jsonl) for each attempt
+                              under <dir> and put each attempt's eval sessionId on its report row.
+                              Sets HINDSIGHT_TUNER_TRACE_DIR for every attempt; the report carries
+                              trace:{dir,env,captureErrors} and reports are joined offline by
+                              eval/outcomes.mjs. An agent that emits no sessionId (e.g. the default
+                              claude CLI preset) never fails the run; its attempts stay unjoined.
+
 Output:
   --report <file>             Write the JSON report
   --json                      Print the JSON report instead of text
@@ -305,6 +319,7 @@ const BOOLEAN_FLAGS = new Set([
 const VALUE_FLAGS = new Set([
   '--tasks',
   '--report',
+  '--trace-dir',
   '--repeats',
   '--timeout',
   '--arms',
@@ -480,6 +495,9 @@ function defaultOptions(env = process.env) {
     help: false,
     tasks: null,
     report: null,
+    // v0.29 trace capture: null = no decision-trace directory; the value is the
+    // absolute resolved directory once main() has planned/created it.
+    traceDir: null,
     repeats: DEFAULT_REPEATS,
     timeoutMs: DEFAULT_TIMEOUT_MS,
     dryRun: false,
@@ -623,6 +641,9 @@ export function parseArgs(argv = [], { env = process.env } = {}) {
           break
         case '--report':
           options.report = String(value)
+          break
+        case '--trace-dir':
+          options.traceDir = String(value)
           break
         case '--repeats':
           options.repeats = parseInteger(value, flag, { min: 1 })
@@ -1358,6 +1379,16 @@ export function createRunner(options) {
   // no-op: the row simply carries no `rubric` field.
   const rubricJudge = typeof options.rubricJudge === 'function' ? options.rubricJudge : null
   const rubricStrict = options.rubricStrict === true
+  // v0.29 trace capture. `traceDir` is already an absolute directory resolved by
+  // main(); `traceCapture` is a shared counter the CLI folds into
+  // report.trace.captureErrors. Both are absent (null) unless --trace-dir was
+  // passed, which keeps every other run byte-identical.
+  const traceDir = typeof options.traceDir === 'string' && options.traceDir.trim() !== ''
+    ? options.traceDir.trim()
+    : null
+  const traceCapture = options.traceCapture && typeof options.traceCapture === 'object'
+    ? options.traceCapture
+    : null
   return async function runTask({ task, arm, attempt, previousAttempts, worktree }) {
     // A task may point at a subdirectory of its repository; the worktree is a
     // fresh checkout of the whole repo, so run relative to the recorded offset
@@ -1380,7 +1411,10 @@ export function createRunner(options) {
     const isolated = armSetsConfig
       ? { env: {}, dir: null }
       : prepareIsolatedConfigKeys(baseEnv, effectiveOverrides)
-    const env = { ...baseEnv, ...isolated.env }
+    // Trace capture must be attached AFTER the isolated config env so the agent
+    // and its check see the same directory the eval run owns. attachTraceEnv is
+    // a no-op copy when tracing is off.
+    const env = attachTraceEnv({ ...baseEnv, ...isolated.env }, traceDir)
     const usesHintWrapper = options.agent.some((part) => /(?:claude-hint|openai-compatible)(?:\.[cm]?js)?$/i.test(String(part)))
     const stdinPrompt = !usesHintWrapper && env.HINDSIGHT_EVAL_HINT
       ? hintedPrompt(task.prompt, env.HINDSIGHT_EVAL_HINT, {
@@ -1396,10 +1430,18 @@ export function createRunner(options) {
         timeoutMs: options.timeoutMs,
       })
       const usage = parseUsage(agentResult.stdout)
+      // A missing/unparsable session id never fails the attempt: outcome
+      // attribution is observational and the row simply stays unjoined.
+      const sessionId = traceDir ? parseAgentSessionId(agentResult.stdout) : null
+      if (traceDir && traceCapture) {
+        if (sessionId) traceCapture.sessions = (traceCapture.sessions ?? 0) + 1
+        else traceCapture.errors = (traceCapture.errors ?? 0) + 1
+      }
       const base = {
         tokens: usage.tokens,
         usage: usage.usage,
         durationMs: agentResult.durationMs,
+        ...(traceDir && sessionId ? { sessionId } : {}),
       }
       if (agentResult.timedOut) {
         return {
@@ -1830,6 +1872,9 @@ function buildPlan(options, tasks, armsResult, resolved, repoInfo) {
       keepWorktrees: options.keepWorktrees,
       resetBetweenAttempts: options.resetBetweenAttempts,
     },
+    // Additive v0.29 block; null when --trace-dir was not requested. A dry run
+    // shows the planned absolute directory but creates nothing.
+    trace: traceReportMetadata(options.resolvedTraceDir, 0),
     bank: bankPlan,
     prices: options.prices ? resolve(options.prices) : null,
     costUnit: options.prices ? 'USD' : 'tokens (no --prices: zero prices make cost = total tokens)',
@@ -1967,6 +2012,11 @@ function printPlan(plan, options) {
   }
   lines.push(`  prices: ${plan.prices ?? 'none'} · cost unit: ${plan.costUnit}`)
   lines.push(`  agent: ${plan.agent.join(' ')}${plan.agentPreset ? ` (preset ${plan.agentPreset})` : ''} · timeout ${plan.timeoutMs}ms`)
+  if (plan.trace) {
+    lines.push(`  trace: ${plan.trace.dir} (env ${plan.trace.env}; attempt sessionId captured from in-process agent stdout)`)
+  } else {
+    lines.push('  trace: off (pass --trace-dir to persist decision traces for eval/outcomes.mjs)')
+  }
   lines.push(`  report: ${plan.reportFile ?? 'none'}${options.dryRun ? ' (not written in --dry-run)' : ''}`)
   return lines.join('\n')
 }
@@ -2005,6 +2055,24 @@ export async function main(argv = process.argv.slice(2)) {
       `eval: DSH_HOME is unset; this run journals to ${dshHome.path} (set DSH_HOME to reuse a specific home)\n`,
     )
   }
+  // v0.29 trace capture: resolve/create this run's decision-trace directory
+  // before any attempt (a dry run only plans the path). A trace problem is a
+  // warning, never a harness failure: outcome attribution is observational.
+  let resolvedTraceDir = null
+  if (options.traceDir) {
+    try {
+      resolvedTraceDir = resolveTraceDir({ traceDir: options.traceDir, create: !options.dryRun })
+    } catch (error) {
+      process.stderr.write(
+        `eval: warning: trace capture disabled (cannot create the trace directory ${options.traceDir}: ` +
+          `${error && error.message ? error.message : error}); the run continues without traces\n`,
+      )
+    }
+  }
+  // Carried on `options` so buildPlan can show the same absolute path, and read
+  // by createRunner for the per-attempt env.
+  options.resolvedTraceDir = resolvedTraceDir
+  const traceCapture = resolvedTraceDir ? { errors: 0, sessions: 0 } : null
   const tasks = readTasks(options.tasks)
   // Task taxonomy audit (protocol §taxonomy): the preregistered category mix is
   // what makes the category MIDR gate auditable. Strict is for the confirmation
@@ -2151,7 +2219,7 @@ export async function main(argv = process.argv.slice(2)) {
     evaluation = await evaluate({
       tasks,
       arms: armsResult.arms,
-      runTask: createRunner({ ...options, rubricJudge }),
+      runTask: createRunner({ ...options, rubricJudge, traceDir: resolvedTraceDir, traceCapture }),
       repeats: options.repeats,
       primary,
       prices,
@@ -2272,6 +2340,11 @@ export async function main(argv = process.argv.slice(2)) {
     // per-task `category` is already carried by report.tasks (harness.evaluate
     // spreads the normalized tasks), so a gate can compute per-category MIDR.
     categories,
+    // Additive v0.29 capture metadata: null when --trace-dir was not requested.
+    // eval/outcomes.mjs discovers report.trace.dir when --traces is omitted.
+    // captureErrors counts attempts whose trace could not be correlated because
+    // the agent emitted no parsable sessionId (never a run failure).
+    trace: traceReportMetadata(resolvedTraceDir, traceCapture ? traceCapture.errors : 0),
   }
   report.midr = stats.memoryGate(report.memory, { threshold: options.midrThreshold })
   report.generalization = stats.generalizationCheck(tasks, { agent: options.agent })
@@ -2287,6 +2360,12 @@ export async function main(argv = process.argv.slice(2)) {
   }
   if (report.generalization.warnings.length > 0) {
     text += `\nGeneralization warnings: ${report.generalization.warnings.join('; ')}`
+  }
+  if (traceCapture && traceCapture.errors > 0) {
+    process.stderr.write(
+      `eval: warning: ${traceCapture.errors} attempt(s) had no parsable sessionId; ` +
+        'their decision traces cannot be joined (report.trace.captureErrors)\n',
+    )
   }
   if (options.report) writeReport(report, options.report)
   process.stdout.write(options.json ? `${JSON.stringify(report, null, 2)}\n` : `${text}\n`)
