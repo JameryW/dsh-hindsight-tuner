@@ -612,7 +612,10 @@ export function apply(ctx, rawConfig) {
           }
           if (rejectUnauthenticated(webCtx, req, res)) return
           const url = new URL(String(req.url), 'http://localhost')
-          const cwd = url.searchParams.get('cwd') || sessionCwd(webCtx, url.searchParams.get('sessionId')) || process.cwd()
+          const cwd = url.searchParams.get('cwd')
+            || sessionCwd(webCtx, url.searchParams.get('sessionId'))
+            || latestSessionCwd(webCtx)
+            || process.cwd()
           const sessionId = url.searchParams.get('sessionId')
           try {
             const snapshot = await buildDashboardSnapshot({ cwd, sessionId })
@@ -656,6 +659,22 @@ export function apply(ctx, rawConfig) {
       const session = sessions?.get?.(sessionId)
       const cwd = session?.header?.cwd ?? session?.cwd
       return typeof cwd === 'string' && cwd !== '' ? cwd : null
+    } catch {
+      return null
+    }
+  }
+
+  function latestSessionCwd(webCtx) {
+    try {
+      const sessions = Reflect.get(webCtx, 'sessions') ?? Reflect.get(ctx, 'sessions')
+      const snapshot = sessions?.list?.getSnapshot?.()
+      const rows = snapshot?.byId && typeof snapshot.byId === 'object'
+        ? Object.values(snapshot.byId)
+        : []
+      const latest = rows
+        .filter((row) => row && typeof row.cwd === 'string' && row.cwd !== '')
+        .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0))[0]
+      return latest?.cwd ?? null
     } catch {
       return null
     }
