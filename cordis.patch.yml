@@ -71,6 +71,12 @@
         # page per day instead of leaving every page stale forever.
         pageTriggerType: cron
         pageTriggerCron: '0 3 * * *'
+        # The shipped row keeps the model-visible default: truncate orders
+        # sections by the current query then cuts the tail. `budgeted` and the
+        # v0.26 opt-in `utility` compiler (utility/priority ranking, ablation via
+        # HINDSIGHT_TUNER_UTILITY_ALPHA / HINDSIGHT_TUNER_UTILITY_WEIGHTS) are
+        # only enabled by an explicit row or eval arm.
+        viewPolicy: truncate
         # A recall is evidence, not authority: open it with a one-line reminder
         # to verify against the current code/tests. Counted in the same ceiling.
         verifyReminder: true

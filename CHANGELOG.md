@@ -1,5 +1,74 @@
 # Changelog
 
+## 0.26.0
+
+- **Utility Context Compiler — an opt-in, ablation-ready alternative to
+  truncation** (`lib/governor/utility.js`, `lib/view.js`, `lib/governor.js`,
+  `index.js`, `lib/validate.js`, `scripts/config-reference.mjs`,
+  `cordis.patch.yml`, `README.md`, `test/utility-view.mjs`): Budgeted View ranks
+  blocks by lexical relevance plus a fixed evidence bonus; that tradeoff was
+  implicit and untunable. `viewPolicy: 'utility'` now scores each recall block
+  as `U = w_r·R + w_e·E + w_f·F + w_h·H − w_d·D − w_k·K` and selects by
+  `priority = U / max(1, tokens)^alpha`. Observable features are relevance
+  (task-context matcher), evidence anchors, redundancy (max line overlap against
+  already-selected blocks) and risk (an unanchored failure lesson); freshness
+  and historical value are **reserved zeros**, documented as unavailable until
+  the recall payload carries page/commit metadata, so a nonzero weight there is
+  a no-op rather than a false freshness claim. Selection is greedy by priority,
+  mounts parent headings for selected children, preserves document order, and
+  **never fills the budget for its own sake**: a block is skipped when its
+  priority is non-positive or it does not fit. The rendered view keeps the
+  `Sources:`/`Verify:` notes and adds a footer naming policy, effective
+  weights/alpha, kept-vs-total tokens and `utility-view@1`; the footer is
+  included in the hard ceiling and the lowest-priority block is dropped until it
+  fits. If nothing positive fits, the governor falls back to the existing
+  truncate path. `budgeted` output is byte-identical to v0.25 (proven across 20
+  fixture×budget combinations), and `truncate` remains the shipped default.
+  `utilityAlpha` (0.1..2, default 0.75) and six `utilityWeights` (0..5) are
+  config fields with env pins `HINDSIGHT_TUNER_UTILITY_ALPHA` and
+  `HINDSIGHT_TUNER_UTILITY_WEIGHTS` (JSON partial-merge over defaults), so an
+  arm can run the alpha/weight ablation without editing the bundle row; the
+  per-view journal row records the effective values. A new `A3-U` eval arm
+  (A3-T governance + utility selection) is a **candidate** for a later P2R
+  question against A3-T/A3-V — the default alpha/weights are starting points,
+  not validated optima, and token reduction alone is not a promotion argument.
+  The 25-check suite covers deterministic scoring/priorities, the alpha flip,
+  redundancy suppression, evidence/risk, no-fill, hard ceiling including the
+  footer, heading mounting/order, normalizer/config/env behavior and a governor
+  integration proving utility and budgeted/truncate paths coexist.
+
+- **Status insights for the v0.24/v0.25 record-only families**
+  (`lib/diagnostics.js`, `lib/format.js`, `test/status-insights.mjs`,
+  `index.js`): the retrieval policy, absolute-deadline, MemoryView,
+  decision-trace and fact-registry journal rows were invisible in `status`.
+  `activity.insights` (additive, stable zero shape) now reports retrieval
+  policy counts/last decision, deadline count/expired/max-elapsed/last, view
+  count/last, decision count/last with propensity, trace invalid/failed counts,
+  and fact added/promoted/invalidated/superseded counts/last — never claims,
+  prompts or recall bodies. The human `status` adds up to three aligned
+  `routing` / `views` / `facts` lines only when data exists while journals with
+  only old events keep byte-identical output. The insights are scoped to the
+  resolved repository bank (the tuner journal is shared across repositories in
+  one `DSH_HOME`) and eval-prefixed sessions are always filtered. They are
+  journal-derived diagnostics, not a learning signal or outcome attribution.
+
+- **Committed-tree regression fixed: codebase survey caps**
+  (`lib/http-client.js`, `test/smoke.mjs`): v0.25 shipped with a red committed-tree
+  smoke test. `buildCodebaseSurvey` reads the git index, and its 32-file symbol
+  cap (and 10 KB markdown cap) had been adequate only while the new
+  `lib/facts`/`lib/validators` modules were untracked; once committed,
+  `lib/view.js` was silently dropped from the architecture survey. The symbol
+  cap is now 48 and the markdown cap 20 KB (with an explanatory comment), so the
+  survey includes every shipped `lib/` module (~14 KB) and the smoke assertion
+  is meaningful again. The test-level version pins move to 0.26.0.
+
+- **Release/CI** (`package.json`, `.github/workflows/test.yml`): `npm test` and
+  the 3-OS × 2-Node CI matrix now run `test/utility-view.mjs` and
+  `test/status-insights.mjs`; the generated configuration table covers 72 fields
+  / 29 shipped keys. Still deferred: policy learning (the deterministic trace
+  still has propensity 1), injection of verified facts (P3), and multi-agent
+  memory coordination — all need real-task evidence first.
+
 ## 0.25.0
 
 - **Evidence-checked Fact Registry foundation** (`lib/facts/model.js`,

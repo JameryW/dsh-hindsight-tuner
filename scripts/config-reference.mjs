@@ -219,12 +219,22 @@ export const CONFIG_REFERENCE = Object.freeze([
   {
     field: 'viewPolicy',
     group: 'view',
-    meaning: '`truncate` orders sections by the current query then cuts the tail (naming what fell off); `budgeted` selects task-relevant fact blocks within the allotment.',
+    meaning: '`truncate` orders sections by the current query then cuts the tail (naming what fell off); `budgeted` selects task-relevant fact blocks within the allotment; `utility` (opt-in, v0.26) ranks blocks by a utility formula and buys the highest-priority ones.',
   },
   {
     field: 'viewContextMessages',
     group: 'view',
-    meaning: 'Recent non-memory messages used as task context by the `budgeted` view (1..40).',
+    meaning: 'Recent non-memory messages used as task context by the `budgeted` and `utility` views (1..40).',
+  },
+  {
+    field: 'utilityAlpha',
+    group: 'view',
+    meaning: 'Priority exponent for the `utility` view (`priority = utility / tokens^alpha`, 0.1..2): higher values favour smaller blocks. The 0.75 default is a starting point to ablate, not a validated optimum.',
+  },
+  {
+    field: 'utilityWeights',
+    group: 'view',
+    meaning: 'Feature weights for the `utility` view: `relevance`, `evidence`, `freshness`, `historical` (reserved; always 0 until the lane supplies page/commit metadata), `redundancy` and `risk`, each 0..5. Unknown keys and out-of-range values are reported by validation and reset, never silently used in an experiment.',
   },
   {
     field: 'decisionTrace',

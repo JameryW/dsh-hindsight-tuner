@@ -84,6 +84,7 @@ import {
   staleProcess,
 } from './lib/format.js'
 import { createGovernor } from './lib/governor.js'
+import { DEFAULT_UTILITY_ALPHA, DEFAULT_UTILITY_WEIGHTS } from './lib/governor/utility.js'
 import { resolveGitHeadFs } from './lib/git-fs.js'
 import { isLoopbackUrl } from './lib/local-api.js'
 import { buildDashboardSnapshot } from './lib/dashboard.js'
@@ -131,6 +132,12 @@ export const TUNER_ENV_KEYS = Object.freeze({
   // extraction or injection), but an eval or a user profile must be able to pin
   // it off/on through the same arm-env mechanism.
   factRegistry: 'HINDSIGHT_TUNER_FACT_REGISTRY',
+  // v0.26 utility context compiler (opt-in `viewPolicy: utility`). Alpha and the
+  // six weights are the ablation knobs, so an A3-U eval arm pins them per arm
+  // instead of editing the shared config; `HINDSIGHT_TUNER_VIEW_POLICY` already
+  // selects the policy itself.
+  utilityAlpha: 'HINDSIGHT_TUNER_UTILITY_ALPHA',
+  utilityWeights: 'HINDSIGHT_TUNER_UTILITY_WEIGHTS',
 })
 
 function envString(env, name) {
@@ -151,6 +158,49 @@ function envInteger(raw) {
     if (Number.isSafeInteger(parsed)) return parsed
   }
   return raw
+}
+
+/**
+ * Parse a decimal env override into a number, or keep the raw text.
+ *
+ * Deliberately stricter than `Number(raw)`: an empty/ambiguous value must reach
+ * `validateSettings()` as text so a typo'd ablation parameter is reported rather
+ * than silently substituted with the schema default. `1e-1` is allowed because
+ * an eval arms file may spell a small alpha that way.
+ */
+function envNumber(raw) {
+  if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(raw)) {
+    const parsed = Number(raw)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return raw
+}
+
+/**
+ * Parse `HINDSIGHT_TUNER_UTILITY_WEIGHTS` (JSON object) into a weight map.
+ *
+ * Returns `null` for undefined, empty, non-object JSON and arrays. The caller
+ * keeps the raw text on `null` so `validateSettings()` reports the unparseable
+ * override; silently replacing it with the defaults would make a typo'd arm
+ * look like a deliberate run. Missing keys are intentionally allowed here —
+ * `normalizeConfig` merges them over the defaults, so an arm may pin just the
+ * one weight it is ablating.
+ *
+ * @param {unknown} raw environment value
+ * @returns {Record<string, unknown> | null}
+ */
+export function parseUtilityWeightsEnv(raw) {
+  if (raw === null || raw === undefined) return null
+  const text = typeof raw === 'string' ? raw.trim() : ''
+  if (!text) return null
+  let parsed
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return null
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+  return parsed
 }
 
 /**
@@ -252,6 +302,8 @@ export function normalizeConfig(input, env = process.env) {
   const envUnifiedDeadline = envString(env, TUNER_ENV_KEYS.unifiedDeadline)
   const envDecisionTrace = envString(env, TUNER_ENV_KEYS.decisionTrace)
   const envFactRegistry = envString(env, TUNER_ENV_KEYS.factRegistry)
+  const envUtilityAlpha = envString(env, TUNER_ENV_KEYS.utilityAlpha)
+  const envUtilityWeights = envString(env, TUNER_ENV_KEYS.utilityWeights)
 
   const rawTiers = raw.budgetTiers
   // An env override wins over the bundle row (same precedence as every other
@@ -282,6 +334,13 @@ export function normalizeConfig(input, env = process.env) {
   const unifiedDeadlineRaw = envUnifiedDeadline !== undefined ? envBoolean(envUnifiedDeadline) : raw.unifiedDeadline
   const decisionTraceRaw = envDecisionTrace !== undefined ? envBoolean(envDecisionTrace) : raw.decisionTrace
   const factRegistryRaw = envFactRegistry !== undefined ? envBoolean(envFactRegistry) : raw.factRegistry
+  // Same precedence and "keep the raw value" rule as budgetTiers: a broken
+  // ablation override must stay visible to validateSettings() and be reset by
+  // apply(), never silently replaced by the schema default mid-experiment.
+  const utilityAlphaRaw = envUtilityAlpha !== undefined ? envNumber(envUtilityAlpha) : raw.utilityAlpha
+  const utilityWeightsRaw = envUtilityWeights !== undefined
+    ? (parseUtilityWeightsEnv(envUtilityWeights) ?? envUtilityWeights)
+    : raw.utilityWeights
 
   return {
     autoTune: raw.autoTune !== false,
@@ -327,6 +386,16 @@ export function normalizeConfig(input, env = process.env) {
     viewPolicy: viewPolicyRaw === undefined
       ? 'truncate'
       : (typeof viewPolicyRaw === 'string' ? viewPolicyRaw.toLowerCase() : viewPolicyRaw),
+    // v0.26 utility context compiler (opt-in through `viewPolicy: 'utility'`).
+    // Alpha and the six weights are the ablation parameters; a partial object is
+    // merged over the defaults so an arm can pin only one weight, while unknown
+    // keys stay visible for validateSettings() to report.
+    utilityAlpha: utilityAlphaRaw === undefined ? DEFAULT_UTILITY_ALPHA : utilityAlphaRaw,
+    utilityWeights: utilityWeightsRaw === undefined
+      ? { ...DEFAULT_UTILITY_WEIGHTS }
+      : (utilityWeightsRaw !== null && typeof utilityWeightsRaw === 'object' && !Array.isArray(utilityWeightsRaw)
+          ? { ...DEFAULT_UTILITY_WEIGHTS, ...utilityWeightsRaw }
+          : utilityWeightsRaw),
     viewContextMessages: raw.viewContextMessages === undefined ? DEFAULT_VIEW_CONTEXT_MESSAGES : raw.viewContextMessages,
     tokenBudgetMode: tokenModeRaw === undefined
       ? 'fast'
@@ -453,6 +522,11 @@ async function buildStatus(settings, stats, governor, cwd = process.cwd(), sessi
     expectedOrigin,
     harness: 'dsh',
     tokenRatio: usableRatio ? charRatio : null,
+    // `activity.insights` reads the plugin's own tuner journal, which is shared
+    // across repositories in one DSH_HOME: filter it to this repository's bank
+    // so status never reports another project's retrieval/view/fact activity.
+    // The integration-diagnostic counters above intentionally stay unscoped.
+    bank: resolution.bank,
   })
   const history = summarizeTunerJournal({ windowHours: 24, bank: resolution.bank })
   const rawSync = readSyncState().banks[resolution.bank]
@@ -647,6 +721,8 @@ export function apply(ctx, rawConfig) {
   if (issueFields.has('globalBankMaxTokens')) settings.globalBankMaxTokens = 600
   if (issueFields.has('globalBankMaxSharePct')) settings.globalBankMaxSharePct = 20
   if (issueFields.has('viewPolicy')) settings.viewPolicy = 'truncate'
+  if (issueFields.has('utilityAlpha')) settings.utilityAlpha = DEFAULT_UTILITY_ALPHA
+  if (issueFields.has('utilityWeights')) settings.utilityWeights = { ...DEFAULT_UTILITY_WEIGHTS }
   if (issueFields.has('viewContextMessages')) settings.viewContextMessages = DEFAULT_VIEW_CONTEXT_MESSAGES
   if (issueFields.has('memoryLane')) settings.memoryLane = 'auto'
   if (issueFields.has('builtinTools')) settings.builtinTools = 'auto'

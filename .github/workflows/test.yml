@@ -42,6 +42,10 @@ jobs:
         run: |
           node test/facts.mjs
           node test/validators.mjs
+      - name: Utility context compiler and status insights
+        run: |
+          node test/utility-view.mjs
+          node test/status-insights.mjs
       - name: Strict memory snapshot and durable retain outbox
         run: |
           node test/snapshot.mjs

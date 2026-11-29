@@ -324,6 +324,55 @@ round number.
 never read as a successful recall. The raw per-event counts stay available in
 `activity.totals`/`recent`.
 
+`status --json` also carries an additive `activity.insights` block derived from
+the plugin's own tuner journal: retrieval-policy actions and deadline hits,
+MemoryView and decision-trace counts/last rows, trace errors, and fact
+added/promoted/invalidated/superseded counts. The human `status` prints up to
+three short `routing` / `views` / `facts` lines only when that data exists;
+journals with only pre-v0.24 events render exactly as before, and no claim,
+prompt or recall body is ever read or printed. Insights are scoped to the
+resolved repository bank (the tuner journal is shared across repositories in one
+`DSH_HOME`) and `eval-*` sessions are filtered. They are journal-derived
+diagnostics, not a learning signal.
+
+## Utility view (opt-in)
+
+`viewPolicy: utility` (v0.26) is a second selection policy beside `budgeted`.
+Instead of scoring blocks with lexical relevance plus a fixed evidence bonus,
+it computes:
+
+```text
+U        = w_r·R + w_e·E + w_f·F + w_h·H − w_d·D − w_k·K
+priority = U / max(1, tokens)^alpha
+```
+
+`R` is task-context relevance, `E` an evidence anchor, `D` redundancy against
+already-selected blocks, `K` the risk of an unanchored failure lesson.
+`F` (freshness) and `H` (historical value) are **reserved zeros** — the recall
+payload carries no page/commit metadata yet, so a nonzero weight there is a
+documented no-op rather than a freshness-aware selector. Selection is greedy by
+priority and **never fills the budget for its own sake**; parent headings are
+mounted for selected children, document order is preserved, and the footer names
+the policy, effective weights/alpha, kept-vs-total tokens, `Sources:` and a
+`Verify:` note. If nothing positive fits, the governor falls back to ordinary
+truncation.
+
+The shipped default stays `truncate`. `budgeted` output is byte-identical to
+v0.25. Ablate without editing the bundle row:
+
+```sh
+HINDSIGHT_TUNER_VIEW_POLICY=utility \
+HINDSIGHT_TUNER_UTILITY_ALPHA=0.5 \
+HINDSIGHT_TUNER_UTILITY_WEIGHTS='{"redundancy":0.2,"risk":0.4}' \
+  node eval/ab.mjs --arms A3-U,A3-T --primary A3-U:A3-T ...
+```
+
+`utilityAlpha` (0.1..2, default 0.75) and the six `utilityWeights` (0..5) are
+config fields; the per-view journal row records the effective policy, weights,
+alpha and `utility-view@1` version. The defaults are a starting point, not an
+optimum: `A3-U` is a candidate for a later P2R question against A3-T/A3-V and
+must not be promoted on injected-token reduction alone.
+
 ## Durable writes
 
 Automatic session retention is durable by default. When a turn ends, the
@@ -825,8 +874,10 @@ node scripts/check-config-docs.mjs --write    # regenerate this table
 | `reflectTimeoutMs` | — | — | Deadline for a reflection run on the injection path. |
 | `reflectToolTimeoutMs` | — | — | Deadline for `hindsight_reflect` and `/hindsight reflect`; falls back to a 300 s synthesis floor. |
 | `reflectBudget` | — | — | Synthesis budget requested for a reflection (`low`, `mid`, `high`). |
-| `viewPolicy` | `truncate` | — | `truncate` orders sections by the current query then cuts the tail (naming what fell off); `budgeted` selects task-relevant fact blocks within the allotment. |
-| `viewContextMessages` | `8` | — | Recent non-memory messages used as task context by the `budgeted` view (1..40). |
+| `viewPolicy` | `truncate` | `truncate` | `truncate` orders sections by the current query then cuts the tail (naming what fell off); `budgeted` selects task-relevant fact blocks within the allotment; `utility` (opt-in, v0.26) ranks blocks by a utility formula and buys the highest-priority ones. |
+| `viewContextMessages` | `8` | — | Recent non-memory messages used as task context by the `budgeted` and `utility` views (1..40). |
+| `utilityAlpha` | `0.75` | — | Priority exponent for the `utility` view (`priority = utility / tokens^alpha`, 0.1..2): higher values favour smaller blocks. The 0.75 default is a starting point to ablate, not a validated optimum. |
+| `utilityWeights` | `{ relevance: 1, evidence: 0.5, freshness: 0, historical: 0, redundancy: 0.35, risk: 0.25 }` | — | Feature weights for the `utility` view: `relevance`, `evidence`, `freshness`, `historical` (reserved; always 0 until the lane supplies page/commit metadata), `redundancy` and `risk`, each 0..5. Unknown keys and out-of-range values are reported by validation and reset, never silently used in an experiment. |
 | `decisionTrace` | `true` | `true` | Record one memory-view and decision-trace entry per governed turn for later attribution; recording never changes the delivered messages. |
 | `allowAgentWrites` | `false` | `false` | Expose `tune`/`revert`/`enable`/`disable` on the `hindsight_tuner` tool; without it the tool is read-only. |
 | `disabled` | — | — | Turn the integration off in this environment; `status` reports the reason instead of a healthy lane. |

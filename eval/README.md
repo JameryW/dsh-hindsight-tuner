@@ -237,7 +237,7 @@ that file, a custom arms JSON file, or an inline JSON array. Default arms are
 | --- | --- | --- | --- |
 | P0 | Failure-feedback protocol: does structured failure information reduce attempts? | R0 no hint, R1 raw error, R2 structured pitfall | `R2:R0` |
 | P1 | Memory source: do Hindsight Pages beat no memory and handwritten conventions? | A0 no memory, A1 handwritten conventions, A2 reflect, A3 pages. A3-C is a later ablation, not the primary | `A3:A1` (A3-C vs A3 only after the screening preflight) |
-| P2 | Injection view/budget: truncation vs Budgeted View at equal memory and equal pinned budget | A3 unbounded native pages, A3-T tuner truncation, A3-V Budgeted View; A3-R is the exploratory adaptive-router candidate | `A3-V:A3-T` (secondary `A3-V:A3`; A3-R is reported next to A3-T, no gate yet) |
+| P2 | Injection view/budget: truncation vs Budgeted View at equal memory and equal pinned budget | A3 unbounded native pages, A3-T tuner truncation, A3-V Budgeted View; A3-U (utility compile) and A3-R (adaptive router) are exploratory candidates | `A3-V:A3-T` (secondary `A3-V:A3`; A3-U/A3-R are reported next to A3-T/A3-V, no gate yet) |
 | P3 | Fact provenance: oracle-promoted facts vs raw session facts | A4 oracle-promoted facts, A5 raw session facts | `A4:A5` |
 
 `--primary TREATMENT:BASELINE` is preregistration: the report always shows the
@@ -252,7 +252,7 @@ setup was done; the flag only records the operator's assertion and warns on
 stderr. The same gate applies to `--dry-run` (the plan itself is what the flag
 unlocks); a plan lists every arm's `hint`/`requires`.
 
-- **A1/A3/A3-T/A3-V** pin memory and governance entirely in arm env (`index.js`
+- **A1/A3/A3-T/A3-V/A3-U** pin memory and governance entirely in arm env (`index.js`
   `TUNER_ENV_KEYS` and `eval/agents/openai-compatible.mjs` both honor
   `HINDSIGHT_TUNER_*`), so a run never depends on the shared config row:
   - `A3` = pages injection with the governor off
@@ -264,6 +264,19 @@ unlocks); a plan lists every arm's `hint`/`requires`.
     `verifyReminder=true`, `pageSearchLimit=12`: the P2 truncation baseline.
   - `A3-V` = everything A3-T pins, with `HINDSIGHT_TUNER_VIEW_POLICY=budgeted`
     (Budgeted View + P36 evidence anchors): the P2 treatment.
+  - `A3-U` = everything A3-T pins, with `HINDSIGHT_TUNER_VIEW_POLICY=utility`
+    and the default `HINDSIGHT_TUNER_UTILITY_ALPHA=0.75`: the utility context
+    compiler ranks blocks by
+    `U = wr*R + we*E + wf*F + wh*H - wd*D - wk*K` divided by `tokens^alpha`,
+    never forces the budget full, and mounts parent headings. `freshness` and
+    `historical` are reserved zeros today (no page/commit metadata is in the
+    recall payload), so a nonzero weight there has no effect. A3-U is a
+    **candidate for a later P2R question** (utility selection vs
+    truncation/budgeted view), not a preregistered primary. Ablate per run with
+    `HINDSIGHT_TUNER_UTILITY_ALPHA=0.5|0.75|1.0` and
+    `HINDSIGHT_TUNER_UTILITY_WEIGHTS='{"redundancy":0.2,...}'` (a partial JSON
+    object merges over the defaults); the per-view journal row records the
+    effective alpha/weights/policyVersion.
   - `A3-R` = everything A3-T pins, plus
     `HINDSIGHT_TUNER_RETRIEVAL_POLICY=adaptive` (and the shipped
     `HINDSIGHT_TUNER_UNIFIED_DEADLINE=true`): one deterministic router chooses
@@ -336,6 +349,15 @@ win as evidence for a later preregistered P2R question — not as a reason to
 flip the shipped `retrievalPolicy` default. The per-turn `retrieval_policy`
 journal row records the router action and `policyVersion`, and
 `decisions.jsonl` records the governor-side decision trace.
+
+**A3-U is the utility-compiler candidate, not a fourth primary.** It is the
+same memory/governance as A3-T with `viewPolicy=utility`; report it beside
+A3-T (truncation) and A3-V (Budgeted View) on success/MIDR,
+`costPerAssigned`, injected tokens and latency. Do not promote it because
+tokens fell: if success and retries do not hold, utility selection is cosmetic.
+The alpha default (0.75) is a starting point, not an optimum — the P2R ablation
+must pick it, and a nonzero `freshness`/`historical` weight is meaningless until
+the recall payload carries page/commit metadata.
 
 **P3 is unchanged by v0.25.** A4/A5 still require two independently seeded banks
 and real downstream tasks; the new `hindsight_fact` registry is explicit-only and

@@ -309,6 +309,7 @@ changing the memory backend.
 | 0.23 | durable retain outbox (crash-recoverable writes, ACK reconciliation, capture/applied watermarks), strict content snapshot (page-body hashes + explicit coverage), unbiased cost/utility statistics, ancestry leak check | must (reliability and evidence correctness); no new retrieval or policy behaviour |
 | 0.24 | bounded adaptive retrieval: one absolute deadline per turn read, an opt-in deterministic retrieval router, MemoryView records and content-free decision traces | must (latency bound, record-only observability); adaptive routing is a candidate arm (A3-R), promoted only by a real-task gate |
 | 0.25 | evidence-checked facts: explicit Fact Registry (durable store, revisions/CAS), Validator Registry (Git/File/recorded-test/Human), per-type promotion policy, version-aware invalidation | must (governance foundation; explicit-only, never auto-extracts or injects); P3 still decides whether verified facts may be injected |
+| 0.26 | utility context compiler: observable-feature scoring, per-token priority with configurable alpha/weights, no forced fill, status insights for retrieval/view/decision/fact families, survey-cap regression fix | opt-in `viewPolicy: utility` / `A3-U` pending a real P2R ablation; status insights are journal-derived diagnostics, not a learning signal |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -416,13 +417,16 @@ later evidence (P1/P2, fact promotion, policy learning) is worth trusting.
   `exclude` fix that is already an ancestor of the task's base commit is refused
   as a leak (with an explicit warning when git cannot answer).
 
-Next gates: v0.24 starts the bounded retrieval runtime and the record-only
-MemoryView/DecisionTrace foundation (see §12); the utility context compiler
-(PR-11) still waits for real P1/P2 data, because its scoring weights and the
-`α` in `U/T^α` need an ablation, not a guess. Fact Registry and validators wait
-for P3 showing pollution harm. The existing P1/P2 runs still decide whether any
-of that is worth building — v0.23 made their evidence harder to fake, v0.24
-made the online path bounded and attributable.
+Next gates: v0.24 started the bounded retrieval runtime and the record-only
+MemoryView/DecisionTrace foundation (§12); v0.25 added the explicit Fact
+Registry and validator layer (§13); v0.26 adds the utility context compiler
+(§14), built now because it is pure policy with no model dependency — but its
+weights and the `α` in `U/T^α` are unvalidated starting points, so it stays
+opt-in and `A3-U` must earn a P2R promotion on a real frozen set. Injection of
+verified facts still waits for P3 showing pollution harm. The existing P1/P2
+runs decide whether any of that is worth adopting — v0.23 made their evidence
+harder to fake, v0.24 made the online path bounded and attributable, v0.25
+gave facts an evidence gate, v0.26 gave selection a measurable alternative.
 
 ## 12. v0.24 bounded adaptive retrieval
 
@@ -468,9 +472,10 @@ Three additions, two of them record-only; no retrieval default changed.
   support IPS/counterfactual estimates; the plugin never sees task success, so
   outcomes must be joined offline by `traceId`/`sessionId`.
 
-Deliberately deferred: the utility-based context compiler (PR-11) and any
-policy learning (bandit/counterfactual) until the P1/P2 (and A3-R) real-task
-runs produce the data that would justify them.
+Deliberately deferred after v0.24: the utility-based context compiler was built
+in v0.26 (§14) rather than waiting, because it is pure selection policy; policy
+learning (bandit/counterfactual) still waits on the P1/P2 (and A3-R/A3-U)
+real-task runs that would produce the data to justify it.
 
 ## 13. v0.25 evidence-checked facts (advisory)
 
@@ -535,6 +540,64 @@ extract facts automatically, and does not inject them into the model context.
   fact-to-MemoryView identity link yet, and no conflict resolver beyond
   duplicate/supersede detection. These are the next investments *if* P3 shows
   pollution harm worth governing.
+
+## 14. v0.26 utility context compiler + status insights
+
+Two changes: an opt-in selection policy with a measurable alternative to
+truncation, and visibility for the v0.24/v0.25 record-only machinery. The
+shipped default (`viewPolicy: truncate`, `retrievalPolicy: legacy`,
+`factRegistry` explicit-only) is unchanged.
+
+- **Utility Context Compiler (`lib/governor/utility.js`, opt-in).** Budgeted
+  View ranks blocks by lexical relevance plus a fixed evidence bonus; the
+  utility compiler makes the tradeoff explicit and ablation-ready:
+  `U = wr·R + we·E + wf·F + wh·H − wd·D − wk·K`, priority `U / tokens^α`, then
+  greedy selection by priority. Observable features today are relevance `R`
+  (task-context matcher), evidence `E` (anchors), redundancy `D` (line overlap
+  against already-selected blocks) and risk `K` (unanchored failure lesson).
+  Freshness `F` and historical value `H` are **reserved zeros** and documented
+  as unavailable: the recall payload carries no page/commit metadata, so a
+  nonzero weight there is a no-op, not a freshness-aware selector. Selection
+  never fills the budget for its own sake; parent headings are mounted for a
+  selected child; the rendered view keeps document order, the `Sources:` /
+  `Verify:` notes, and a footer naming policy/alpha/weights/kept-vs-total. The
+  footer is counted against the hard ceiling and the lowest-priority block is
+  dropped until it fits; if nothing positive fits, the governor falls back to
+  the existing truncate path. `budgeted` output is byte-identical to v0.25
+  (verified across 20 fixture×budget combinations).
+- **Exposure and ablation.** `viewPolicy: utility` is opt-in; `utilityAlpha`
+  (0.1..2, default 0.75) and six `utilityWeights` (0..5) are config fields with
+  env pins (`HINDSIGHT_TUNER_UTILITY_ALPHA`,
+  `HINDSIGHT_TUNER_UTILITY_WEIGHTS` as JSON, partial merges over defaults) so
+  one arm can ablate them without editing the bundle row. The per-view journal
+  row records `policy:'utility'`, effective weights, alpha and
+  `utility-view@1`. `A3-U` is the candidate arm (A3-T governance +
+  utility selection) for a later P2R question against A3-T/A3-V; it is **not** a
+  preregistered primary and the defaults are a starting point, not an optimum.
+- **Status insights (`lib/diagnostics.js`, `lib/format.js`).** `status` now
+  exposes an additive `activity.insights` block derived from the plugin's own
+  tuner journal: retrieval-policy actions and deadline hits, MemoryView and
+  decision-trace counts/last rows, trace errors, and fact added/promoted/
+  invalidated/superseded counts. The human status adds up to three `routing` /
+  `views` / `facts` lines only when data exists; journals with only old events
+  keep byte-identical output, and no claim, prompt or recall body is ever read
+  or printed. Insights are bank-scoped to the resolved repository bank (the
+  tuner journal is shared across repositories in one DSH_HOME) and eval-prefixed
+  sessions are always filtered. They are diagnostics, not a learning signal.
+- **Committed-tree regression fixed.** v0.25's committed-tree smoke was red
+  because `buildCodebaseSurvey` reads the git index and a 32-file symbol cap
+  silently dropped `lib/view.js` once the new `lib/facts`/`lib/validators`
+  modules were committed (the cap had been fine only while they were untracked).
+  v0.26 raises the symbol cap to 48 and the survey markdown cap to 20 KB with an
+  explanatory comment; the architecture survey now includes every shipped
+  `lib/` module (~14 KB).
+- **Honest limits.** Alpha/weights are unvalidated; freshness/history are
+  reserved; redundancy is whole-block line overlap against selected candidates
+  only (no semantic or cross-message dedupe); `lib/view.js#VIEW_POLICIES` keeps
+  the historical `truncate|budgeted` export while `VIEW_POLICY_VALUES` is the
+  authoritative three-value enum; a null utility view falls back to truncation
+  (journal shows `inject_capped`, not `inject_view`); status insights are
+  journal-derived diagnostics with no outcome attribution.
 
 The one-line summary: **Hindsight stores memory, the tuner governs memory,
 Budgeted View improves information per token, and real task A/B runs decide what
