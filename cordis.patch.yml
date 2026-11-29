@@ -20,8 +20,11 @@
         builtinTools: auto
         allowMemoryRetain: true
         autoSeed: false
-        maxInjectTokens: 3000
-        autoInject: pages
+        # The local bank has no pages yet; recall is the direct, cheapest
+        # injection path. Page mode remains selectable from the shared config
+        # once consolidation has produced pages.
+        maxInjectTokens: 2400
+        autoInject: recall
         injectTimeoutMs: 7000
         observationScopes: per_source
         recallMaxTokens: 2000
@@ -32,8 +35,8 @@
         budgetPolicy: adaptive
         budgetTiers:
           light: 800
-          normal: 1600
-          deep: 3000
+          normal: 1400
+          deep: 2400
         # skip: a recall that mostly repeats what the model already received is
         # not injected again (the earlier message is still in context).
         repeatPolicy: skip
