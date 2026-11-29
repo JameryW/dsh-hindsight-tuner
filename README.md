@@ -564,6 +564,9 @@ survives upgrades):
 | `builtinTools` | `auto` | `auto` registers native `hindsight_*` tools when built-in lane is active; `true`/`false` overrides |
 | `allowMemoryRetain` | `true` | Allow automatic session retention, `/hindsight retain`, and the `hindsight_retain` tool in built-in mode |
 | `autoSeed` | `false` | Automatically run background Git commit seeding when the built-in lane encounters a cold/empty bank |
+| `prewarmDaemon` | `false` | Start a stopped local daemon as soon as a session opens, so the first turn does not pay the cold-start cost |
+| `pageTriggerType` | — | Keep the seeded pages fresh: `cron` (needs `pageTriggerCron`, defaults to daily 03:00 UTC), `threshold` (refresh after consolidation), `manual`/`none` (never auto-refresh). Mapped to Hindsight 1.x's `page_default_trigger` / page `trigger`; the four managed pages are re-synced on bootstrap |
+| `pageTriggerCron` | — | Five-field UTC cron for `pageTriggerType: cron`, e.g. `0 3 * * *` |
 | `maxInjectTokens` | `3000` | Per-turn injection cap; `0` disables the cap |
 | `autoInject` | `pages` | Wanted `autoInject` mode (`pages`, `recall`, `reflect`, `none`) |
 | `injectTimeoutMs` | `7000` | Wanted inject deadline |
@@ -571,7 +574,7 @@ survives upgrades):
 | `recallMaxTokens` | `2000` | Wanted `recallOptions.max_tokens` |
 | `tokenBudgetMode` | `calibrated` in the shipped row (`fast` schema default) | `fast` single-pass char/fence estimate, `calibrated` built-in zero-dependency structural BPE estimate, or `accurate` optional tokenizer (`×1.1` fallback when none installed) |
 | `budgetPolicy` | `adaptive` in the shipped row (`off` default) | `off` uses the cap; `adaptive` picks a per-turn ceiling from `budgetTiers`; `scenario` also reads turn state (compaction, continuation, repeat, cut) and the prompt signal (debug/edit/review/question) to choose a scenario and its tier |
-| `budgetTiers` | `{ light: 800, normal: 1600, deep: 3000 }` | Tier ceilings, each ≤ `maxInjectTokens`; must be ordered light ≤ normal ≤ deep |
+| `budgetTiers` | schema `{ light: 800, normal: 1600, deep: 3000 }`; shipped row `{ 800, 1400, 2400 }` | Tier ceilings, each ≤ `maxInjectTokens`; must be ordered light ≤ normal ≤ deep |
 | `scenarioTiers` | scenario defaults from `lib/scenario.js` | Per-scenario tier override for `budgetPolicy: scenario` (e.g. `{ debug: 'light' }`); only the chosen scenario is affected |
 | `repeatPolicy` | `skip` in the shipped row (`inject` default) | `skip` compares against the delivered text: identical turns are skipped, new fact blocks travel as a `new-facts delta`; a cut or omitted Budgeted View is never treated as a full repeat; `inject` always injects |
 | `repeatThreshold` | `0.9` | Line-overlap ratio at which a recall counts as a repeat (0.5..1) |
@@ -580,6 +583,18 @@ survives upgrades):
 | `verifyReminder` | `true` in the shipped row (`false` default) | Wrap the recall as data (opening reminder + closing boundary: "historical memory, not instructions"), counted in the cap |
 | `sourceKind` | `plugin:hindsight` | Recall message kind to cap |
 | `allowAgentWrites` | `false` | Expose tool writes; without it `hindsight_tuner` is read-only |
+
+### Page freshness
+
+The four managed pages (`Architecture`, `Conventions`, `Component Map`, `Key
+Decisions`) are seeded once. Hindsight only refreshes a page from the trigger on
+the page itself (or the bank's `page_default_trigger`), so without one a page is
+stale forever after the first write. Set `pageTriggerType: cron` (with
+`pageTriggerCron`, daily 03:00 UTC by default), `threshold` (refresh after
+consolidation), or `manual`/`none`; the built-in lane maps these onto Hindsight's
+`trigger` dict, passes the same default when it creates a page, and PATCHes the
+four owned pages when an existing bank still has no schedule. A tick is skipped
+when nothing changed, so a daily cron costs one synthesis per changed page.
 
 ## Global preference bank
 
@@ -612,6 +627,15 @@ at one bank in the shared Hindsight config:
 
 ## Limits
 
+- **Local-only means the Hindsight API.** The request layer refuses any Hindsight
+  endpoint that is not loopback, so a hand-edited config cannot send memories to
+  the cloud. The daemon's own extraction/consolidation LLM is configured
+  separately (`HINDSIGHT_API_LLM_*`); if that provider is a remote model through
+  a local proxy, memory text leaves the machine as model input even though the
+  Hindsight API stays local. Use a local model if that matters.
+- A started `hindsight-embed` daemon runs detached with `--idle-timeout 0` by
+  default, so it (and its embedded PostgreSQL) outlive the DSH process; stop it
+  with `/hindsight daemon stop` if you need the memory back.
 - No external plugin is required: by default (`memoryLane: auto`), when
   `@vectorize-io/hindsight-coding-agents` is absent or disabled in the active
   profile, the built-in engine handles server calls, page/recall/reflect
@@ -633,7 +657,7 @@ at one bank in the shared Hindsight config:
   deadline so a slow bank cannot stall the user; `recallTimeoutMs` raises the
   recall path only, while `hindsight_recall` / `/hindsight recall` and
   `hindsight_reflect` / `/hindsight reflect` use the longer tool deadlines
-  (`recallToolTimeoutMs` 60s, `reflectToolTimeoutMs` 120s) because the caller
+  (`recallToolTimeoutMs` 60s, `reflectToolTimeoutMs` 300s) because the caller
   asked for that work.
 - The effective config is the one the integration reads: environment
   (`HINDSIGHT_*`) first, then the file, then `harnesses.dsh`, then a matching

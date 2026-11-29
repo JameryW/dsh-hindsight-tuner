@@ -51,6 +51,30 @@ task failed**. A worktree that cannot be deleted after the run is reported as a
 warning in `cleanupErrors` and does not change the exit code — the rows and the
 report are already complete.
 
+### Tuner journal isolation (`DSH_HOME`)
+
+The openai-compatible preset applies the plugin in-process, and the suite also
+runs the real CLI — both write the plugin's own journal/state under
+`<DSH_HOME>/storages/dsh-hindsight-tuner` (see `lib/config-file.js`). Eval rows
+used to land in the operator's real `~/.dsh` journal, where `hindsight_tuner
+status` and `scripts/verify-live.mjs` counted them as live memory activity. Both
+entry points now keep that state away from your home:
+
+- `node eval/selftest.mjs` always forces its own throwaway `DSH_HOME` inside the
+  selftest temp root (restored on exit, buffered journal rows are flushed before
+  the restore), and every child it spawns inherits it explicitly.
+- `node eval/ab.mjs` inspects `DSH_HOME`: when it is unset, the run creates a
+  scratch home under a per-run directory in the OS temp dir
+  (`dsh-hindsight-eval-run-…`), announces it on stderr, and removes it on exit.
+  When you set `DSH_HOME` yourself the run uses it as-is — that is how to keep a
+  run's journal for inspection, or to let an agent that loads this plugin from a
+  DSH profile (`--agent-command dsh …`) find that profile.
+
+`node test/isolation.mjs` is the regression test for this boundary: it drives a
+mixed journal (target bank + other banks + `eval-*` sessions/banks) through
+`summarizeTunerJournal({ bank })` and the real `scripts/verify-live.mjs --json`,
+and asserts that nothing resolves to `~/.dsh`.
+
 ## Task file
 
 ```json
@@ -425,6 +449,7 @@ solved/runs matrix.
 | `eval/harness.mjs` | attempts-aware `evaluate`, derived runs, `formatReport`, `writeReport` |
 | `eval/ab.mjs` | CLI: flags, task/arm loading, worktree + bank lifecycle, agent/check spawning, JSON report |
 | `eval/selftest.mjs` | offline deterministic selftest (temp git repo, fake bank, synthetic rows, CLI dry runs) |
+| `test/isolation.mjs` | journal/DSH_HOME isolation regression: bank-filtered summary, path resolution, real `verify-live` against a mixed journal |
 | `eval/arms.example.json` | gate/arm matrix with pinned env and documentation fields |
 | `eval/README.md` | this document |
 
@@ -439,5 +464,6 @@ verification, checks completeness/cost/bootstrap statistics against synthetic
 rows, drives the harness attempts loop with fake runners, and runs the real CLI
 several times with `--dry-run` (text and JSON plans, unmet-requires refusal,
 report warning) plus one end-to-end run against a temporary repository with a
-fake agent. It finishes in a few seconds, requires no network or real agent, and
-exits non-zero with per-check details on failure.
+fake agent. It points `DSH_HOME` at its own temp root, so the plugin's journal
+and `state.json` never reach `~/.dsh`. It finishes in a few seconds, requires no
+network or real agent, and exits non-zero with per-check details on failure.

@@ -177,8 +177,17 @@ async function main() {
 
       let tuner = null
       let tunerReadError = null
+      // Bank-filtered on purpose. Eval runs apply this plugin in-process and used
+      // to write their `activated`/`inject_*`/`builtin_*` rows into this same
+      // live journal; those rows made the governed check below pass on test
+      // traffic alone. summarizeTunerJournal({ bank }) keeps this repository's
+      // rows plus the bankless per-turn governor events, and drops rows from
+      // other banks and `session: "eval-*"` fixtures. When the bank cannot be
+      // resolved, the bank check has already failed — pass no filter rather than
+      // silently reporting on some other bank's activity.
+      const journalBank = resolution?.bank ?? null
       try {
-        tuner = summarizeTunerJournal({ windowHours: 24 })
+        tuner = summarizeTunerJournal({ windowHours: 24, bank: journalBank })
       } catch (error) {
         tunerReadError = error
       }
@@ -276,6 +285,11 @@ async function main() {
       try {
         if (tunerReadError) throw tunerReadError
         const state = tunerState()
+        // Journal evidence that the injection hook ran end-to-end for this bank:
+        // tier selections, budget caps, repeat/delta skips, re-entries and
+        // budgeted views. Bankless governor events still count (they are per-turn
+        // hook output); other banks' rows and `eval-*` test sessions do not,
+        // because `tuner` comes from the bank-filtered summary above.
         const governed = tuner.tierSelected + tuner.capped + tuner.skipped + tuner.deltas + tuner.reentered + tuner.viewed
         // state.json only proves a tuner profile exists; it can be edited or
         // written by an earlier session, so it must not stand in for tune

@@ -38,6 +38,7 @@ import {
   triggerConsolidation,
 } from './lib/http-client.js'
 import {
+  appliedDrift,
   appliedPaths,
   applyTuning,
   autoTuneEnabled,
@@ -213,6 +214,14 @@ function normalizeConfig(input, env = process.env) {
       : (typeof raw.builtinTools === 'string' ? raw.builtinTools.toLowerCase() : raw.builtinTools),
     allowMemoryRetain: raw.allowMemoryRetain === undefined ? true : raw.allowMemoryRetain,
     autoSeed: raw.autoSeed === undefined ? false : raw.autoSeed,
+    // Seeded pages are only kept fresh when the bank carries a trigger. Let the
+    // bundle row (or the shared config) name one; unset keeps the server default.
+    pageTriggerType: typeof raw.pageTriggerType === 'string' && raw.pageTriggerType.trim()
+      ? raw.pageTriggerType.trim().toLowerCase()
+      : undefined,
+    pageTriggerCron: typeof raw.pageTriggerCron === 'string' && raw.pageTriggerCron.trim()
+      ? raw.pageTriggerCron.trim()
+      : undefined,
     // Warm a stopped local daemon as soon as a session opens, so the first
     // turn is less likely to pay the 15-20s cold-start cost.
     prewarmDaemon: raw.prewarmDaemon === true,
@@ -277,7 +286,7 @@ async function buildStatus(settings, stats, governor, cwd = process.cwd(), sessi
     harness: 'dsh',
     tokenRatio: usableRatio ? charRatio : null,
   })
-  const history = summarizeTunerJournal({ windowHours: 24 })
+  const history = summarizeTunerJournal({ windowHours: 24, bank: resolution.bank })
   const rawSync = readSyncState().banks[resolution.bank]
   const sync = rawSync
     ? {
@@ -355,6 +364,7 @@ async function buildStatus(settings, stats, governor, cwd = process.cwd(), sessi
       recallMaxTokens: settings.recallMaxTokens,
     },
     applied: appliedPaths(),
+    appliedDrift: appliedDrift(file.config),
     budget: {
       cap: settings.maxInjectTokens,
       policy: settings.budgetPolicy,
@@ -976,7 +986,12 @@ export function apply(ctx, rawConfig) {
         tokenProvider,
         bankId: target.resolution.bank,
         project: target.project.name,
-        config: { ...target.effective, observationScopes: scopes },
+        config: {
+          ...target.effective,
+          pageTriggerType: target.effective.pageTriggerType ?? settings.pageTriggerType,
+          pageTriggerCron: target.effective.pageTriggerCron ?? settings.pageTriggerCron,
+          observationScopes: scopes,
+        },
       }))
       if (!boot.ok) return `Init failed (${boot.status}): ${boot.error}`
 
@@ -1898,6 +1913,9 @@ export function apply(ctx, rawConfig) {
           if (flags.unset && action !== 'config') {
             return { kind: 'error', text: 'Option --unset is only valid for config.' }
           }
+          if (flags.global && action !== 'retain') {
+            return { kind: 'error', text: 'Option --global is only valid for retain.' }
+          }
           if (flags.limit !== undefined && !['init', 'sync', 'seed', 'pages', 'recall', 'docs', 'ops'].includes(action)) {
             return { kind: 'error', text: 'Option --limit is only valid for init, sync, seed, pages, recall, docs, or ops.' }
           }
@@ -1914,6 +1932,7 @@ export function apply(ctx, rawConfig) {
               dryRun: flags.dryRun === true,
               overwrite: flags.overwrite ? true : undefined,
               unset: flags.unset === true,
+              global: flags.global === true,
               cap: flags.cap,
               limit: flags.limit,
               query: flags.positional.join(' '),

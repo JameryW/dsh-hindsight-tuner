@@ -14,7 +14,7 @@
 
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -85,6 +85,45 @@ function hashFile(file) {
 export function readPluginVersion() {
   const pkg = JSON.parse(readFileSync(resolve(HERE, '..', 'package.json'), 'utf8'))
   return { name: pkg.name, version: pkg.version }
+}
+
+/**
+ * The DSH home this run writes its tuner journal/state under.
+ *
+ * The openai-compatible preset applies the plugin in-process, so an eval run
+ * would otherwise append `activated`/`inject_*` rows to the operator's real
+ * `<DSH_HOME>/storages/dsh-hindsight-tuner/tuner.jsonl` — indistinguishable from
+ * live activity in `status` and `scripts/verify-live.mjs`. When DSH_HOME is
+ * already set the operator asked for that home explicitly and it is kept; when
+ * it is unset a scratch home is created under a per-run directory in the OS
+ * temp dir (`dsh-hindsight-eval-run-*`) and removed on exit. Agent subprocesses
+ * inherit the same DSH_HOME through buildEnvForRun().
+ *
+ * @param {{env?: object, root?: string}} [options] injection points for tests
+ * @returns {{path: string, root: string|null, isolated: boolean, cleanup: () => void}}
+ */
+export function prepareDshHome(options = {}) {
+  const env = options.env ?? process.env
+  const explicit = typeof env.DSH_HOME === 'string' ? env.DSH_HOME.trim() : ''
+  if (explicit) return { path: explicit, root: null, isolated: false, cleanup: () => {} }
+  const root = options.root ?? mkdtempSync(join(tmpdir(), 'dsh-hindsight-eval-run-'))
+  const path = join(root, 'dsh-home')
+  mkdirSync(path, { recursive: true })
+  env.DSH_HOME = path
+  return {
+    path,
+    root,
+    isolated: true,
+    cleanup() {
+      // Only undo our own override: a nested caller may have swapped it again.
+      if (env.DSH_HOME === path) delete env.DSH_HOME
+      try {
+        rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+      } catch {
+        // A leftover scratch directory must not fail an experiment.
+      }
+    },
+  }
 }
 
 /**
@@ -1512,6 +1551,17 @@ export async function main(argv = process.argv.slice(2)) {
   if (options.help) {
     process.stdout.write(`${USAGE}\n`)
     return 0
+  }
+  // Keep this run's tuner journal/state out of the operator's real DSH home
+  // unless they asked for it explicitly. Must happen before pinExperimentConfig()
+  // reads tunerState() and before createRunner() snapshots process.env for the
+  // agent/check subprocesses.
+  const dshHome = prepareDshHome()
+  if (dshHome.isolated) {
+    process.once('exit', dshHome.cleanup)
+    process.stderr.write(
+      `eval: DSH_HOME is unset; this run journals to ${dshHome.path} (set DSH_HOME to reuse a specific home)\n`,
+    )
   }
   const tasks = readTasks(options.tasks)
   const armsResult = resolveArms(options.arms)

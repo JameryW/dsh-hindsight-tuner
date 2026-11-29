@@ -1,14 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.20.1
 
 - **Read-only 记忆系统 dashboard** (`lib/ui-client.js`, `lib/dashboard.js`): the
   plugin now contributes a 记忆系统 conversation tab, a 记忆系统 left-sidebar
   overview, and a matching right-sidebar panel to DSH Web/desktop. It shows
   daemon health, bank inventory, pending/failed operations, 24h injection budget
-  usage, page freshness, and the last failure; it refreshes every 15 seconds
-  through the authenticated same-origin `/api/hindsight-tuner/snapshot` route,
-  so the local daemon does not need CORS.
+  usage, page freshness, and the last failure; it refreshes on a 15-second
+  interval through the authenticated same-origin `/api/hindsight-tuner/snapshot`
+  route (the host serves a short-lived cached snapshot), so the local daemon does
+  not need CORS.
 - **Cross-project global preference bank**: `globalBankId` + `globalBankRecall`
   in the shared Hindsight config merge a small, budgeted preference block from a
   dedicated bank into each turn, while project turns continue to retain into
@@ -19,6 +20,49 @@
   `lib/http-client.js` / the `./http-client` export. The `./client` export is now
   the browser bundle required by `dsh.client`; internal imports and tests were
   updated.
+- **Budget refill instead of justified emptiness**: when the largest
+  query-matching recall section did not fit and only a small section was kept,
+  `selectSectionsByQuery` returned that small section and the governor spent
+  ~23% of a 2400-token ceiling, replacing the actual project recall with a
+  pointer. The selection now falls back to the reorder + structure-aware trim
+  path whenever the kept sections use less than 85% of the ceiling and a
+  matching section was dropped, so the budget is filled before a marker names
+  what did not fit. The cut marker no longer reports the per-message allotment
+  as if it were the delivered token count.
+- **Test/evaluation isolation**: `eval/selftest.mjs` (and `eval/ab.mjs`'s agent
+  children) no longer inherit the user's `~/.dsh`; they get a temporary
+  `DSH_HOME`, so a test/eval run stops writing `activated`/`builtin_*` rows into
+  the real tuner journal. `scripts/verify-live.mjs` and the `/hindsight` status
+  summary now filter the tuner journal by the resolved bank, so the 24h
+  governed/capped/页面 figures are no longer fed by `eval-*` banks.
+- **Page freshness**: the flat `page_trigger_type` / `page_trigger_cron` keys
+  sent to Hindsight were not part of its 1.x config schema, so seeded pages had
+  no refresh schedule and stayed `stale` forever. The built-in lane now maps
+  `pageTriggerType` / `pageTriggerCron` onto `page_default_trigger` and a page's
+  `trigger`, passes the default when creating a page, and PATCHes the four
+  managed pages on bootstrap. The shipped row enables a daily 03:00 UTC cron.
+- **Retain contract**: `retain_strategies` is now sent in the shape Hindsight
+  validates (`name → config overrides`), and the unsupported top-level `tags`
+  field was removed from `POST /memories` (call tags are already merged into each
+  item). This clears the `Unknown retain strategy` / `Unknown parameters` log
+  warnings and makes the git/conversation/document missions actually apply.
+- **Global preference recall**: near-duplicate preferences are collapsed before
+  injection instead of using half of the block on the same fact stored as both
+  a `world` and an `observation`.
+- **`/hindsight retain --global`**: the flag is now passed to the action (it was
+  parsed and dropped, so `--global` silently wrote into the project bank), is
+  rejected on other actions, and is covered by the integration test.
+- **Status/dashboard accuracy**: `applied` reports keys whose value has diverged
+  from what the plugin wrote, `memory` no longer claims a constant "100% fresh"
+  in the built-in lane, `bundles` labels non-memory bundles, the pages line only
+  says "two separate ceilings" when both are configured, and `saved` is split
+  into "trimmed (not delivered)" and "saved by repeat/delta". The dashboard uses
+  effective config values, recursively counts pages/folders, reports true
+  session/document totals, and serves a short-TTL cached snapshot to the three
+  panels instead of firing the full request fan-out per panel.
+- **Docs**: corrected the 120s/300s reflection-deadline contradiction, clarified
+  `budgetTiers` defaults vs the shipped row, documented `prewarmDaemon`, the page
+  trigger keys, the local-only/LLM boundary, and the detached daemon lifetime.
 
 ## 0.20.0
 

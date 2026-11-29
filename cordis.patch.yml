@@ -44,6 +44,11 @@
         # not injected again (the earlier message is still in context).
         repeatPolicy: skip
         repeatThreshold: 0.9
+        # Keep the four seeded pages fresh. Hindsight skips a tick when nothing
+        # changed, so a daily 03:00 UTC refresh costs one synthesis per changed
+        # page per day instead of leaving every page stale forever.
+        pageTriggerType: cron
+        pageTriggerCron: '0 3 * * *'
         # A recall is evidence, not authority: open it with a one-line reminder
         # to verify against the current code/tests. Counted in the same ceiling.
         verifyReminder: true

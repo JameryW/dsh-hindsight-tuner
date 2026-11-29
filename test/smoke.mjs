@@ -3490,11 +3490,15 @@ try {
   process.env.HINDSIGHT_DIAG_FILE = legacyDiagFile
   process.env.DSH_HOME = standaloneJournalHome
   try {
+    const { resolveRuntimeTarget } = await import('../lib/memory-lane.js')
+    // The status 24h summary is filtered by the resolved bank now, so the fixture
+    // events must carry that bank rather than an arbitrary one.
+    const builtinBank = resolveRuntimeTarget(process.cwd()).resolution.bank
     const builtinHarness = makeHarness()
     apply(builtinHarness.ctx, { autoTune: false, memoryLane: 'builtin', allowMemoryRetain: false })
-    record({ event: 'builtin_inject_ok', chars: 4200, bank: 'demo' })
-    record({ event: 'builtin_inject_pages', count: 3, bank: 'demo' })
-    record({ event: 'builtin_failed', status: 503, endpoint: 'http://127.0.0.1:19999', bank: 'demo', error: 'down' })
+    record({ event: 'builtin_inject_ok', chars: 4200, bank: builtinBank })
+    record({ event: 'builtin_inject_pages', count: 3, bank: builtinBank })
+    record({ event: 'builtin_failed', status: 503, endpoint: 'http://127.0.0.1:19999', bank: builtinBank, error: 'down' })
     flushJournal()
 
     const builtinStatusText = await builtinHarness.tools[0].execute({ action: 'status' }, exec)
@@ -3505,7 +3509,7 @@ try {
     const builtinSuggest = await builtinHarness.tools[0].execute({ action: 'suggest' }, exec)
     assert.match(builtinSuggest, /observed recall ~\d+ tok p50/, 'built-in suggest uses builtin.injectSizes despite diag.jsonl')
 
-    record({ event: 'builtin_pages_ok', count: 2, bank: 'demo' })
+    record({ event: 'builtin_pages_ok', count: 2, bank: builtinBank })
     flushJournal()
     const clearedStatus = await builtinHarness.tools[0].execute({ action: 'status' }, exec)
     assert.doesNotMatch(clearedStatus, /process\s+newest journal failure/, 'newer builtin_pages_ok clears stale builtin failure')
@@ -3629,7 +3633,7 @@ try {
 
 // --- package contract -------------------------------------------------------
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-assert.equal(pkg.version, '0.20.0', 'version matches this release')
+assert.equal(pkg.version, '0.20.1', 'version matches this release')
 assert.ok(pkg.engines?.node?.includes('>=22'), 'declares a Node floor the tests can rely on')
 assert.equal(pkg.license, 'MIT')
 assert.ok(pkg.files.includes('docs'), 'docs ship with the bundle')

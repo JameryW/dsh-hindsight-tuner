@@ -149,6 +149,12 @@ const mockServer = createServer((req, res) => {
     }
     const route = match[2]
 
+    if (route === '/' && req.method === 'PUT') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ bank_id: decodeURIComponent(match[1]), created: true }))
+      return
+    }
+
     if (route === '/pages/tree') {
       if (url.searchParams.get('fail500')) {
         res.writeHead(500, { 'content-type': 'application/json' })
@@ -514,7 +520,7 @@ try {
   const retainOut = await callTool('hindsight_retain', { content: 'Keep standalone mode tested', context: 'testing' })
   assert.match(retainOut, /Retained memory item into bank/, 'hindsight_retain writes to /memories')
   assert.equal(retainedBatches.length, 1)
-  assert.ok(retainedBatches[0].tags.includes('source:dsh'), 'per_source tags retain calls with source:dsh')
+  assert.ok(retainedBatches[0].items[0].tags.includes('source:dsh'), 'per_source tags retain items with source:dsh (top-level tags are no longer sent)')
   assert.deepEqual(retainedBatches[0].items[0].observation_scopes, [[], ['source:dsh']], 'per_source formats item observation_scopes as nested arrays')
 
   const ingestOut = await callTool('hindsight_ingest_document', {
@@ -907,10 +913,12 @@ try {
     label: 'automatic standalone session turn retention via agent/turn-stopping',
   })
   const autoRetained = retainedBatches.at(-1)
-  assert.ok(autoRetained.tags.includes('source:session'), 'session retention tagged with source:session')
-  assert.ok(autoRetained.tags.includes('source:chat'), 'session retention tagged with source:chat')
-  assert.ok(autoRetained.tags.includes('source:dsh'), 'session retention tagged with source:dsh under per_source')
-  assert.ok(autoRetained.tags.includes('harness:dsh'), 'session retention tagged with harness:dsh')
+  const autoTags = autoRetained.items[0].tags
+  assert.ok(autoTags.includes('source:session'), 'session retention tagged with source:session')
+  assert.ok(autoTags.includes('source:chat'), 'session retention tagged with source:chat')
+  assert.ok(autoTags.includes('source:dsh'), 'session retention tagged with source:dsh under per_source')
+  assert.ok(autoTags.includes('harness:dsh'), 'session retention tagged with harness:dsh')
+  assert.equal(autoRetained.tags, undefined, 'session retention keeps tags on the item, not the request')
   assert.equal(autoRetained.items[0].document_id, 'dsh:dsh-live-1:10-12')
   assert.equal(autoRetained.items[0].strategy, 'conversation')
   assert.equal(autoRetained.items[0].timestamp, new Date(1732500000000).toISOString())
@@ -964,7 +972,34 @@ try {
     assert.ok(syncText.includes('Extra guide: prefer pageId anchors.'), 'toolGuideExtra appended on first turn')
     await waitFor(() => syncedConfigs.length === syncedBefore + 1, { label: 'manageBankConfig PATCH /config' })
     assert.equal(syncedConfigs.at(-1).observation_scopes, 'per_source')
-    assert.equal(syncedConfigs.at(-1).page_trigger_type, 'threshold')
+    assert.deepEqual(
+      syncedConfigs.at(-1).page_default_trigger,
+      { refresh_after_consolidation: true },
+      'pageTriggerType=threshold maps to the bank page_default_trigger (Hindsight 1.x has no page_trigger_type)',
+    )
+
+    // `/hindsight retain --global` must reach the configured global bank, not the
+    // project bank, and reject the flag on actions that cannot use it.
+    const globalCfg = JSON.parse(readFileSync(process.env.HINDSIGHT_CONFIG, 'utf8'))
+    try {
+      writeFileSync(process.env.HINDSIGHT_CONFIG, JSON.stringify({
+        ...globalCfg,
+        globalBankId: 'coding-agent::global-test-bank',
+        globalBankRecall: true,
+      }, null, 2))
+      const globalRetain = await cmd.handler({ rawInput: 'retain --global Shared team convention: verify before acting', agent: { session } })
+      assert.equal(globalRetain.kind, 'success', `/hindsight retain --global succeeds: ${globalRetain.text}`)
+      const globalMemories = serverRequests.filter((entry) => entry.pathname.endsWith('/memories') && entry.pathname.includes('global-test-bank'))
+      assert.equal(globalMemories.length, 1, 'retain --global posts to the global bank')
+      const globalItem = globalMemories[0].body.items[0]
+      assert.ok(globalItem.tags.includes('scope:global'), 'retain --global tags the item with scope:global')
+      assert.equal(globalMemories[0].body.tags, undefined, 'POST /memories no longer sends the unsupported top-level tags field')
+      const wrongFlag = await cmd.handler({ rawInput: 'stats --global', agent: { session } })
+      assert.equal(wrongFlag.kind, 'error')
+      assert.match(wrongFlag.text, /--global is only valid for retain/)
+    } finally {
+      writeFileSync(process.env.HINDSIGHT_CONFIG, JSON.stringify(globalCfg, null, 2))
+    }
 
     // Reserve an unused local port and verify standalone `serverMode: 'daemon'` auto-wakes hindsight-embed
     const portFinder = createServer()

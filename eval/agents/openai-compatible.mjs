@@ -274,6 +274,11 @@ async function withScopedHindsightEnv(env, fn) {
   if (!env || env === process.env) return fn()
   const saved = new Map()
   for (const [key, value] of Object.entries(env)) {
+    // Only HINDSIGHT_* keys are scoped here on purpose. DSH_HOME is *not* one of
+    // them: the eval parent (eval/ab.mjs or eval/selftest.mjs) points DSH_HOME at
+    // a throwaway home and this child must inherit it as-is, otherwise the plugin
+    // applied in-process writes its journal/state into the operator's real
+    // ~/.dsh/storages/dsh-hindsight-tuner. See prepareDshHome() in eval/ab.mjs.
     if (!key.startsWith('HINDSIGHT_')) continue
     saved.set(key, Object.prototype.hasOwnProperty.call(process.env, key) ? process.env[key] : undefined)
     if (value === undefined || value === null) delete process.env[key]

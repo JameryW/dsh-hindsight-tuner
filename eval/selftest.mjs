@@ -53,6 +53,7 @@ import {
 } from './stats.mjs'
 import { HINT_SEPARATOR, hintedPrompt } from './agents/claude-hint.mjs'
 import { resolveChatEndpoint, runOpenAiCompatibleAgent } from './agents/openai-compatible.mjs'
+import { flushJournal } from '../lib/log.js'
 import {
   WorktreeError,
   baseShaOf,
@@ -2679,11 +2680,19 @@ function runAbCli(args, extraEnv = null) {
   })
 }
 
+// Set as soon as the throwaway temp root exists. Every child spawned below
+// carries this DSH_HOME explicitly; without it the eval CLI and the agents it
+// starts resolve `<DSH_HOME>/storages/dsh-hindsight-tuner` to the operator's
+// real home and append test traffic to the live journal.
+let evalDshHome = null
+
 function spawnNode(args, extraEnv = null) {
   const { spawn } = spawnModule
+  const env = { ...process.env }
+  if (evalDshHome) env.DSH_HOME = evalDshHome
   return spawn(process.execPath, args, {
     cwd: process.cwd(),
-    env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
+    env: extraEnv ? { ...env, ...extraEnv } : env,
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   })
@@ -2700,6 +2709,14 @@ const savedEnv = new Map(ENV_KEYS.map((key) => [key, process.env[key]]))
 for (const key of ENV_KEYS) delete process.env[key]
 
 const tempRoot = mkdtempSync(join(tmpdir(), 'dsh-eval-selftest-'))
+// The suite applies the plugin in-process (openai-compatible agent) and runs the
+// real eval CLI several times, and both write this plugin's journal/state. Point
+// DSH_HOME at the throwaway root *before* any of that runs: otherwise those rows
+// land in the operator's real ~/.dsh/storages/dsh-hindsight-tuner and make
+// status/verify-live count test traffic as live memory activity.
+const savedDshHome = process.env.DSH_HOME
+evalDshHome = join(tempRoot, 'dsh-home')
+process.env.DSH_HOME = evalDshHome
 let setupFailure = null
 
 try {
@@ -2715,10 +2732,17 @@ try {
 } catch (error) {
   setupFailure = error
 } finally {
+  // Flush buffered journal rows while DSH_HOME still points at the temp root:
+  // log.js also flushes on process exit, and restoring the real home first would
+  // write the remaining rows there.
+  flushJournal()
   for (const [key, value] of savedEnv) {
     if (value === undefined) delete process.env[key]
     else process.env[key] = value
   }
+  if (savedDshHome === undefined) delete process.env.DSH_HOME
+  else process.env.DSH_HOME = savedDshHome
+  evalDshHome = null
   try {
     rmSync(tempRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
   } catch (error) {
