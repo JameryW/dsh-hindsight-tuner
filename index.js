@@ -68,6 +68,7 @@ import {
   projectName,
   summarizeActivity,
 } from './lib/diagnostics.js'
+import { matchesFactScope } from './lib/facts/seed.js'
 import {
   FACT_SEED_TAGS,
   createFactRegistry,
@@ -2008,11 +2009,28 @@ export function apply(ctx, rawConfig) {
         }
       }
       if (sub === 'list') {
-        const facts = registry.list()
-        if (options.json === true) return JSON.stringify({ path: store.path, facts }, null, 2)
-        if (facts.length === 0) return `No facts in ${store.path} yet. Use the hindsight_fact tool (action: add) to store an explicit candidate.`
+        const allFacts = registry.list()
+        const projectFilter = typeof options.project === 'string' && options.project.trim()
+          ? options.project.trim()
+          : null
+        const scopeFilter = projectFilter ? { projectId: projectFilter } : null
+        const facts = scopeFilter ? allFacts.filter((fact) => matchesFactScope(fact, scopeFilter)) : allFacts
+        if (options.json === true) {
+          return JSON.stringify({
+            path: store.path,
+            ...(scopeFilter ? { scope: scopeFilter, matched: facts.length, total: allFacts.length } : {}),
+            facts,
+          }, null, 2)
+        }
+        if (facts.length === 0) {
+          return allFacts.length === 0
+            ? `No facts in ${store.path} yet. Use the hindsight_fact tool (action: add) to store an explicit candidate.`
+            : `No facts match scope projectId=${projectFilter} · ${store.path}.`
+        }
         return [
-          `Facts (${facts.length}) · ${store.path}`,
+          scopeFilter
+            ? `Facts (${facts.length}/${allFacts.length}) · scope projectId=${projectFilter} · ${store.path}`
+            : `Facts (${facts.length}) · ${store.path}`,
           ...facts.slice(0, 50).map((fact) => {
             const evidence = Array.isArray(fact.evidenceRefs) ? fact.evidenceRefs.length : 0
             const claim = typeof fact.claim === 'string' && fact.claim.length > 120
@@ -2488,7 +2506,7 @@ export function apply(ctx, rawConfig) {
     try {
       commandCtx.commands.register({
         name: 'hindsight',
-        description: 'Hindsight memory: status [--json] | stats [--json] | facts [list|show <id>|stale|seed [reconcile|upsert] [--dry-run] [--project <id>] [--all-projects]|seed-status] [--json] | config [key [val]] [--unset] [--dry-run] [--json] | init [--limit N] | sync [--limit N] [--json] | survey [--dry-run] [--json] | docs [query] [--limit N] [--json] | forget <doc_id|page:id> [--json] | consolidate [--json] | ops [status|active] [--limit N] [--json] | export <file> [--json] | import <file> [--json] | daemon [status|start|stop] [--json] | pages [query] [--limit N] | read <page_id|title|path> [--json] | recall <query> [--limit N] | reflect <query> | retain <note> [--global] | seed [--limit N] | tune [--dry-run] [--overwrite] [--cap N] | revert [--dry-run] | probe | suggest | enable | disable',
+        description: 'Hindsight memory: status [--json] | stats [--json] | facts [list [--project <id>]|show <id>|stale|seed [reconcile|upsert] [--dry-run] [--project <id>] [--all-projects]|seed-status] [--json] | config [key [val]] [--unset] [--dry-run] [--json] | init [--limit N] | sync [--limit N] [--json] | survey [--dry-run] [--json] | docs [query] [--limit N] [--json] | forget <doc_id|page:id> [--json] | consolidate [--json] | ops [status|active] [--limit N] [--json] | export <file> [--json] | import <file> [--json] | daemon [status|start|stop] [--json] | pages [query] [--limit N] | read <page_id|title|path> [--json] | recall <query> [--limit N] | reflect <query> | retain <note> [--global] | seed [--limit N] | tune [--dry-run] [--overwrite] [--cap N] | revert [--dry-run] | probe | suggest | enable | disable',
         async handler(invocation) {
           const parts = String(invocation?.rawInput ?? '').trim().split(/\s+/).filter(Boolean)
           const action = parts.shift() || 'status'

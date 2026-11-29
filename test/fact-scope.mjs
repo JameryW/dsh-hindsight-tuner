@@ -493,6 +493,121 @@ await checkAsync('tool: a single-project registry keeps the existing seed path w
 })
 
 // ---------------------------------------------------------------------------
+// v0.34: scope filter on list/get
+// ---------------------------------------------------------------------------
+
+// Extra candidate facts exercise tenant/branch/task filters without changing
+// the existing seed assertions (all below are added after those checks).
+const scopedListFacts = [
+  multiRegistry.add({
+    type: 'convention',
+    claim: 'CLAIM-MARKER-SCOPE tenant scoped listing fact',
+    scope: { projectId: 'proj-c', tenantId: 'tenant-x' },
+    evidenceRefs: [],
+  }),
+  multiRegistry.add({
+    type: 'convention',
+    claim: 'CLAIM-MARKER-SCOPE branch scoped listing fact',
+    scope: { projectId: 'proj-d', branch: 'release/1' },
+    evidenceRefs: [],
+  }),
+  multiRegistry.add({
+    type: 'convention',
+    claim: 'CLAIM-MARKER-SCOPE task scoped listing fact',
+    scope: { projectId: 'proj-e', taskId: 'task-9' },
+    evidenceRefs: [],
+  }),
+]
+const totalFacts = multiFacts.length + scopedListFacts.length
+assert.equal(totalFacts, 7)
+
+await checkAsync('list: scope filters project/branch/tenant/task exactly and shows matched/total', async () => {
+  const byProject = await factTool.execute({ action: 'list', scope: { projectId: 'proj-a' } }, toolExec)
+  assert.match(byProject, /Facts \(2\/7\) · scope projectId=proj-a/)
+  assert.ok(byProject.includes(multiFacts[0].factId) && byProject.includes(multiFacts[1].factId))
+  assert.equal(byProject.includes(multiFacts[2].factId), false, 'project-b fact is filtered out')
+
+  const byBranch = await factTool.execute({ action: 'list', scope: { branch: 'release/1' } }, toolExec)
+  assert.match(byBranch, /Facts \(1\/7\) · scope branch=release\/1/)
+  assert.ok(byBranch.includes(scopedListFacts[1].factId))
+
+  const byTenant = await factTool.execute({ action: 'list', scope: { tenantId: 'tenant-x' } }, toolExec)
+  assert.match(byTenant, /Facts \(1\/7\) · scope tenantId=tenant-x/)
+  assert.ok(byTenant.includes(scopedListFacts[0].factId))
+
+  const byTask = await factTool.execute({ action: 'list', scope: { taskId: 'task-9' } }, toolExec)
+  assert.match(byTask, /Facts \(1\/7\) · scope taskId=task-9/)
+  assert.ok(byTask.includes(scopedListFacts[2].factId))
+})
+
+await checkAsync('list: combined status/type+scope, trim, empty scope and zero matches', async () => {
+  const combined = await factTool.execute({
+    action: 'list', status: 'verified', type: 'decision', scope: { projectId: 'proj-b' },
+  }, toolExec)
+  assert.match(combined, /Facts \(1\/1\) · scope projectId=proj-b/)
+  assert.ok(combined.includes(multiFacts[2].factId))
+
+  const trimmed = await factTool.execute({ action: 'list', scope: { projectId: '  proj-a  ' } }, toolExec)
+  const plain = await factTool.execute({ action: 'list', scope: { projectId: 'proj-a' } }, toolExec)
+  assert.equal(trimmed, plain, 'scope values are trimmed')
+
+  const unscoped = await factTool.execute({ action: 'list' }, toolExec)
+  const emptyScope = await factTool.execute({ action: 'list', scope: {} }, toolExec)
+  assert.equal(emptyScope, unscoped, 'empty scope means no filter (format unchanged)')
+  assert.match(unscoped, new RegExp(`^Facts \\(${totalFacts}\\) · `))
+  assert.equal((unscoped.match(/^- /gm) ?? []).length, totalFacts)
+
+  const zero = await factTool.execute({ action: 'list', scope: { projectId: 'missing-project' } }, toolExec)
+  assert.match(zero, /^No facts match scope projectId=missing-project · /)
+  assert.equal(/fact-[0-9a-f]{16}/.test(zero), false, 'zero-match message lists no facts')
+  assert.equal(zero.includes('CLAIM-MARKER-SCOPE'), false)
+})
+
+await checkAsync('list/get: scoped read-only calls are deterministic and journal nothing new', async () => {
+  const before = readJournalRows().length
+  const first = await factTool.execute({ action: 'list', scope: { projectId: 'proj-a' } }, toolExec)
+  const second = await factTool.execute({ action: 'list', scope: { projectId: 'proj-a' } }, toolExec)
+  assert.equal(second, first, 'scoped list output is deterministic')
+  await factTool.execute({ action: 'get', factId: multiFacts[0].factId, scope: { projectId: 'proj-a' } }, toolExec)
+  const after = readJournalRows().length
+  assert.equal(after, before, 'list/get emit no journal rows')
+})
+
+await checkAsync('get: scope mismatch hides the fact; match/absent-scope behavior is unchanged', async () => {
+  const factId = multiFacts[2].factId
+  const mismatch = await factTool.execute({ action: 'get', factId, scope: { projectId: 'proj-a' } }, toolExec)
+  assert.equal(mismatch, `No fact ${factId} in scope.`)
+  assert.equal(mismatch.includes('CLAIM-MARKER-SCOPE'), false)
+  assert.equal(mismatch.includes('{'), false, 'mismatch never echoes the fact record')
+
+  const match = await factTool.execute({ action: 'get', factId, scope: { projectId: 'proj-b' } }, toolExec)
+  assert.equal(JSON.parse(match).factId, factId)
+  const unscoped = await factTool.execute({ action: 'get', factId }, toolExec)
+  assert.deepEqual(JSON.parse(unscoped), JSON.parse(match), 'absent scope returns the same record')
+
+  const absent = await factTool.execute({ action: 'get', factId: 'fact-0000000000000000', scope: { projectId: 'proj-a' } }, toolExec)
+  assert.equal(absent, 'No fact fact-0000000000000000.')
+  assert.equal(absent.includes('in scope'), false)
+})
+
+await checkAsync('list/get: invalid scope shapes are rejected with actionable scope-only text', async () => {
+  const cases = [
+    [{ action: 'list', scope: 'proj-a' }, /hindsight_fact list: scope must be an object/],
+    [{ action: 'list', scope: { project: 'proj-a' } }, /hindsight_fact list: scope has unknown field "project"/],
+    [{ action: 'list', scope: { projectId: 42 } }, /hindsight_fact list: scope\.projectId must be a string/],
+    [{ action: 'get', factId: multiFacts[0].factId, scope: ['proj-a'] }, /hindsight_fact get: scope must be an object/],
+    [{ action: 'get', factId: multiFacts[0].factId, scope: { branch: 7 } }, /hindsight_fact get: scope\.branch must be a string/],
+  ]
+  for (const [args, pattern] of cases) {
+    // eslint-disable-next-line no-await-in-loop
+    const output = await factTool.execute(args, toolExec)
+    assert.match(output, pattern)
+    assert.equal(output.includes('CLAIM-MARKER-SCOPE'), false)
+    assert.equal(output.includes('fact-'), false, 'validation errors echo no fact ids')
+  }
+})
+
+// ---------------------------------------------------------------------------
 // Cleanup + summary
 // ---------------------------------------------------------------------------
 

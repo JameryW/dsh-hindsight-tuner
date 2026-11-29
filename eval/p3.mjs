@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * P3 oracle-fact protocol harness (v0.32.0, offline).
+ * P3 oracle-fact protocol harness (v0.32; raw A5 baseline since v0.34, offline).
  *
  * ── What this is for ────────────────────────────────────────────────────────
  * The P3 experiment (A4 oracle-promoted facts vs A5 raw session facts) needs a
@@ -12,10 +12,20 @@
  * offline protocol:
  *
  *   oracle facts JSON  ->  load + strict schema check
- *                      ->  add/promote each fact in an ISOLATED temp registry
- *                      ->  counts + claim-free results
- *                      ->  optional, explicit, verified-only seed
+ *                      ->  verified mode (default, A4):
+ *                            add/promote each fact in an ISOLATED temp registry
+ *                            -> counts + claim-free results
+ *                            -> optional, explicit, verified-only seed
+ *                          raw mode (--mode raw, A5 synthetic baseline):
+ *                            render one plain markdown doc per fact (same
+ *                            claims, NO anchors/verification) -> optional seed
  *                      ->  claim-free JSON/text report
+ *
+ * Raw mode exists so the A5 control bank can be rebuilt from the same oracle
+ * file: the same claims as A4, delivered as ordinary memory without provenance
+ * anchors. That isolates the anchor/verification variable, but it is a
+ * synthetic baseline, not a recording of real sessions — the P3 comparison
+ * still needs real A4/A5 runs with frozen banks and the promotion gate.
  *
  * ── Honest limits (read before trusting a report) ───────────────────────────
  *   - The default validators are *reference checks*, not proof: a
@@ -42,11 +52,16 @@
  *     unless `allowMultipleProjects: true` is passed explicitly; the fact
  *     registry is shared per DSH_HOME, so silently mixing projects would publish
  *     one project's claims into another project's bank.
+ *   - Raw mode publishes the oracle's claims without verification by design;
+ *     its report caveat says `synthetic-raw-baseline` and its documents carry no
+ *     `[[fact:` anchor and no verification claim, so A5 cannot be mistaken for
+ *     A4 evidence.
  *   - Every temporary fact directory is removed on the way out; the only files
  *     this module can leave behind are the `--out` report the caller asked for.
  *
  * Zero-dependency ESM; the module is pure apart from reading the oracle file,
- * writing the requested report and the isolated temp fact store.
+ * writing the requested report, the isolated temp fact store (verified mode) and
+ * the injected/default retain call for an explicit seed.
  */
 
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -67,11 +82,14 @@ import {
   MAX_STORE_BYTES,
   createFactRegistry,
   createFileFactStore,
+  factIdFor,
   normalizeClaim,
   seedVerifiedFacts,
+  MAX_SEED_DOC_BYTES,
 } from '../lib/facts/index.js'
 import { createDefaultValidatorRegistry } from '../lib/validators/index.js'
 import { resolveGitHeadFs } from '../lib/git-fs.js'
+import { retainMemories } from '../lib/http-client.js'
 
 /** Schema tag of the oracle facts file. */
 export const P3_ORACLE_SCHEMA = 'dsh-hindsight-tuner/p3-oracle-facts@1'
@@ -91,8 +109,36 @@ export const MAX_ORACLE_FILE_BYTES = MAX_STORE_BYTES
 /** Extra seed tags identifying an eval-harness A4 oracle seed. */
 export const P3_SEED_TAGS = Object.freeze(['source:fact', 'p3-oracle', 'harness:eval'])
 
-/** Caveats that must accompany every report. */
+/** Protocol modes: verified A4 (default) or raw A5 synthetic baseline. */
+export const P3_MODES = Object.freeze(['verified', 'raw'])
+
+/**
+ * Caveats for a verified-mode report. `verified-only` records the seed policy
+ * (only registry-verified facts are published).
+ */
 export const P3_CAVEATS = Object.freeze(['verified-only', 'observational-p3-still-required'])
+
+/**
+ * Caveats for a raw-mode (A5 synthetic baseline) report.
+ *
+ * `synthetic-raw-baseline` says the documents are *derived from the same oracle
+ * file* without verification or provenance anchors, so this is a controlled
+ * synthetic baseline, not real captured session batches. `verified-only` is
+ * deliberately absent: raw mode publishes unverified claims by construction.
+ */
+export const P3_RAW_CAVEATS = Object.freeze(['synthetic-raw-baseline', 'observational-p3-still-required'])
+
+/** Extra seed tags identifying an eval-harness raw A5 baseline seed. */
+export const P3_RAW_SEED_TAGS = Object.freeze(['source:raw-facts', 'p3-a5', 'harness:eval'])
+
+/** Envelope comment of a raw A5 baseline document (never a fact-seed envelope). */
+export const RAW_DOCUMENT_SCHEMA = 'dsh-hindsight-tuner/p3-raw-document@1'
+
+/** Prefix of a raw baseline document id (`rawdoc-` + the derived fact id). */
+export const RAW_DOCUMENT_ID_PREFIX = 'rawdoc-'
+
+/** Per-document byte ceiling for a raw baseline document (same order as a seed doc). */
+export const MAX_RAW_DOC_BYTES = MAX_SEED_DOC_BYTES
 
 /** Default loopback Hindsight endpoint for an explicit seed. */
 export const DEFAULT_API_URL = 'http://127.0.0.1:9077'
@@ -132,6 +178,148 @@ function normalizeNow(now) {
 
 function nowIso(now) {
   return new Date(normalizeNow(now)).toISOString()
+}
+
+/** Normalize the mode option; an unknown mode is a programming/CLI error. */
+function normalizeMode(mode) {
+  if (mode === undefined || mode === null || mode === '') return 'verified'
+  if (typeof mode !== 'string' || !P3_MODES.includes(mode.trim())) {
+    throw new TypeError(`mode must be one of: ${P3_MODES.join(', ')} (got ${JSON.stringify(mode)})`)
+  }
+  return mode.trim()
+}
+
+function rawByteLength(text) {
+  return Buffer.byteLength(String(text ?? ''), 'utf8')
+}
+
+/**
+ * Defang anchor-like text so a raw document can never contain `[[fact:`.
+ *
+ * Claims and evidence URIs are user-controlled. A raw A5 doc must not be
+ * mistaken for a verified fact document by `extractFactIds()` (or by a reader
+ * copying an anchor), so the opening token is split: `[[fact:` -> `[ [fact:`.
+ * This mirrors the anchor defanging in `lib/facts/seed.js`.
+ */
+function defangAnchorText(text) {
+  return String(text ?? '').replace(/\[\[fact:/gi, '[ [fact:')
+}
+
+/** One-line, bounded, anchor-defanged field for the raw markdown document. */
+function safeRawInline(value, max) {
+  if (typeof value !== 'string') return ''
+  const text = defangAnchorText(value).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim()
+  const chars = [...text]
+  return chars.length > max ? `${chars.slice(0, Math.max(0, max - 1)).join('')}…` : chars.join('')
+}
+
+/** Truncate rendered text to a UTF-8 byte budget without splitting a code point. */
+function clipRawDocument(text, maxBytes) {
+  if (rawByteLength(text) <= maxBytes) return text
+  const marker = '\n[… raw baseline truncated to fit the document bound]\n'
+  const chars = [...text]
+  let low = 0
+  let high = chars.length
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2)
+    if (rawByteLength(chars.slice(0, mid).join('') + marker) <= maxBytes) low = mid
+    else high = mid - 1
+  }
+  return `${chars.slice(0, low).join('')}${marker}`
+}
+
+/** Scope metadata line for a raw document (all values defanged/bounded). */
+function rawScopeLine(scope) {
+  const source = isPlainObject(scope) ? scope : {}
+  const parts = [`project=${safeRawInline(source.projectId ?? '(none)', 200)}`]
+  for (const [field, label] of [['tenantId', 'tenant'], ['branch', 'branch'], ['taskId', 'task']]) {
+    if (typeof source[field] === 'string' && source[field].trim() !== '') {
+      parts.push(`${label}=${safeRawInline(source[field], 200)}`)
+    }
+  }
+  return parts.join(' · ')
+}
+
+/**
+ * Render one plain-markdown A5 raw baseline document from an oracle fact.
+ *
+ * Deliberately NOT a fact-seed document: no `[[fact:<id>]]` anchor, no
+ * fact-seed envelope, no verification fields and no "this fact is verified"
+ * wording. It is readable ordinary memory that carries the same claim so the
+ * A5 control arm sees the same content class as A4 — without A4's provenance
+ * anchors, which is exactly the variable P3 is about.
+ *
+ * Deterministic: the same fact always renders byte-identical text (no clock),
+ * and every claim/URI/scope value is anchor-defanged before it is embedded.
+ * The document is capped at MAX_RAW_DOC_BYTES.
+ *
+ * @param {{type: string, claim: string, scope: object, evidenceRefs: object[]}} fact
+ *   normalized oracle fact (as returned by `loadOracleFacts`)
+ * @returns {string}
+ */
+export function renderRawFactDocument(fact) {
+  if (!isPlainObject(fact)) throw new TypeError('renderRawFactDocument requires a fact object')
+  if (typeof fact.claim !== 'string') throw new TypeError('renderRawFactDocument requires a claim string')
+  if (!isPlainObject(fact.scope) || typeof fact.scope.projectId !== 'string') {
+    throw new TypeError('renderRawFactDocument requires scope.projectId')
+  }
+  const refs = Array.isArray(fact.evidenceRefs) ? fact.evidenceRefs : []
+  const lines = [
+    `<!-- ${RAW_DOCUMENT_SCHEMA} -->`,
+    '# P3 A5 raw baseline',
+    '',
+    '> unverified raw baseline: synthetic control memory derived from the P3 oracle file.',
+    '> It carries the claim but no registry verification, no provenance anchor and',
+    '> no claim that any evidence was checked. It is not a captured session fact.',
+    '',
+    `- claim: ${safeRawInline(fact.claim, MAX_CLAIM_CHARS)}`,
+    `- type: ${safeRawInline(fact.type, 64)}`,
+    `- scope: ${rawScopeLine(fact.scope)}`,
+    '',
+    '## evidence metadata (recorded, never verified)',
+  ]
+  if (refs.length === 0) {
+    lines.push('- (none recorded)')
+  } else {
+    for (const ref of refs) {
+      if (!isPlainObject(ref)) continue
+      const parts = [`- ${safeRawInline(ref.type, 64)}: ${safeRawInline(ref.uri, 500)}`]
+      if (typeof ref.commitSha === 'string') parts.push(`commit=${safeRawInline(ref.commitSha, 64)}`)
+      if (typeof ref.contentHash === 'string') parts.push(`sha256=${safeRawInline(ref.contentHash.slice(0, 16), 16)}…`)
+      if (typeof ref.result === 'string') parts.push(`recorded-result=${safeRawInline(ref.result, 16)} (not re-run)`)
+      lines.push(parts.join(' · '))
+    }
+  }
+  return clipRawDocument(`${lines.join('\n')}\n`, MAX_RAW_DOC_BYTES)
+}
+
+/**
+ * Build one raw baseline document per oracle fact, with deterministic ids.
+ *
+ * The id is `rawdoc-` + the registry's own `factIdFor()` identity, so the same
+ * oracle always produces the same document ids (repeated runs upsert instead of
+ * appending duplicates). `factIdFor` collision suffixes are allocated in oracle
+ * order, keeping the mapping deterministic even for duplicate claims.
+ *
+ * @param {object[]} facts normalized oracle facts
+ * @returns {Array<{factId: string, documentId: string, content: string, bytes: number}>}
+ */
+export function buildRawDocuments(facts) {
+  if (!Array.isArray(facts)) throw new TypeError('buildRawDocuments requires an array of facts')
+  const taken = new Set()
+  const documents = []
+  for (const fact of facts) {
+    const factId = factIdFor({ type: fact.type, claim: fact.claim, scope: fact.scope }, { taken })
+    taken.add(factId)
+    const content = renderRawFactDocument(fact)
+    documents.push({
+      factId,
+      documentId: `${RAW_DOCUMENT_ID_PREFIX}${factId}`,
+      content,
+      bytes: rawByteLength(content),
+    })
+  }
+  return documents
 }
 
 function clipError(error, limit = 240) {
@@ -525,25 +713,150 @@ function writeReportFile(outPath, report) {
 }
 
 /**
+ * Build (and optionally publish) the A5 synthetic-raw-baseline report.
+ *
+ * Raw mode does not use a fact registry or validators at all: it renders the
+ * oracle's claims as ordinary markdown (no anchors, no verification fields) and
+ * can publish them as the A5 control bank. The seed policy intentionally matches
+ * verified mode: opt-in via `seedBank`, loopback URL only, one `retain` batch
+ * with `async: true`, a multi-project oracle refuses unless explicitly allowed,
+ * dry run plans ids with zero HTTP, and failures are values in the report.
+ *
+ * The report is claim-free like the verified one: it names counts, document
+ * ids, bytes and project ids, never claim text or evidence URIs. In raw mode
+ * `facts` is null (nothing is verified) and the seedable document set is the
+ * `raw` block.
+ *
+ * @param {object} options internal wiring (loaded oracle, seed/retain options, clock)
+ * @returns {Promise<object>} a `p3-report@1` object with `mode: 'raw'`
+ */
+async function runRawProtocol({
+  loaded,
+  seedBank,
+  apiUrl,
+  apiToken,
+  dryRun,
+  retain,
+  clock,
+  allowMultipleProjects,
+}) {
+  const documents = buildRawDocuments(loaded.facts)
+  const projectIds = [...new Set(
+    loaded.facts
+      .map((fact) => (isPlainObject(fact) && isPlainObject(fact.scope) ? fact.scope.projectId : null))
+      .filter((projectId) => typeof projectId === 'string' && projectId.trim() !== '')
+      .map((projectId) => projectId.trim()),
+  )].sort()
+  const bytes = documents.reduce((total, document) => total + document.bytes, 0)
+  const documentIds = documents.map((document) => document.documentId)
+  const requested = typeof seedBank === 'string' && seedBank.trim() !== ''
+  const dryRunFlag = dryRun === true
+  const seed = {
+    requested,
+    dryRun: requested ? dryRunFlag : false,
+    bankId: requested ? seedBank.trim() : null,
+    ok: null,
+    count: 0,
+    documentIds: [],
+    skipped: null,
+    error: null,
+  }
+
+  if (requested) {
+    if (projectIds.length > 1 && allowMultipleProjects !== true) {
+      seed.ok = false
+      seed.error =
+        `oracle facts span ${projectIds.length} project scopes ` +
+        `(${projectIds.slice(0, 5).join(', ')}); pass --allow-multiple-projects to seed them into one bank`
+    } else {
+      const targetUrl = apiUrl === undefined || apiUrl === null || String(apiUrl).trim() === ''
+        ? DEFAULT_API_URL
+        : String(apiUrl).trim()
+      if (!isLoopbackApiUrl(targetUrl)) {
+        seed.ok = false
+        seed.error = `apiUrl must be a loopback URL (127.0.0.1/localhost/[::1]); got ${safeUrlForMessage(targetUrl)}`
+      } else if (documents.length === 0) {
+        // An empty oracle has nothing to publish: a successful no-op, no HTTP.
+        seed.ok = true
+        seed.count = 0
+      } else if (dryRunFlag) {
+        seed.ok = true
+        seed.count = documents.length
+        seed.documentIds = documentIds
+      } else {
+        const retainImpl = typeof retain === 'function' ? retain : retainMemories
+        seed.count = documents.length
+        seed.documentIds = documentIds
+        try {
+          const result = await retainImpl({
+            apiUrl: targetUrl,
+            apiToken,
+            bankId: seed.bankId,
+            items: documents.map((document) => ({
+              content: document.content,
+              document_id: document.documentId,
+            })),
+            async: true,
+            tags: [...P3_RAW_SEED_TAGS],
+            timeoutMs: 10_000,
+          })
+          seed.ok = Boolean(result && result.ok === true)
+          seed.error = seed.ok ? null : clipError(result?.error ?? 'retainMemories failed')
+        } catch (error) {
+          seed.ok = false
+          seed.error = clipError(error)
+        }
+      }
+    }
+  }
+
+  return {
+    schema: P3_REPORT_SCHEMA,
+    generatedAt: nowIso(clock),
+    mode: 'raw',
+    // Raw mode does not consult or validate a repository: the oracle file is the
+    // only input, and the baseline is synthetic rather than commit-pinned.
+    repo: null,
+    headSha: null,
+    // Nothing is verified in raw mode; counts are deliberately null, not zero.
+    facts: null,
+    raw: { total: documents.length, documentIds, bytes },
+    projectIds,
+    seed,
+    caveats: [...P3_RAW_CAVEATS],
+  }
+}
+
+/**
  * Run the whole offline protocol: verify the oracle file, then optionally seed
  * the verified facts into one loopback bank, then build the claim-free report.
  *
  * The seed is opt-in (`seedBank`): without it there is no HTTP at all. With it,
- * only `verified` facts are published (the seed bridge's default status filter),
- * the URL must be loopback, and a multi-project oracle refuses unless
- * `allowMultipleProjects` is explicitly true. Seed failures are reported inside
- * the report (`seed.ok:false`) and also make the CLI exit 1; verification
- * failures (bad file, non-repo) throw instead, because no report is meaningful.
+ * only `verified` facts are published in verified mode (the seed bridge's
+ * default status filter), the URL must be loopback, and a multi-project oracle
+ * refuses unless `allowMultipleProjects` is explicitly true. Seed failures are
+ * reported inside the report (`seed.ok:false`) and also make the CLI exit 1;
+ * verification failures (bad file, non-repo) throw instead, because no report is
+ * meaningful.
  *
- * @param {{factsPath: string, repo?: string, seedBank?: string|null,
- *   apiUrl?: string, apiToken?: string, dryRun?: boolean, outPath?: string,
- *   retain?: Function, now?: number|Date|string, factDir?: string,
+ * `mode:'raw'` skips the registry entirely and builds the A5 synthetic
+ * baseline: one plain markdown document per oracle fact (same claims, no
+ * anchors, no verification) that can be published through the injected retain.
+ * `repo`/`factDir` are unused in raw mode; the oracle file is still validated
+ * with the same strict schema. Reports carry `mode` and (for raw) a `raw`
+ * document/byte block; verified reports carry `raw: null`.
+ *
+ * @param {{factsPath: string, repo?: string, mode?: 'verified'|'raw',
+ *   seedBank?: string|null, apiUrl?: string, apiToken?: string,
+ *   dryRun?: boolean, outPath?: string, retain?: Function,
+ *   now?: number|Date|string, factDir?: string,
  *   allowMultipleProjects?: boolean}} options
  * @returns {Promise<object>} the `p3-report@1` object
  */
 export async function runP3Protocol({
   factsPath,
   repo,
+  mode = 'verified',
   seedBank = null,
   apiUrl,
   apiToken,
@@ -554,14 +867,29 @@ export async function runP3Protocol({
   factDir,
   allowMultipleProjects = false,
 } = {}) {
+  const selectedMode = normalizeMode(mode)
   const loaded = loadOracleFacts({ path: factsPath })
   if (!loaded.ok) {
     const error = new Error(`invalid oracle facts: ${loaded.errors.join('; ')}`)
     error.errors = loaded.errors
     throw error
   }
-  const repoPath = resolve(typeof repo === 'string' && repo.trim() !== '' ? repo.trim() : process.cwd())
   const clock = normalizeNow(now)
+  if (selectedMode === 'raw') {
+    const report = await runRawProtocol({
+      loaded,
+      seedBank,
+      apiUrl,
+      apiToken,
+      dryRun,
+      retain,
+      clock,
+      allowMultipleProjects,
+    })
+    if (typeof outPath === 'string' && outPath.trim() !== '') writeReportFile(outPath, report)
+    return report
+  }
+  const repoPath = resolve(typeof repo === 'string' && repo.trim() !== '' ? repo.trim() : process.cwd())
   const ownsDir = !(typeof factDir === 'string' && factDir.trim() !== '')
   const workDir = ownsDir ? mkdtempSync(join(tmpdir(), 'dsh-p3-protocol-')) : resolve(factDir.trim())
 
@@ -624,9 +952,11 @@ export async function runP3Protocol({
     const report = {
       schema: P3_REPORT_SCHEMA,
       generatedAt: nowIso(clock),
+      mode: 'verified',
       repo: repoPath,
       headSha: verification.headSha,
       facts: { ...verification.counts },
+      raw: null,
       projectIds: [...verification.projectIds],
       seed,
       caveats: [...P3_CAVEATS],
@@ -665,18 +995,32 @@ function safeUrlForMessage(raw) {
  */
 export function formatP3Report(report) {
   const facts = report.facts ?? {}
+  const raw = report.raw ?? null
+  const mode = report.mode === 'raw' ? 'raw' : 'verified'
   const lines = []
-  lines.push('p3 oracle protocol (claim-free; verifies references only)')
-  lines.push(`  repo: ${report.repo} @ ${report.headSha}`)
-  lines.push(
-    `  facts: ${facts.total ?? 0} total · ${facts.verified ?? 0} verified · ` +
-      `${facts.unverified ?? 0} unverified · ${facts.quarantined ?? 0} quarantined · ` +
-      `${facts.invalid ?? 0} invalid · ${facts.duplicate ?? 0} duplicate`,
-  )
+  if (mode === 'raw') {
+    lines.push('p3 oracle protocol (claim-free; raw A5 synthetic baseline, no verification)')
+    lines.push('  mode: raw · repo: not used (synthetic baseline, no commit pinning)')
+    lines.push(`  raw: ${raw ? raw.total : 0} document(s) · ${raw ? raw.bytes : 0} bytes · ` +
+      'no [[fact:]] anchors, no verification claims')
+    lines.push('  facts: not verified (raw mode publishes oracle claims as ordinary memory)')
+  } else {
+    lines.push('p3 oracle protocol (claim-free; verifies references only)')
+    lines.push(`  mode: verified · repo: ${report.repo} @ ${report.headSha}`)
+    lines.push(
+      `  facts: ${facts.total ?? 0} total · ${facts.verified ?? 0} verified · ` +
+        `${facts.unverified ?? 0} unverified · ${facts.quarantined ?? 0} quarantined · ` +
+        `${facts.invalid ?? 0} invalid · ${facts.duplicate ?? 0} duplicate`,
+    )
+  }
   lines.push(`  projects: ${report.projectIds.length > 0 ? report.projectIds.join(', ') : 'none'}`)
   const seed = report.seed ?? {}
   if (!seed.requested) {
-    lines.push('  seed: off (pass --seed-bank to publish verified facts)')
+    lines.push(
+      mode === 'raw'
+        ? '  seed: off (pass --seed-bank to publish the raw A5 baseline)'
+        : '  seed: off (pass --seed-bank to publish verified facts)',
+    )
   } else if (seed.ok !== true) {
     lines.push(`  seed: failed · bank ${seed.bankId ?? '?'} · ${seed.error ?? 'unknown error'}`)
   } else if (seed.dryRun) {
@@ -692,15 +1036,20 @@ export function formatP3Report(report) {
 
 const USAGE = `Usage: node eval/p3.mjs --facts <oracle.json> [options]
 
-Verify a P3 oracle facts file offline in an isolated temp fact registry, and
-optionally seed the verified facts into one loopback Hindsight bank. Produces a
-claim-free p3-report@1 JSON report; no claim/evidence text is printed or stored.
+Build a claim-free P3 setup report from one oracle facts file, offline. In the
+default verified mode the facts are added/promoted in an isolated temp registry
+(A4) and only verified facts can be seeded. In raw mode the same oracle is
+rendered as ordinary markdown for the A5 synthetic baseline: same claims, no
+verification and no [[fact:]] anchors, seeded only when explicitly asked.
 
 Options:
   --facts <file>              oracle facts JSON (p3-oracle-facts@1) (required)
-  --repo <path>               repository used for evidence validation (default cwd)
+  --mode <verified|raw>       verified A4 (default) or raw A5 baseline
+  --repo <path>               repository for verified-mode evidence validation
+                              (default cwd; unused in raw mode)
   --out <file>                write the JSON report to this file
-  --seed-bank <id>            explicitly seed verified facts into this bank
+  --seed-bank <id>            explicitly seed into this bank (verified facts in
+                              verified mode; raw baseline docs in raw mode)
   --api-url <url>             loopback Hindsight URL (default ${DEFAULT_API_URL})
   --api-token <token>         API token for the seed request (never logged)
   --dry-run                   plan the seed (zero HTTP) and report document ids
@@ -709,15 +1058,23 @@ Options:
 
 Without --seed-bank there is no HTTP. Exit 0 when a report is produced (even with
 unverified/quarantined facts, warned on stderr); exit 1 for an invalid oracle,
-a non-repository --repo, a seed failure (including a non-loopback URL or a
-multi-project oracle without --allow-multiple-projects).
+a non-repository --repo (verified mode), or a seed failure (including a
+non-loopback URL or a multi-project oracle without --allow-multiple-projects).
 
-The validators are reference checks, not proof. A verified/seeded oracle is
-setup evidence for A4, not evidence that memory helps: P3 still needs real A4/A5
-runs with frozen banks and the promotion gate.`
+Raw mode is a synthetic controlled baseline, not real captured sessions: the
+documents carry the oracle claims without verification or provenance anchors.
+The validators in verified mode are reference checks, not proof. Neither mode is
+evidence that memory helps; P3 still needs real A4/A5 runs with frozen banks and
+the promotion gate.
+
+Examples:
+  node eval/p3.mjs --facts p3-oracle.json --repo . --out p3-a4.json
+  node eval/p3.mjs --facts p3-oracle.json --mode raw --seed-bank A5 --dry-run
+`
 
 const VALUE_FLAGS = new Map([
   ['--facts', 'facts'],
+  ['--mode', 'mode'],
   ['--repo', 'repo'],
   ['--out', 'out'],
   ['--seed-bank', 'seedBank'],
@@ -734,6 +1091,7 @@ function parseArgs(argv) {
   const parsed = {
     help: false,
     facts: null,
+    mode: null,
     repo: null,
     out: null,
     seedBank: null,
@@ -768,6 +1126,13 @@ function parseArgs(argv) {
   }
   if (!parsed.help) {
     if (!parsed.facts) throw new Error('--facts <oracle.json> is required')
+    if (parsed.mode !== null) {
+      const mode = parsed.mode.trim()
+      if (!P3_MODES.includes(mode)) {
+        throw new Error(`--mode must be one of: ${P3_MODES.join(', ')} (got ${JSON.stringify(parsed.mode)})`)
+      }
+      parsed.mode = mode
+    }
     if ((parsed.apiUrl !== null || parsed.apiToken !== null) && !parsed.seedBank) {
       throw new Error('--api-url/--api-token require --seed-bank (no seed is requested)')
     }
@@ -804,12 +1169,18 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     stdout(`${USAGE}\n`)
     return 0
   }
+  if ((args.mode ?? 'verified') === 'raw' && args.repo) {
+    // Raw mode has no commit-pinned evidence to check, so the oracle file is the
+    // only input. Say so instead of silently ignoring a --repo a user supplied.
+    stderr('p3: warning: --repo is ignored in raw mode (the raw baseline is synthetic)\n')
+  }
 
   let report
   try {
     report = await runP3Protocol({
       factsPath: args.facts,
       repo: args.repo ?? undefined,
+      mode: args.mode ?? 'verified',
       seedBank: args.seedBank,
       apiUrl: args.apiUrl ?? undefined,
       apiToken: args.apiToken ?? undefined,
@@ -823,6 +1194,14 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   }
 
   stdout(`${formatP3Report(report)}\n`)
+  if (report.mode === 'raw') {
+    // A raw A5 seed is synthetic and unverified by design; say so on stderr so a
+    // transcript cannot mistake it for A4 setup or real session facts.
+    stderr(
+      'p3: warning: raw mode writes synthetic A5 baseline documents without verification ' +
+        'or fact anchors; this is not real session data and must not be reported as A4 evidence\n',
+    )
+  }
   const facts = report.facts ?? {}
   const nonVerified =
     (facts.unverified ?? 0) + (facts.quarantined ?? 0) + (facts.invalid ?? 0) + (facts.duplicate ?? 0)

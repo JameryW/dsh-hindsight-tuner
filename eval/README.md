@@ -421,8 +421,17 @@ completed A4/A5 run answers it.
    rather than expecting one filtered run to clean everything.
    `/hindsight facts seed-status` shows the local tracked state. Seed state is
    local bookkeeping, not proof of backend content.
-3. **Build the A5 bank** through the ordinary raw-retain / Git-seed path, with
-   no registry involvement.
+3. **Build the A5 bank** either from real captured session facts through the
+   ordinary raw-retain / Git-seed path (the evidence-grade choice), or — for a
+   controlled synthetic baseline from the same oracle — with
+   `node eval/p3.mjs --mode raw --facts oracle.json --seed-bank A5 --dry-run`
+   then the same command without `--dry-run`. Raw mode publishes every oracle
+   claim as a plain document with **no anchors and no verification**, so the
+   contrast isolates the anchor/verification variable; it is deliberately not
+   a captured session fact and the report carries the
+   `synthetic-raw-baseline` caveat. A4 seeds only verified facts while raw A5
+   seeds all oracle facts by design; keep both banks covering the same project
+   set (the multi-project refusal applies to raw mode too).
 4. **Freeze each bank separately** (`--fingerprint-out` once per bank; never one
    fingerprint for both) and run A4/A5 as separate experiments or with per-arm
    `HINDSIGHT_BANK_ID`. Both arms remain `requires`-gated because the harness

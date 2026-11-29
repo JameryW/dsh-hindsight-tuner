@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.34.0
+
+- **P3 A5 raw baseline + scoped fact inspection** (`eval/p3.mjs`,
+  `lib/memory-lane.js`, `index.js`, `test/p3.mjs`, `test/fact-scope.mjs`): A4 was
+  reproducible from an oracle file but A5 still required hand-built documents,
+  and scoped seeding had no matching read-side inspection. v0.34 adds both:
+  - **Raw mode (`eval/p3.mjs --mode raw`).** The same oracle file drives a
+    synthetic A5 baseline: one plain markdown document per fact (claim, type,
+    scope, evidence metadata, explicit “unverified raw baseline … not a
+    captured session fact” marker) with **no `[[fact:` anchor, no
+    `fact-seed@1` envelope, defanged anchor-like claim/URI text**, deterministic
+    `rawdoc-` ids, and fixed tags `source:raw-facts`, `p3-a5`, `harness:eval`.
+    It seeds in one `retainMemories` batch (`async:true`), supports
+    `--dry-run` with zero HTTP, requires loopback, returns seed failures in the
+    report, applies the same multi-project refusal, and writes an additive
+    `p3-report@1` (`mode`, `raw {total,documentIds,bytes}`, `facts:null`, caveats
+    `synthetic-raw-baseline` + `observational-p3-still-required`); verified mode
+    is unchanged. No temp registry/validators are created in raw mode; `--repo`
+    is ignored with a warning. Reports stay claim-free.
+  - **Scoped inspection.** `hindsight_fact action="list"`/`"get"` accept the
+    exact `scope` object (strict keys/strings, trimmed, empty = no filter);
+    `list` filters via `matchesFactScope` after status/type and reports
+    `Facts (matched/total) · scope …`; an out-of-scope `get` returns
+    `No fact <id> in scope.` without echoing the record.
+    `/hindsight facts list --project <id>` exposes the same filter read-only;
+    list without the flag is unchanged, and no writes/HTTP/journal rows are
+    added.
+  - **Tests/docs.** `test/p3.mjs` grows to 28 checks (raw rendering/no-anchor/
+    defang, deterministic ids incl. duplicate suffix, batch tags/items via
+    injected retain, dry-run zero HTTP, failure, multi-project refusal/allow,
+    report/caveats claim-free, CLI raw dry-run and exit codes, real mock-server
+    raw seed; two CLI mock checks made async to avoid spawn-blocking) and
+    `test/fact-scope.mjs` to 16 (scope filters, trim, empty=all,
+    status/type+scope, zero matches, get mismatch hidden, validation). Both
+    remain in npm test/CI. ARCHITECTURE §22 + 0.34 roadmap, README scoped list +
+    raw P3 notes, eval README A5 raw workflow; config table unchanged. Version
+    0.34.0.
+  - **Honest limits.** Raw mode is a controlled synthetic baseline from the
+    oracle claims (no verification/anchors), **not** a captured A5 session; A4
+    seeds only verified facts while raw A5 seeds all oracle facts by design.
+    Duplicate-claim id suffixes depend on oracle order; a backend transport
+    error string may appear in `seed.error`; scope matching is exact/read-only.
+    Real gated A4/A5 runs with frozen fingerprints and the promotion gate remain
+    required; no retrieval/gate/model default changed.
+
 ## 0.33.0
 
 - **Scope-aware facts: filtered seeding + branch-aware validity**

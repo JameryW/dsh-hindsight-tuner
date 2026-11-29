@@ -483,8 +483,8 @@ hindsight_fact action="add"    fact={type, claim, scope, evidenceRefs:[...]}
 hindsight_fact action="verify" factId="fact-…"     # validators -> verified/quarantined/unverified
 hindsight_fact action="stale"                       # re-check every fact against HEAD (writes)
 hindsight_fact action="seed"  [mode="upsert"|"reconcile"] [dryRun=true]  # publish; reconcile tombstones
-hindsight_fact action="list" | "get" | "invalidate" | "supersede"
-/hindsight facts [list|show <factId>|stale|seed [reconcile|upsert] [--dry-run]|seed-status] [--json]
+hindsight_fact action="list" | "get" | "invalidate" | "supersede"  # list/get accept scope
+/hindsight facts [list [--project <id>]|show <factId>|stale|seed [reconcile|upsert] [--dry-run] [--project <id>]|seed-status] [--json]
 ```
 
 A fact is stored under `<DSH_HOME>/storages/dsh-hindsight-tuner/facts/facts.json`
@@ -563,13 +563,21 @@ fact. It is explicit-only and never runs on a turn:
   out-of-scope or missing tracked documents. `--all-projects` /
   `allProjects: true` remains the explicit whole-registry bypass; if both are
   supplied the filter still applies.
+- **Scoped inspection:** `hindsight_fact action="list"` and `"get"` accept the
+  same `scope` object (and `/hindsight facts list --project <id>` filters by
+  project); the list header reports `matched/total` for the scope-narrowed
+  selection and an out-of-scope `get` returns `No fact <id> in scope.` without
+  echoing the record. The filter is exact-match only and read-only.
 - The bank is still ordinary memory: seeding is not evidence of benefit. The P3
   A4/A5 protocol in [eval/README.md](eval/README.md) explains how to build the
   oracle fact set, seed the A4 bank (dry-run first), prepare A5 from raw session
   facts, freeze two separate fingerprints, and run both arms. The offline
   `eval/p3.mjs` harness validates an oracle JSON file against the repo in an
   isolated temp registry (verified-only seeding, claim-free report) so the A4
-  setup is reproducible before the real gated run.
+  setup is reproducible before the real gated run; its `--mode raw` variant
+  publishes the same oracle claims as unverified, anchor-free documents for a
+  reproducible A5 synthetic baseline (explicitly not real captured session
+  facts).
 
 Delivered memory views now record the real fact ids when recalled blocks carry
 `[[fact:…]]` anchors (plain lines keep their provisional content-hash ids;

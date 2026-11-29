@@ -317,6 +317,7 @@ changing the memory backend.
 | 0.31 | trace retention controls: `decisionTraceSegments` config/env (1..10, default 5), governor writer wiring, read-only trace storage summary in `status` | bounded retention remains; only the segment count is configurable; status observes filesystem metadata, not row content; invalid values fall back to 5 |
 | 0.32 | P3 protocol harness (`eval/p3.mjs`): oracle JSON schema, isolated temp fact registry, verified-only seeding, claim-free report; seed scope guard refuses multi-project registries unless explicitly bypassed | validator checks are reference checks, not P3 benefit; the guard is not a filter; real A4/A5 gated runs still required |
 | 0.33 | scope-aware facts: exact-match `scope` filter for seed/reconcile (`--project`/tool `scope`), deferred removals for out-of-scope or missing trackers, branch-aware validity (`scope.branch` mismatch/detached -> unknown, no writes) | filter is a query, not automatic scope resolution; branch rename/detached yields unknown; no retrieval/gate change |
+| 0.34 | P3 A5 raw baseline (`eval/p3.mjs --mode raw`) and scoped fact inspection (`list/get` scope, `facts list --project`) | raw mode is a synthetic controlled baseline (no anchors/verification, not captured sessions); inspection is read-only exact-match; real gated A4/A5 runs still required |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -952,6 +953,46 @@ retrieval, gate or model behavior changed.
   `unknown` on detached HEAD even if its evidence would otherwise validate;
   unscoped facts are unchanged. No retrieval/governance default changed and no
   gate applies to validity.
+
+## 22. v0.34 P3 A5 raw baseline and scoped fact inspection
+
+A4 (verified facts) is reproducible from an oracle file, but A5 still required
+hand-built raw documents, so the P3 contrast was not reproducible from the same
+source. Scoped seeding existed, but an operator could not inspect which facts
+belong to a scope. v0.34 closes both, without changing any default turn.
+
+- **Raw baseline (`eval/p3.mjs --mode raw`).** The same oracle file drives a
+  second mode: each fact is rendered as a plain markdown document (claim, type,
+  scope, evidence metadata, an explicit “unverified raw baseline … not a
+  captured session fact” marker) with **no `[[fact:` anchor, no `fact-seed@1`
+  envelope, and anchor-like claim/URI text defanged**, then seeded as one
+  `retainMemories` batch with fixed tags `source:raw-facts`, `p3-a5`,
+  `harness:eval`. Document ids are deterministic `rawdoc-` + the registry-derived
+  fact id, so a repeat run upserts; duplicate claims get ordered collision
+  suffixes. No temp registry/validators are created; `--repo` is ignored (with
+  a warning), `--dry-run` plans ids with zero HTTP, loopback is required, seed
+  failures return in the report, and the same multi-project refusal applies. The
+  report keeps `p3-report@1` additively: `mode`, `raw {total, documentIds,
+  bytes}`, `facts:null` in raw mode, and caveats `synthetic-raw-baseline` +
+  `observational-p3-still-required`; verified mode keeps its counts and
+  `verified-only` caveat. Claim/evidence text never enters the report.
+- **Scoped inspection.** `hindsight_fact action="list"`/`"get"` accept the
+  v0.33 exact `scope` object (strict keys/strings, trimmed, empty = no filter)
+  and filter with `matchesFactScope` after status/type filtering. A filtered
+  list header says `Facts (matched/total) · scope <key=value> · path`; an
+  out-of-scope `get` returns `No fact <id> in scope.` without echoing the
+  record. `/hindsight facts list --project <id>` exposes the same filter
+  read-only. No writes, HTTP or journal rows.
+- **Honest limits.** Raw mode is a **synthetic controlled baseline** built from
+  the oracle's claims with verification and anchors removed; it is not a
+  captured A5 session and does not replace one. A4 seeds only verified facts
+  while raw A5 seeds every oracle fact by design — that difference is the P3
+  variable, stated in the report. Deterministic ids depend on oracle order for
+  duplicate-claim collision suffixes; a backend seed error string may appear in
+  `seed.error` (transport text only, never oracle claims). Scope inspection is
+  exact-match and read-only, so it cannot infer a current scope. Real gated
+  A4/A5 runs with frozen fingerprints and the promotion gate remain required;
+  no retrieval, gate or model default changed.
 
 The one-line summary: **Hindsight stores memory, the tuner governs memory,
 Budgeted View improves information per token, and real task A/B runs decide what

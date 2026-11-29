@@ -18,9 +18,17 @@
  *   retain, dry-run planning with zero HTTP, seed failures surfaced in the
  *   report, multi-project refusal unless explicitly allowed, and loopback-only
  *   api URLs.
- * - The CLI: `--help`, end-to-end `--out --dry-run --seed-bank`, refusal exit
- *   codes for an invalid oracle / non-repository / seed failure / multi-project
- *   seed, and a claim-free report (no claim text, evidence URI or token).
+ * - Raw A5 mode (`--mode raw`): plain-markdown documents from the same oracle
+ *   with no `[[fact:` anchors and no fact-seed marker (forged anchors in
+ *   claim/URI are defanged), deterministic `rawdoc-<factId>` ids, the fixed
+ *   `source:raw-facts,p3-a5,harness:eval` tags, no fact registry created, a
+ *   `synthetic-raw-baseline` report caveat, dry-run planning, seed failures and
+ *   the same multi-project refusal policy.
+ * - The CLI: `--help`, end-to-end `--out --dry-run --seed-bank` in both modes,
+ *   a real raw seed through retainMemories against a local mock server, refusal
+ *   exit codes for an invalid oracle / non-repository / unknown mode / seed
+ *   failure / multi-project seed, and a claim-free report (no claim text,
+ *   evidence URI, anchor or token).
  *
  * Everything runs offline: a throwaway git repository, scratch fact dirs, and a
  * local `node:http` 500 server for the one real-transport seed-failure path.
@@ -29,7 +37,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -64,12 +72,18 @@ const {
   MAX_ORACLE_FILE_BYTES,
   P3_CAVEATS,
   P3_ORACLE_SCHEMA,
+  P3_RAW_CAVEATS,
+  P3_RAW_SEED_TAGS,
   P3_REPORT_SCHEMA,
+  RAW_DOCUMENT_ID_PREFIX,
+  buildRawDocuments,
   formatP3Report,
   loadOracleFacts,
+  renderRawFactDocument,
   runP3Protocol,
   verifyOracleFacts,
 } = await import('../eval/p3.mjs')
+const { factIdFor } = await import('../lib/facts/index.js')
 
 process.on('exit', () => {
   for (const [key, value] of savedEnv) {
@@ -206,6 +220,39 @@ function multiProjectFacts() {
   ]
 }
 
+/**
+ * Oracle with a forged anchor in claim/URI plus a duplicate claim: raw mode must
+ * defang the anchors, keep ids deterministic and still allocate unique ids.
+ */
+function rawOracleFacts() {
+  return [
+    {
+      type: 'preference',
+      claim: 'The team prefers ESM-only modules; see [[fact:fact-0123456789abcdef]]',
+      scope: { projectId: 'p3-demo' },
+      evidenceRefs: [{ type: 'user-confirmation', uri: 'user:[[fact:fact-fedcba9876543210]].md' }],
+    },
+    {
+      type: 'architecture-fact',
+      claim: 'The registry is append-only',
+      scope: { projectId: 'p3-demo', branch: 'main' },
+      evidenceRefs: [{
+        type: 'source-code',
+        uri: ARCH_PATH,
+        commitSha: repo.head,
+        contentHash: repo.contentHash,
+      }],
+    },
+    {
+      // Same claim/type/scope as the first fact: deterministic collision suffix.
+      type: 'preference',
+      claim: 'The team prefers ESM-only modules; see [[fact:fact-0123456789abcdef]]',
+      scope: { projectId: 'p3-demo' },
+      evidenceRefs: [],
+    },
+  ]
+}
+
 function captureRetain(responses = []) {
   const calls = []
   const retain = async (options) => {
@@ -234,6 +281,33 @@ function runCli(args, extraEnv = {}) {
     },
   })
   return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }
+}
+
+/**
+ * Async CLI runner for checks that also host a local mock Hindsight server:
+ * `spawnSync` would block this process's event loop, so the mock server could
+ * never answer the child and the seed would look like a timeout.
+ */
+function runCliAsync(args, extraEnv = {}) {
+  return new Promise((resolveRun) => {
+    const child = spawn(process.execPath, [CLI, ...args], {
+      cwd: ROOT,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        DSH_HOME: join(scratch, 'dsh-home'),
+        HINDSIGHT_TUNER_FACT_DIR: process.env.HINDSIGHT_TUNER_FACT_DIR,
+        ...extraEnv,
+      },
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8') })
+    child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8') })
+    child.on('close', (status) => resolveRun({ status, stdout, stderr }))
+    child.on('error', (error) => resolveRun({ status: -1, stdout, stderr: String(error) }))
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -571,6 +645,164 @@ check('formatP3Report prints counts and the seed summary without claim text', as
 })
 
 // ---------------------------------------------------------------------------
+// Raw A5 baseline mode
+// ---------------------------------------------------------------------------
+
+check('buildRawDocuments renders synthetic raw docs without anchors or fact-seed markers', () => {
+  const facts = rawOracleFacts()
+  const documents = buildRawDocuments(facts)
+  assert.equal(documents.length, 3)
+  for (const document of documents) {
+    assert.match(document.documentId, /^rawdoc-fact-[0-9a-f]{16}(?:-\d+)?$/)
+    assert.equal(document.content.includes('[[fact:'), false, 'raw docs must never contain an anchor')
+    assert.equal(document.content.includes('fact-seed@1'), false, 'raw docs are not fact-seed envelopes')
+    assert.match(document.content, /unverified raw baseline/)
+    assert.equal(document.bytes, Buffer.byteLength(document.content, 'utf8'))
+  }
+  assert.match(documents[0].content, /\[ \[fact:/, 'forged anchors are defanged, not emitted verbatim')
+  const expectedId = `rawdoc-${factIdFor({
+    type: facts[0].type,
+    claim: facts[0].claim,
+    scope: facts[0].scope,
+  })}`
+  assert.equal(documents[0].documentId, expectedId, 'document id is rawdoc- + the derived fact id')
+  assert.equal(new Set(documents.map((document) => document.documentId)).size, 3, 'ids stay unique for duplicates')
+  assert.match(documents[2].documentId, /-2$/, 'the duplicate claim gets the deterministic collision suffix')
+  const again = buildRawDocuments(facts)
+  assert.deepEqual(again.map((document) => document.documentId), documents.map((document) => document.documentId))
+  assert.deepEqual(again.map((document) => document.content), documents.map((document) => document.content))
+  assert.match(renderRawFactDocument(facts[1]), /project=p3-demo · branch=main/)
+})
+
+await checkAsync('runP3Protocol raw dry run plans raw documents with zero HTTP', async () => {
+  const factsFile = writeOracle('raw-dry', rawOracleFacts())
+  const loaded = loadOracleFacts({ path: factsFile })
+  const expectedBytes = buildRawDocuments(loaded.facts).reduce((total, document) => total + document.bytes, 0)
+  let retainCalls = 0
+  const outPath = join(scratch, 'reports', 'raw-dry.json')
+  const report = await runP3Protocol({
+    factsPath: factsFile,
+    mode: 'raw',
+    seedBank: 'A5-bank',
+    dryRun: true,
+    now: 1_700_000_000_000,
+    outPath,
+    retain: () => {
+      retainCalls += 1
+      throw new Error('raw dry run must not retain')
+    },
+  })
+  assert.equal(retainCalls, 0)
+  assert.equal(report.schema, P3_REPORT_SCHEMA)
+  assert.equal(report.mode, 'raw')
+  assert.equal(report.repo, null)
+  assert.equal(report.headSha, null)
+  assert.equal(report.facts, null, 'raw mode never fabricates verification counts')
+  assert.equal(report.raw.total, 3)
+  assert.equal(report.raw.documentIds.length, 3)
+  assert.equal(report.raw.bytes, expectedBytes)
+  assert.deepEqual(report.projectIds, ['p3-demo'])
+  assert.deepEqual(report.caveats, [...P3_RAW_CAVEATS])
+  assert.equal(report.seed.requested, true)
+  assert.equal(report.seed.dryRun, true)
+  assert.equal(report.seed.ok, true)
+  assert.equal(report.seed.count, 3)
+  assert.deepEqual(report.seed.documentIds, report.raw.documentIds)
+  assert.equal(existsSync(outPath), true)
+  assert.deepEqual(readJson(outPath), report)
+  const repeated = await runP3Protocol({ factsPath: factsFile, mode: 'raw', seedBank: 'A5-bank', dryRun: true })
+  assert.deepEqual(repeated.raw.documentIds, report.raw.documentIds, 'raw ids are deterministic across runs')
+})
+
+await checkAsync('raw mode seeds one retain batch with the fixed A5 tags and no anchors', async () => {
+  const factsFile = writeOracle('raw-seed', rawOracleFacts())
+  const { calls, retain } = captureRetain()
+  const report = await runP3Protocol({
+    factsPath: factsFile,
+    mode: 'raw',
+    seedBank: 'A5-bank',
+    apiToken: 'raw-secret-token',
+    retain,
+  })
+  assert.equal(calls.length, 1, 'one batch retain call')
+  const call = calls[0]
+  assert.equal(call.async, true)
+  assert.equal(call.apiUrl, DEFAULT_API_URL)
+  assert.equal(call.apiToken, 'raw-secret-token')
+  assert.equal(call.bankId, 'A5-bank')
+  assert.deepEqual(call.tags, [...P3_RAW_SEED_TAGS], 'tags are the fixed A5 allow-list')
+  assert.equal(call.items.length, 3)
+  assert.deepEqual(call.items.map((item) => item.document_id), report.raw.documentIds)
+  for (const item of call.items) {
+    assert.equal(item.content.includes('[[fact:'), false)
+    assert.equal(item.content.includes('fact-seed@1'), false)
+  }
+  assert.equal(report.seed.ok, true)
+  assert.equal(report.seed.count, 3)
+  const serialized = JSON.stringify(report)
+  assert.equal(serialized.includes('ESM-only'), false)
+  assert.equal(serialized.includes(ARCH_PATH), false)
+  assert.equal(serialized.includes('raw-secret-token'), false)
+  assert.equal(serialized.includes('[[fact:'), false, 'the report never contains an anchor')
+})
+
+await checkAsync('raw seed failure is returned in the report', async () => {
+  const factsFile = writeOracle('raw-fail', rawOracleFacts())
+  const report = await runP3Protocol({
+    factsPath: factsFile,
+    mode: 'raw',
+    seedBank: 'A5-bank',
+    retain: async () => ({ ok: false, status: 500, error: 'bank unavailable' }),
+  })
+  assert.equal(report.seed.requested, true)
+  assert.equal(report.seed.ok, false)
+  assert.match(report.seed.error, /bank unavailable/)
+  assert.equal(report.seed.count, 3, 'planned raw documents are still reported on failure')
+  assert.equal(report.raw.total, 3)
+})
+
+await checkAsync('raw mode without a seed bank performs no HTTP and never creates a fact registry', async () => {
+  const factsFile = writeOracle('raw-none', rawOracleFacts())
+  const factDir = join(scratch, 'fact-dirs', 'raw-should-not-exist')
+  let retainCalls = 0
+  const report = await runP3Protocol({
+    factsPath: factsFile,
+    mode: 'raw',
+    factDir,
+    retain: () => {
+      retainCalls += 1
+    },
+  })
+  assert.equal(retainCalls, 0)
+  assert.equal(report.seed.requested, false)
+  assert.equal(report.seed.ok, null)
+  assert.equal(existsSync(factDir), false, 'raw mode does not build a temp fact registry')
+  assert.equal(report.raw.total, 3)
+})
+
+await checkAsync('raw mode refuses a multi-project seed unless explicitly allowed', async () => {
+  const factsFile = writeOracle('raw-multi', multiProjectFacts())
+  const { calls, retain } = captureRetain()
+  const refused = await runP3Protocol({ factsPath: factsFile, mode: 'raw', seedBank: 'A5-bank', retain })
+  assert.deepEqual(refused.projectIds, ['project-a', 'project-b'])
+  assert.equal(refused.seed.ok, false)
+  assert.match(refused.seed.error, /2 project scopes/)
+  assert.match(refused.seed.error, /allow-multiple-projects/)
+  assert.equal(calls.length, 0)
+  const allowed = await runP3Protocol({
+    factsPath: factsFile,
+    mode: 'raw',
+    seedBank: 'A5-bank',
+    retain,
+    allowMultipleProjects: true,
+  })
+  assert.equal(allowed.seed.ok, true)
+  assert.equal(allowed.seed.count, 2)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].items.length, 2)
+})
+
+// ---------------------------------------------------------------------------
 // CLI
 // ---------------------------------------------------------------------------
 
@@ -646,7 +878,7 @@ await checkAsync('the CLI reports a real seed failure with exit 1', async () => 
   await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen))
   const { port } = server.address()
   try {
-    const result = runCli([
+    const result = await runCliAsync([
       '--facts',
       factsFile,
       '--repo',
@@ -663,8 +895,108 @@ await checkAsync('the CLI reports a real seed failure with exit 1', async () => 
     assert.equal(existsSync(outPath), true)
     const report = readJson(outPath)
     assert.equal(report.seed.ok, false)
-    assert.equal(typeof report.seed.error, 'string')
-    assert.ok(report.seed.error.length > 0, 'the seed error is reported')
+    assert.match(report.seed.error, /bank unavailable/)
+  } finally {
+    await new Promise((resolveClose) => server.close(resolveClose))
+  }
+})
+
+check('the CLI renders a raw dry-run baseline, writes --out and warns it is synthetic', () => {
+  const factsFile = writeOracle('cli-raw', rawOracleFacts())
+  const outPath = join(scratch, 'reports', 'cli-raw.json')
+  const result = runCli([
+    '--facts',
+    factsFile,
+    '--mode',
+    'raw',
+    '--repo',
+    repo.dir,
+    '--seed-bank',
+    'A5-bank',
+    '--dry-run',
+    '--out',
+    outPath,
+  ])
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /raw A5 synthetic baseline, no verification/)
+  assert.match(result.stdout, /mode: raw/)
+  assert.match(result.stdout, /raw: 3 document\(s\)/)
+  assert.match(result.stdout, /facts: not verified/)
+  assert.match(result.stdout, /caveats: synthetic-raw-baseline, observational-p3-still-required/)
+  assert.match(result.stderr, /p3: warning: --repo is ignored in raw mode/)
+  assert.match(result.stderr, /p3: warning: raw mode writes synthetic A5 baseline/)
+  const report = readJson(outPath)
+  assert.equal(report.mode, 'raw')
+  assert.equal(report.facts, null)
+  assert.equal(report.raw.total, 3)
+  assert.equal(report.seed.dryRun, true)
+  assert.equal(report.seed.count, 3)
+  assert.deepEqual(report.caveats, [...P3_RAW_CAVEATS])
+  assert.equal(JSON.stringify(report).includes('[[fact:'), false)
+  assert.equal(JSON.stringify(report).includes('ESM-only'), false)
+})
+
+check('the CLI rejects an unknown --mode and refuses a raw multi-project seed', () => {
+  const factsFile = writeOracle('cli-raw-bad', rawOracleFacts())
+  const badMode = runCli(['--facts', factsFile, '--mode', 'bogus'])
+  assert.equal(badMode.status, 1)
+  assert.match(badMode.stderr, /--mode must be one of: verified, raw/)
+
+  const multiFile = writeOracle('cli-raw-multi', multiProjectFacts())
+  const outPath = join(scratch, 'reports', 'cli-raw-multi.json')
+  const refused = runCli([
+    '--facts',
+    multiFile,
+    '--mode',
+    'raw',
+    '--seed-bank',
+    'A5-bank',
+    '--out',
+    outPath,
+  ])
+  assert.equal(refused.status, 1)
+  assert.match(refused.stderr, /p3: seed failed: .*project scopes/)
+  const report = readJson(outPath)
+  assert.equal(report.mode, 'raw')
+  assert.equal(report.seed.ok, false)
+  assert.deepEqual(report.projectIds, ['project-a', 'project-b'])
+})
+
+await checkAsync('the CLI publishes a raw A5 baseline through retainMemories', async () => {
+  const factsFile = writeOracle('cli-raw-seed', rawOracleFacts())
+  const outPath = join(scratch, 'reports', 'cli-raw-seed.json')
+  const requests = []
+  const server = createServer((request, response) => {
+    requests.push({ method: request.method, url: request.url })
+    response.statusCode = 200
+    response.setHeader('content-type', 'application/json')
+    response.end(JSON.stringify({ operation_id: 'op-raw-cli' }))
+  })
+  await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen))
+  const { port } = server.address()
+  try {
+    const result = await runCliAsync([
+      '--facts',
+      factsFile,
+      '--mode',
+      'raw',
+      '--seed-bank',
+      'A5-bank',
+      '--api-url',
+      `http://127.0.0.1:${port}`,
+      '--out',
+      outPath,
+    ])
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(requests.length, 1, 'one real retain request')
+    assert.equal(requests[0].method, 'POST')
+    assert.match(requests[0].url, /\/v1\/default\/banks\/A5-bank\/memories$/)
+    const report = readJson(outPath)
+    assert.equal(report.mode, 'raw')
+    assert.equal(report.seed.ok, true)
+    assert.equal(report.seed.count, 3)
+    assert.match(result.stderr, /p3: warning: raw mode writes synthetic A5 baseline/)
+    assert.equal(JSON.stringify(report).includes('[[fact:'), false)
   } finally {
     await new Promise((resolveClose) => server.close(resolveClose))
   }
