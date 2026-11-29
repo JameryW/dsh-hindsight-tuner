@@ -3103,8 +3103,7 @@ try {
   assert.match(seedCmdCheck.text, /--limit must be an integer 1\.\.500/)
   assert.equal((await command.handler({ rawInput: ' status --limit 5' })).kind, 'error', '--limit rejected on non-seed actions')
 
-  // Long reads get their own deadlines: a turn cannot wait on a full recall, but an
-  // explicit tool call may, and a reflection may take a minute.
+  // Turn-time recall and the explicit recall/reflect tools have separate deadlines.
   const { recallDeadline, reflectToolDeadline } = await import('../lib/memory-lane.js')
   assert.equal(recallDeadline({ injectTimeoutMs: 7000 }, {}), 7000, 'turn-time recall keeps the inject deadline')
   assert.equal(recallDeadline({ injectTimeoutMs: 7000, recallTimeoutMs: 15000 }, {}), 15000, 'recallTimeoutMs raises only the recall path')
@@ -3113,7 +3112,8 @@ try {
   assert.equal(recallDeadline({}, {}, { tool: true }), 60000, 'recall tool has a default deadline')
   assert.equal(reflectToolDeadline({}), 300000, 'reflection gets a synthesis deadline')
   assert.equal(reflectToolDeadline({ reflectTimeoutMs: 20000 }), 20000, 'reflectTimeoutMs configures the tool deadline')
-  const badDeadline = validateConfig({ recallTimeoutMs: 10, recallToolTimeoutMs: 10 })
+  const { validateConfig: validateDeadlineConfig } = await import('../lib/validate.js')
+  const badDeadline = validateDeadlineConfig({ recallTimeoutMs: 10, recallToolTimeoutMs: 10 })
   assert.deepEqual(
     badDeadline.map((issue) => issue.path).sort(),
     ['recallTimeoutMs', 'recallToolTimeoutMs'],
@@ -3245,7 +3245,12 @@ try {
   }
 
   // Upstream client helpers & aborted-signal governor guard.
-  const { resolveRetainScopes, documentIdForTitle } = await import('../lib/client.js')
+  const { resolveRetainScopes, documentIdForTitle, DEFAULT_DAEMON_PROFILE } = await import('../lib/client.js')
+  assert.equal(
+    DEFAULT_DAEMON_PROFILE,
+    'coding-agent',
+    'auto-wake targets upstream hindsight-embed\'s default profile (singular), not the package name',
+  )
   assert.deepEqual(
     resolveRetainScopes(['source:git', 'source:dsh', 'harness:dsh'], 'per_source'),
     [[], ['source:dsh'], ['source:git']],
