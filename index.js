@@ -637,6 +637,60 @@ export function apply(ctx, rawConfig) {
           }
         },
       }), 'hindsight-tuner: GET /api/hindsight-tuner/snapshot')
+      webCtx.effect(() => server.register({
+        kind: 'exact',
+        path: '/api/hindsight-tuner/page',
+        handler: async (req, res) => {
+          if (req.method !== 'GET') {
+            res.statusCode = 405
+            res.setHeader('allow', 'GET')
+            res.end()
+            return
+          }
+          if (rejectUnauthenticated(webCtx, req, res)) return
+          const url = new URL(String(req.url), 'http://localhost')
+          const pageId = url.searchParams.get('id')
+          if (typeof pageId !== 'string' || pageId === '' || pageId.length > 200) {
+            sendJson(res, 400, { ok: false, error: 'a page id is required' })
+            return
+          }
+          const cwd = url.searchParams.get('cwd')
+            || sessionCwd(webCtx, url.searchParams.get('sessionId'))
+            || latestSessionCwd(webCtx)
+            || process.cwd()
+          try {
+            const target = resolveRuntimeTarget(cwd)
+            if (target.server.disabled) {
+              sendJson(res, 200, { ok: false, id: pageId, error: 'Hindsight is disabled for this workspace' })
+              return
+            }
+            const page = await readPage({
+              apiUrl: target.server.apiUrl,
+              apiToken: target.server.token,
+              bankId: target.resolution.bank,
+              pageId,
+              timeoutMs: 5000,
+            })
+            const body = typeof page.content === 'string' ? page.content.slice(0, 20000) : ''
+            sendJson(res, page.ok ? 200 : (page.status === 404 ? 404 : 502), {
+              ok: page.ok,
+              id: page.id || pageId,
+              name: page.name ?? '',
+              description: page.description ?? '',
+              stale: page.isStale === true,
+              body,
+              truncated: typeof page.content === 'string' && page.content.length > body.length,
+              error: page.ok ? null : (page.error ?? 'page unavailable'),
+            })
+          } catch (error) {
+            sendJson(res, 500, {
+              ok: false,
+              id: pageId,
+              error: String(error?.message ?? error).slice(0, 300),
+            })
+          }
+        },
+      }), 'hindsight-tuner: GET /api/hindsight-tuner/page')
     })
   }
 
