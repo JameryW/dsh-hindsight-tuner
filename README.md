@@ -499,7 +499,8 @@ the next DSH restart; the profile keeps its own copy of the row config.
   left-sidebar overview, and a matching right-sidebar panel. The dashboard is
   read-only: daemon health, bank inventory, pending/failed operations, 24-hour
   injection budget usage, memory composition, 7-day growth, recent written
-  documents, recent memories, page freshness, and the last failure. Clicking a
+  documents, recent memories, local LLM/embedding/reranker configuration, page
+  freshness, and the last failure. Clicking a
   page row reads its current Markdown body inline through
   `/api/hindsight-tuner/page`. The panel refreshes every 15 seconds through the
   same-origin `/api/hindsight-tuner/snapshot` route, so the local daemon does not
