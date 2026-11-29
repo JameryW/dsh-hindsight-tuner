@@ -26,6 +26,11 @@
  *   auto-discovery of `report.trace.dir`, and exit-1 refusals for a report with
  *   no sessionId rows, no matching traces, missing/invalid reports and bad
  *   flags.
+ * - `--journal` view integrity: absent => `viewIntegrity: null` and no view
+ *   line; matched/missing/sessionMismatch/unverifiable/duplicate counts and the
+ *   `views verified M/N (...)` line; warnings keep exit 0; an unreadable
+ *   journal exits 1; an empty journal is a valid all-zero cross-check; output is
+ *   deterministic and aggregate-only (never trace/view/session ids).
  *
  * Everything runs offline in a scratch directory; the real user home is never
  * touched and no network is used. Zero dependencies. Run:
@@ -156,6 +161,85 @@ function writeReport(name, rows, extra = {}) {
     rows,
     ...extra,
   })
+}
+
+/** Deterministic version-4 UUID for journal/view fixtures. */
+function uuid(n) {
+  return `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+}
+
+/** One valid tuner-journal `memory_view` row (v0.38 schema). */
+function makeViewRow(overrides = {}) {
+  return {
+    event: 'memory_view',
+    session: 'eval-session-1',
+    viewId: uuid(1),
+    mode: 'full',
+    tokens: 120,
+    hash: '0123456789ab',
+    sequence: 1,
+    ts: '2026-01-02T03:04:05.000Z',
+    ...overrides,
+  }
+}
+
+function writeJournal(name, rows, { raw = null } = {}) {
+  const file = join(scratch, 'journals', `${name}.jsonl`)
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, raw === null ? rows.map((row) => JSON.stringify(row)).join('\n') + '\n' : raw, 'utf8')
+  return file
+}
+
+/**
+ * Trace/report/journal fixture for the view-integrity checks:
+ *   a = matched, b = missing view row, c = recorded under a different session,
+ *   d = no delivered view id (unverifiable). Each trace has a unique session so
+ *   the join succeeds for all four rows.
+ */
+function journalFixture(name, { duplicate = false } = {}) {
+  const sessions = ['eval-journal-a', 'eval-journal-b', 'eval-journal-c', 'eval-journal-d']
+  const views = {
+    a: uuid(11),
+    b: uuid(12),
+    c: uuid(13),
+    d: uuid(14),
+  }
+  const traces = [
+    makeTrace({ sessionId: sessions[0], deliveredViewId: views.a }),
+    makeTrace({ sessionId: sessions[1], deliveredViewId: views.b }),
+    makeTrace({ sessionId: sessions[2], deliveredViewId: views.c }),
+    makeTrace({ sessionId: sessions[3], deliveredViewId: undefined }),
+  ]
+  const traceDir = writeTraceDir(name, { active: traces })
+  const rows = traces.map((trace, index) =>
+    makeRow({ taskId: `t${index + 1}`, sessionId: trace.sessionId, passed: index === 0 }))
+  const reportPath = writeReport(name, rows, { trace: { dir: traceDir } })
+  const viewRows = [
+    makeViewRow({ session: sessions[0], viewId: views.a }),
+    // `c`'s view id exists, but only under `d`'s session -> sessionMismatch.
+    makeViewRow({ session: sessions[3], viewId: views.c }),
+  ]
+  if (duplicate) viewRows.push(makeViewRow({ session: sessions[0], viewId: views.a, sequence: 2 }))
+  const journalPath = writeJournal(name, viewRows)
+  return { sessions, views, traces, traceDir, reportPath, journalPath }
+}
+
+/** Fixture where every loaded trace has an exactly matching journal view row. */
+function matchedJournalFixture(name) {
+  const sessions = ['eval-journal-matched-a', 'eval-journal-matched-b']
+  const views = { a: uuid(21), b: uuid(22) }
+  const traces = [
+    makeTrace({ sessionId: sessions[0], deliveredViewId: views.a }),
+    makeTrace({ sessionId: sessions[1], deliveredViewId: views.b }),
+  ]
+  const traceDir = writeTraceDir(name, { active: traces })
+  const rows = traces.map((trace, index) => makeRow({ taskId: `m${index + 1}`, sessionId: trace.sessionId }))
+  const reportPath = writeReport(name, rows, { trace: { dir: traceDir } })
+  const journalPath = writeJournal(name, [
+    makeViewRow({ session: sessions[0], viewId: views.a }),
+    makeViewRow({ session: sessions[1], viewId: views.b, sequence: 2 }),
+  ])
+  return { sessions, views, traces, traceDir, reportPath, journalPath }
 }
 
 function runCli(args) {
@@ -615,6 +699,7 @@ check('the CLI --help prints usage and exits 0', () => {
   assert.equal(result.status, 0)
   assert.match(result.stdout, /Usage: node eval\/outcomes\.mjs/)
   assert.match(result.stdout, /--traces/)
+  assert.match(result.stdout, /--journal/)
   assert.match(result.stdout, /observational/i)
   const short = runCli(['-h'])
   assert.equal(short.status, 0)
@@ -698,6 +783,139 @@ check('the CLI --out writes the same JSON result and creates parent directories'
   assert.equal(existsSync(outPath), true, 'the --out file is written')
   const written = JSON.parse(readFileSync(outPath, 'utf8'))
   assert.deepEqual(written, JSON.parse(result.stdout), 'the file is the same result as --json')
+})
+
+check('the CLI without --journal keeps viewIntegrity null and prints no view line', () => {
+  const fixture = journalFixture('cli-no-journal')
+  const json = runCli(['--report', fixture.reportPath, '--json'])
+  assert.equal(json.status, 0, json.stderr)
+  const parsed = JSON.parse(json.stdout)
+  assert.equal(Object.prototype.hasOwnProperty.call(parsed, 'viewIntegrity'), true, 'the additive field is stable')
+  assert.equal(parsed.viewIntegrity, null, 'no journal request means no audit')
+  const text = runCli(['--report', fixture.reportPath])
+  assert.equal(text.status, 0, text.stderr)
+  assert.equal(text.stdout.includes('views verified'), false)
+  assert.equal(text.stderr.includes('memory_view'), false)
+  const repeat = runCli(['--report', fixture.reportPath, '--json'])
+  assert.deepEqual(JSON.parse(repeat.stdout), parsed, 'the no-journal result is deterministic')
+})
+
+check('the CLI --journal reports exact matched view coverage and the canonical line', () => {
+  const fixture = matchedJournalFixture('cli-journal-matched')
+  const json = runCli(['--report', fixture.reportPath, '--journal', fixture.journalPath, '--json'])
+  assert.equal(json.status, 0, json.stderr)
+  const parsed = JSON.parse(json.stdout)
+  assert.deepEqual(parsed.viewIntegrity, {
+    checked: 2,
+    matched: 2,
+    missing: 0,
+    sessionMismatch: 0,
+    unverifiable: 0,
+    duplicateViews: 0,
+  })
+  assert.equal(json.stderr.includes('memory_view'), false, 'a clean match warns about nothing')
+  const text = runCli(['--report', fixture.reportPath, '--journal', fixture.journalPath])
+  assert.equal(text.status, 0, text.stderr)
+  assert.match(text.stdout, /views verified 2\/2 \(missing 0, session mismatch 0, unverifiable 0\)/)
+  for (const leaked of [...Object.values(fixture.views), ...fixture.sessions, ...fixture.traces.map((trace) => trace.traceId)]) {
+    assert.equal(text.stdout.includes(leaked), false, 'text output is aggregate-only')
+    assert.equal(text.stderr.includes(leaked), false, 'stderr warnings are aggregate-only')
+    assert.equal(json.stdout.includes(leaked), false, 'JSON output is aggregate-only')
+  }
+})
+
+check('the CLI --journal counts missing views and session mismatches, warns, and keeps exit 0', () => {
+  const fixture = journalFixture('cli-journal-mixed')
+  const json = runCli(['--report', fixture.reportPath, '--journal', fixture.journalPath, '--json'])
+  assert.equal(json.status, 0, json.stderr)
+  const parsed = JSON.parse(json.stdout)
+  assert.deepEqual(parsed.viewIntegrity, {
+    checked: 4,
+    matched: 1,
+    missing: 1,
+    sessionMismatch: 1,
+    unverifiable: 1,
+    duplicateViews: 0,
+  })
+  assert.match(json.stderr, /outcomes: warning: 1 trace\(s\) have no matching memory_view journal row/)
+  assert.match(json.stderr, /outcomes: warning: 1 trace\(s\) name a view recorded under a different session/)
+  const text = runCli(['--report', fixture.reportPath, '--journal', fixture.journalPath])
+  assert.equal(text.status, 0, text.stderr)
+  assert.match(text.stdout, /views verified 1\/4 \(missing 1, session mismatch 1, unverifiable 1\)/)
+})
+
+check('the CLI --journal counts duplicate view rows for a matched trace', () => {
+  const fixture = journalFixture('cli-journal-duplicate', { duplicate: true })
+  const json = runCli(['--report', fixture.reportPath, '--journal', fixture.journalPath, '--json'])
+  assert.equal(json.status, 0, json.stderr)
+  const parsed = JSON.parse(json.stdout)
+  assert.equal(parsed.viewIntegrity.matched, 1)
+  assert.equal(parsed.viewIntegrity.missing, 1)
+  assert.equal(parsed.viewIntegrity.duplicateViews, 1)
+  assert.match(json.stderr, /outcomes: warning: 1 trace\(s\) match more than one memory_view row/)
+  const text = runCli(['--report', fixture.reportPath, '--journal', fixture.journalPath])
+  assert.equal(text.status, 0, text.stderr)
+  assert.match(text.stdout, /views verified 1\/4 \(missing 1, session mismatch 1, unverifiable 1\) · duplicate views 1/)
+})
+
+check('the CLI exits 1 with an actionable message for an unreadable --journal', () => {
+  const fixture = journalFixture('cli-journal-bad')
+  const missingJournal = join(scratch, 'journals', 'not-there.jsonl')
+  const result = runCli(['--report', fixture.reportPath, '--journal', missingJournal])
+  assert.equal(result.status, 1)
+  assert.equal(result.stdout, '')
+  assert.match(result.stderr, /outcomes: could not read --journal/)
+  assert.match(result.stderr, /journal not found/)
+  assert.match(result.stderr, /may be disabled, rotated, or never written/)
+})
+
+check('the CLI treats an empty journal as a valid empty cross-check', () => {
+  const fixture = journalFixture('cli-journal-empty')
+  const emptyJournal = writeJournal('cli-journal-empty', [], { raw: '' })
+  const json = runCli(['--report', fixture.reportPath, '--journal', emptyJournal, '--json'])
+  assert.equal(json.status, 0, json.stderr)
+  const parsed = JSON.parse(json.stdout)
+  assert.deepEqual(parsed.viewIntegrity, {
+    checked: 0,
+    matched: 0,
+    missing: 0,
+    sessionMismatch: 0,
+    unverifiable: 0,
+    duplicateViews: 0,
+  })
+  assert.match(json.stderr, /0 memory_view rows/)
+  const text = runCli(['--report', fixture.reportPath, '--journal', emptyJournal])
+  assert.equal(text.status, 0, text.stderr)
+  assert.match(text.stdout, /views verified 0\/0 \(missing 0, session mismatch 0, unverifiable 0\)/)
+})
+
+check('the CLI --journal view integrity is deterministic and aggregate-only', () => {
+  const fixture = journalFixture('cli-journal-determinism', { duplicate: true })
+  const first = runCli(['--report', fixture.reportPath, '--journal', fixture.journalPath, '--json'])
+  const second = runCli(['--report', fixture.reportPath, '--journal', fixture.journalPath, '--json'])
+  assert.equal(first.status, 0, first.stderr)
+  assert.equal(second.status, 0, second.stderr)
+  const parsed = JSON.parse(first.stdout)
+  assert.deepEqual(Object.keys(parsed.viewIntegrity).sort(), [
+    'checked',
+    'duplicateViews',
+    'matched',
+    'missing',
+    'sessionMismatch',
+    'unverifiable',
+  ])
+  assert.deepEqual(JSON.parse(second.stdout), parsed, 'deterministic JSON across runs')
+})
+
+check('the CLI with --journal still refuses a report with no sessionId rows cleanly', () => {
+  const fixture = journalFixture('cli-journal-no-session')
+  const reportPath = writeReport('cli-journal-no-session', [makeRow({ sessionId: undefined })], {
+    trace: { dir: fixture.traceDir },
+  })
+  const result = runCli(['--report', reportPath, '--journal', fixture.journalPath])
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /no attempt rows carry a sessionId/)
+  assert.equal(result.stderr.includes('TypeError'), false, 'no crash traceback')
 })
 
 check('the CLI auto-discovers report.trace.dir when --traces is omitted', () => {

@@ -321,6 +321,7 @@ changing the memory backend.
 | 0.35 | fact-registry headroom & scope stats: claim-free `fact-stats@1` reporting, `hindsight_fact stats`, `/hindsight facts stats [--json]`, additive `status.facts` line | aggregates from local registry/seed-state files only, not backend truth; no automatic pruning; terminal facts still consume capacity; near-limit is advisory |
 | 0.36 | claim-bound artifact evidence: runtime-trace/formal-proof strict JSON envelopes + validators, `scripts/record-artifact.mjs` recorder, promotion policy now executable for experience/decision | self-asserted artifacts; proves hash/schema/claim binding/recorded pass only — no execution, replay, semantic proof or commit pinning; no gate/retrieval change |
 | 0.37 | terminal-fact pruning: `fact-prune-plan@1` planner, registry `prune()` (dry-run default, chain-safe, one revision/event per removal), `hindsight_fact prune` + `/hindsight facts prune [--days N] [--confirm]` | destructive but explicit-confirm; terminal statuses only; supersedes chains protected; seed documents/seed-state not cleaned (reconcile separately); no automatic schedule |
+| 0.38 | evidence integrity: `trace-view-audit@1` cross-checks decision traces' `deliveredViewId`/session against governor `memory_view` journal rows; `eval/outcomes.mjs --journal` adds additive `viewIntegrity` coverage | compares two local record-only sources; match is not backend delivery proof; missing can mean journal disabled/rotated/unflushed, not tampering; bounded tail window; no ids/content; no gate change |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1134,6 +1135,49 @@ defaults; it does not prune automatically and does not touch memory context.
   `statuses` list falls back to both terminal statuses. Pruning does not
   validate that a terminal status was correct and does not affect retrieval,
   gates or model defaults.
+
+## 26. v0.38 trace ↔ view-journal evidence integrity
+
+Decision traces identify a delivered view, but the offline outcome join only
+checked that a trace existed: it never verified that the governor's journal
+recorded delivering that view. v0.38 adds a bounded, read-only cross-check so a
+P1/P2 join can report whether its trace evidence is corroborated at the record
+level.
+
+- **Journal source (`lib/observability/trace-audit.js`).** The governor writes
+  one `memory_view` row per governed turn
+  (`{event:'memory_view', session, viewId, mode, tokens, hash:<prefix>,
+  sequence, ts}`). `readMemoryViewRows()` tail-reads one journal (newest ≤5000
+  lines / ≤1 MB, ≤10 errors), drops a torn head line, skips malformed/foreign
+  rows with bounded errors, strictly validates `session`/UUID `viewId`/`mode`
+  (`full|delta|reentry`)/non-negative `tokens`/hex `hash`/`sequence`/ISO `ts`,
+  and returns normalized rows. It never copies content-like keys, never writes
+  and never throws; a missing/unreadable journal is an actionable `ok:false`.
+- **Cross-check (`trace-view-audit@1`).** `auditTracesAgainstViews()` classifies
+  every loaded trace: no `deliveredViewId`/invalid id → `unverifiable`; exact
+  `viewId`+`sessionId` → `matched` (extra identical rows flag
+  `duplicateViews`); the view id recorded only under another session →
+  `sessionMismatch`; absent from the inspected tail → `missing`. Counters cover
+  all traces; `details` (ids only) is capped at 200. `formatTraceAudit()` prints
+  aggregate counts.
+- **Outcome integration.** `eval/outcomes.mjs --journal <path>` audits the
+  traces actually loaded for the join and adds additive
+  `viewIntegrity {checked,matched,missing,sessionMismatch,unverifiable,
+  duplicateViews}`, a `views verified M/N (missing X, session mismatch Y,
+  unverifiable Z)` line and aggregate-only stderr warnings. Omitting the flag
+  keeps previous text output and adds `viewIntegrity:null`. A bad/missing
+  journal path exits 1 (the requested check cannot run); an empty journal is a
+  valid `0/0` with a warning and exit 0. No trace/view ids or content are
+  printed.
+- **Honest limits.** This compares **two local record-only sources** written by
+  the same process: a match means the plugin journaled that session+view, not
+  that the backend delivered it or the model used it, so it cannot prove
+  delivery. `missing`/`sessionMismatch` are not tampering evidence — journaling
+  can be disabled, rotated past the inspected tail, or unflushed at process
+  exit. Coverage is tail-relative and one-file only (no rotated-segment
+  concatenation), `duplicateViews` counts traces whose view id appeared more
+  than once (not double delivery), and the audit does not change
+  `counterfactual:false` or any gate/model default.
 
 The one-line summary: **Hindsight stores memory, the tuner governs memory,
 Budgeted View improves information per token, and real task A/B runs decide what

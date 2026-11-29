@@ -300,7 +300,21 @@ unlocks); a plan lists every arm's `hint`/`requires`.
      never fail a run and are counted instead. Session ids include a random
      suffix, so two attempts cannot collide in the same millisecond.
   2. Join offline:
-     `node eval/outcomes.mjs --report experiments/p1.json [--traces experiments/p1-traces] [--json] [--out outcomes.json]`.
+     `node eval/outcomes.mjs --report experiments/p1.json [--traces experiments/p1-traces] [--journal <tuner.jsonl>] [--json] [--out outcomes.json]`.
+     With `--journal`, the loaded traces are audited against the governor's
+     `memory_view` rows and the output adds a `viewIntegrity` block
+     (`checked/matched/missing/sessionMismatch/unverifiable/duplicateViews`) plus
+     a `views verified M/N` line. This cross-checks **two record-only local
+     sources**: a match means the plugin journaled a `memory_view` row for that
+     session+view id, not that the model received or used it. Missing rows are
+     **not tampering evidence** — journaling can be disabled
+     (`HINDSIGHT_TUNER_DECISION_TRACE=0`), rotated past the inspected tail, or
+     unflushed. A missing/unreadable `--journal` exits 1 (the promise to check
+     could not run); an existing journal with zero `memory_view` rows reports
+     `0/0` with a warning and exit 0. The journal reader is a bounded tail
+     (newest ≤5000 rows / ≤1 MB), so coverage is tail-relative, and
+     `duplicateViews` is a journal-duplication signal, not proof of double
+     delivery. Output stays aggregate-only.
      The writer keeps the active `decisions.jsonl` plus up to five rotated
      segments (`.1`…`.5`, ~1 MB each, ~5 MB total by default); the loader reads
      bounded segments (`.1`…`.9`, 1 MB/segment, 10 MB overall, newest window

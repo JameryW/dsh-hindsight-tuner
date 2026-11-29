@@ -64,6 +64,7 @@ jobs:
       - name: Eval trace capture and outcome join
         run: |
           node test/trace-capture.mjs
+          node test/trace-audit.mjs
           node test/outcomes.mjs
       - name: Strict memory snapshot and durable retain outbox
         run: |

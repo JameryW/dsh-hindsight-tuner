@@ -1,6 +1,6 @@
 {
   "name": "@jameryw/dsh-hindsight-tuner",
-  "version": "0.37.0",
+  "version": "0.38.0",
   "private": true,
   "type": "module",
   "description": "Self-contained Hindsight project memory engine, token-budgeted governor, and diagnostics for DeepSeek Harness",
@@ -9,7 +9,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node test/scenario.mjs && node test/view.mjs && node test/cluster-preflight.mjs && node test/governance.mjs && node test/global-pref.mjs && node test/config-docs.mjs && node test/contracts.mjs && node test/retrieval.mjs && node test/observability.mjs && node test/facts.mjs && node test/validators.mjs && node test/artifact-validators.mjs && node test/artifact-recorder.mjs && node test/utility-view.mjs && node test/status-insights.mjs && node test/status-trace.mjs && node test/fact-seed.mjs && node test/fact-link.mjs && node test/fact-reconcile.mjs && node test/fact-scope.mjs && node test/fact-seed-scope.mjs && node test/fact-branch.mjs && node test/fact-stats.mjs && node test/fact-prune.mjs && node test/status-facts.mjs && node test/p3.mjs && node test/trace-capture.mjs && node test/outcomes.mjs && node test/snapshot.mjs && node test/reliability.mjs && node test/smoke.mjs && node test/integration.mjs && node test/isolation.mjs && node test/surface.mjs && node test/fixes.mjs && node eval/selftest.mjs && node eval/ab.mjs --tasks eval/tasks.example.json --arms A3,A0 --primary A3:A0 --dry-run && node eval/gates.selftest.mjs",
+    "test": "node test/scenario.mjs && node test/view.mjs && node test/cluster-preflight.mjs && node test/governance.mjs && node test/global-pref.mjs && node test/config-docs.mjs && node test/contracts.mjs && node test/retrieval.mjs && node test/observability.mjs && node test/facts.mjs && node test/validators.mjs && node test/artifact-validators.mjs && node test/artifact-recorder.mjs && node test/utility-view.mjs && node test/status-insights.mjs && node test/status-trace.mjs && node test/trace-audit.mjs && node test/fact-seed.mjs && node test/fact-link.mjs && node test/fact-reconcile.mjs && node test/fact-scope.mjs && node test/fact-seed-scope.mjs && node test/fact-branch.mjs && node test/fact-stats.mjs && node test/fact-prune.mjs && node test/status-facts.mjs && node test/p3.mjs && node test/trace-capture.mjs && node test/outcomes.mjs && node test/snapshot.mjs && node test/reliability.mjs && node test/smoke.mjs && node test/integration.mjs && node test/isolation.mjs && node test/surface.mjs && node test/fixes.mjs && node eval/selftest.mjs && node eval/ab.mjs --tasks eval/tasks.example.json --arms A3,A0 --primary A3:A0 --dry-run && node eval/gates.selftest.mjs",
     "eval": "node eval/ab.mjs",
     "verify": "node scripts/verify-live.mjs",
     "docs:check": "node scripts/check-config-docs.mjs",

@@ -781,6 +781,9 @@ node eval/ab.mjs --tasks tasks.json --arms A3-V,A3-T --primary A3-V:A3-T \
 
 node eval/outcomes.mjs --report experiments/p2.json        # auto-finds report.trace.dir
 node eval/outcomes.mjs --report experiments/p2.json --json --out experiments/p2-outcomes.json
+# optional cross-check against the governor journal's memory_view rows:
+node eval/outcomes.mjs --report experiments/p2.json \
+  --journal "$DSH_HOME/storages/dsh-hindsight-tuner/tuner.jsonl" --json
 ```
 
 The join attributes a row only when its session has exactly one trace; duplicate
@@ -794,8 +797,14 @@ evidence evicted first), and the loader reads a bounded older window, reporting
 than silently shrinking the join). `status` shows the store as one read-only
 line (`trace N segment(s) · X KB (max M) · <dir>`) and `status --json` carries
 the same block; it reports filesystem size/segment facts only, never trace row
-content. Output groups success, attempts, tokens, cost and duration by arm ×
-action, but it is **descriptive only**: with propensity fixed at 1 and no
+content. With `--journal <tuner.jsonl>`, the outcome join also cross-checks each
+loaded trace's `deliveredViewId` against a recorded `memory_view` row and adds
+`viewIntegrity` plus a `views verified M/N (missing X, session mismatch Y,
+unverifiable Z)` line; warnings stay aggregate-only. This compares two local
+record-only sources: a match is not backend proof of delivery, and a missing row
+can mean the journal is disabled, rotated past the inspected tail, or unflushed
+— it is coverage, not tampering evidence. Output groups success, attempts,
+tokens, cost and duration by arm × action, but it is **descriptive only**: with propensity fixed at 1 and no
 randomized assignment it cannot identify off-policy/causal effects, it is not a
 promotion gate, and the output says `counterfactual:false`. Capture works only
 for the in-process openai-compatible preset — the default `claude` CLI emits no

@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.38.0
+
+- **Trace ↔ view-journal evidence integrity** (`lib/observability/trace-audit.js`
+  new, `eval/outcomes.mjs`, `test/trace-audit.mjs`, `test/outcomes.mjs`): a
+  decision trace names a `deliveredViewId`, but the offline join only checked
+  that a trace existed — it never verified the governor journal recorded
+  delivering that view. v0.38 adds a bounded, read-only cross-check:
+  - **Journal reader.** `readMemoryViewRows()` tail-reads one tuner journal
+    (newest ≤5000 lines / ≤1 MB, ≤10 errors), skips torn/malformed/foreign rows
+    with bounded errors and strictly normalizes `memory_view` rows
+    (`session`, UUID `viewId`, mode `full|delta|reentry`, non-negative `tokens`,
+    hex `hash` prefix, `sequence`, ISO `ts`). It drops content-like fields,
+    never writes and never throws; a missing/unreadable journal is an
+    actionable `ok:false`.
+  - **Cross-check.** `trace-view-audit@1` classifies loaded traces: no/invalid
+    `deliveredViewId` → `unverifiable`; exact `viewId`+`sessionId` → `matched`
+    (duplicates flagged); view id recorded only under another session →
+    `sessionMismatch`; absent from the inspected tail → `missing`. Counters
+    cover all traces, id-only details are capped at 200, and
+    `formatTraceAudit()` prints aggregate counts.
+  - **Outcomes flag.** `eval/outcomes.mjs --journal <tuner.jsonl>` audits the
+    traces actually used for the join and adds
+    `viewIntegrity {checked,matched,missing,sessionMismatch,unverifiable,
+    duplicateViews}` plus a `views verified M/N (...)` line and aggregate-only
+    stderr warnings; omitting the flag keeps prior text output and adds
+    `viewIntegrity:null`. A bad/missing journal exits 1; an existing journal with
+    no `memory_view` rows reports a valid `0/0` with a warning and exit 0. No
+    ids/content are printed.
+  - **Tests/docs.** `test/trace-audit.mjs` (14 checks: missing/unreadable,
+    torn/malformed/foreign/invalid filtering, normalization/no content leakage,
+    line/byte bounds, default path under scratch DSH_HOME, matched/unverifiable/
+    missing/sessionMismatch/duplicate, bounded details/errors, non-array
+    robustness, determinism/input immutability, exact formatter, no writes) and
+    8 new outcomes checks (37 total: no-flag null and unchanged output, exact
+    matched counts/text and no ids, missing+mismatch warnings/exit0, duplicate
+    semantics, unreadable exit1, empty 0/0, deterministic six-key JSON,
+    session-less report clean refusal) join npm test/CI. README/eval README
+    audit docs, ARCHITECTURE §26 + 0.38 roadmap; version 0.38.0.
+  - **Honest limits.** The audit compares two local record-only sources: a
+    match is not proof the backend delivered or the model used the view.
+    Missing/sessionMismatch can mean journaling disabled, rotated past the
+    inspected tail, or unflushed — never treated as tampering. Coverage is
+    tail-relative to one file (no rotated-segment concatenation),
+    `duplicateViews` is a journal-duplication signal, and
+    `counterfactual:false`/gates/model defaults are unchanged.
+
 ## 0.37.0
 
 - **Terminal-fact pruning** (`lib/facts/pruning.js` new, `lib/facts/registry.js`,

@@ -49,11 +49,19 @@
  *
  * ── CLI ─────────────────────────────────────────────────────────────────────
  *   node eval/outcomes.mjs --report <report.json> [--traces <dir|file>]
+ *                          [--journal <tuner.jsonl>]
  *                          [--out outcomes.json] [--json] [--limit N] [--help]
  * `--traces` defaults to `report.trace.dir` when the report (written by
  * `eval/ab.mjs --trace-dir ...`) records it. Exit 0 on a successful join,
  * 1 with an actionable message for missing/unreadable inputs, a report without
  * session-bearing rows, or a report whose sessions match no trace.
+ *
+ * `--journal` is an optional read-only integrity cross-check: the loaded decision
+ * traces are compared against the recorded `memory_view` rows in the tuner
+ * journal (`lib/observability/trace-audit.js`). It adds aggregate coverage
+ * (`viewIntegrity`) only. It compares two local record-only sources; a missing
+ * view row can mean the journal was disabled, rotated, or not flushed — never
+ * proof of tampering, and a match is not backend proof of delivery.
  *
  * Zero-dependency ESM; all functions except `main` are pure (no console, no
  * writes; only the CLI writes the optional --out file).
@@ -63,6 +71,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, rea
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { validateDecisionTrace } from '../lib/observability/trace.js'
+import { auditTracesAgainstViews, readMemoryViewRows } from '../lib/observability/trace-audit.js'
 
 /** Schema tag carried by the JSON output. */
 export const OUTCOMES_SCHEMA = 'dsh-hindsight-tuner/outcomes@1'
@@ -654,6 +663,80 @@ export function summarizeOutcomes({ rows, joined, byView = false, coverage = nul
 }
 
 /**
+ * Cross-check the loaded decision traces against recorded memory-view journal
+ * rows (optional `--journal`).
+ *
+ * Read-only: the journal reader tails the file with its own row/byte bounds and
+ * keeps only validated `memory_view` rows; this helper then asks it to classify
+ * each loaded trace as matched / missing / sessionMismatch / unverifiable and to
+ * count duplicate view rows. Only aggregate counts are returned and warned on,
+ * never trace/view/session ids or journal text.
+ *
+ * A supplied journal that cannot be read is an actionable CLI error (the flag
+ * promised a cross-check that could not run). A readable journal with zero
+ * `memory_view` rows is reported as an empty audit (`0/0`) with a warning: the
+ * journal is legitimate local bookkeeping that may be disabled or rotated, so an
+ * empty file is not proof of anything and must not be dressed up as coverage.
+ *
+ * @param {{traces: object[], journalPath: string, warn: Function}} options
+ * @returns {{checked: number, matched: number, missing: number,
+ *   sessionMismatch: number, unverifiable: number, duplicateViews: number}}
+ */
+function auditViewIntegrity({ traces, journalPath, warn }) {
+  const journal = readMemoryViewRows({ path: journalPath })
+  if (!journal.ok) {
+    const detail = journal.errors.length > 0 ? journal.errors.join('; ') : 'journal is not readable'
+    throw new Error(
+      `could not read --journal ${resolve(journalPath)}: ${detail} ` +
+        '(the tuner journal may be disabled, rotated, or never written)',
+    )
+  }
+  const zero = {
+    checked: 0,
+    matched: 0,
+    missing: 0,
+    sessionMismatch: 0,
+    unverifiable: 0,
+    duplicateViews: 0,
+  }
+  if (journal.rows.length === 0) {
+    warn(
+      'the journal loaded but contains 0 memory_view rows; the trace↔view cross-check has ' +
+        'nothing to compare (journal may be disabled, rotated, or not flushed)',
+    )
+    return zero
+  }
+  const audit = auditTracesAgainstViews({ traces, viewRows: journal.rows })
+  const viewIntegrity = {
+    checked: audit.checked,
+    matched: audit.matched,
+    missing: audit.missing,
+    sessionMismatch: audit.sessionMismatch,
+    unverifiable: audit.unverifiable,
+    duplicateViews: audit.duplicateViews,
+  }
+  if (viewIntegrity.missing > 0) {
+    warn(
+      `${viewIntegrity.missing} trace(s) have no matching memory_view journal row ` +
+        '(journal may be disabled, rotated, or not flushed; this is coverage, not tampering evidence)',
+    )
+  }
+  if (viewIntegrity.sessionMismatch > 0) {
+    warn(
+      `${viewIntegrity.sessionMismatch} trace(s) name a view recorded under a different session ` +
+        '(journal may be rotated/truncated; this is coverage, not tampering evidence)',
+    )
+  }
+  if (viewIntegrity.duplicateViews > 0) {
+    warn(
+      `${viewIntegrity.duplicateViews} trace(s) match more than one memory_view row ` +
+        '(duplicate view ids in the journal tail)',
+    )
+  }
+  return viewIntegrity
+}
+
+/**
  * Render the human-readable outcome table (deterministic, platform-independent).
  *
  * The text always states the observational caveats and `counterfactual: false`
@@ -679,6 +762,13 @@ export function formatOutcomesText(result) {
     `  traces: ${result.traces.path} (${result.traces.loaded} trace(s) loaded, ` +
       `${result.traces.skipped} skipped${segmentText})`,
   )
+  if (result.viewIntegrity) {
+    const views = result.viewIntegrity
+    let viewLine = `  views verified ${views.matched}/${views.checked} (missing ${views.missing}, ` +
+      `session mismatch ${views.sessionMismatch}, unverifiable ${views.unverifiable})`
+    if (views.duplicateViews > 0) viewLine += ` · duplicate views ${views.duplicateViews}`
+    lines.push(viewLine)
+  }
   lines.push(
     `  join: ${result.join.joined} joined · ${result.join.ambiguities} ambiguous · ` +
       `${result.join.unjoined} without sessionId · ${result.join.missingTraces} missing trace(s)`,
@@ -736,13 +826,20 @@ Options:
   --report <file>   eval report written by \`eval/ab.mjs --report\` (required)
   --traces <path>   trace directory (decisions.jsonl + rotated .1 ... .9) or one
                     JSONL file; defaults to the report's trace.dir metadata
+  --journal <path>  optional tuner journal (tuner.jsonl) to cross-check loaded
+                    decision traces against recorded memory_view rows; adds
+                    aggregate viewIntegrity coverage only (read-only)
   --out <file>      write the JSON result to this file
   --json            print the JSON result instead of the text table
   --limit <n>       newest N valid traces to read (default ${DEFAULT_TRACE_LIMIT})
   --help, -h        show this help
 
-Exit codes: 0 = joined and summarized; 1 = unreadable/invalid inputs, a report
-without session-bearing rows, or a report whose sessions match no trace.
+Exit codes: 0 = joined and summarized (with any view-integrity warnings); 1 =
+unreadable/invalid inputs (including an unreadable --journal), a report without
+session-bearing rows, or a report whose sessions match no trace. The --journal
+cross-check compares two local record-only sources: a missing/mismatched view
+row can mean the journal was disabled, rotated, or not flushed, and a match is
+not backend proof of delivery.
 
 Capture traces for an eval run with:
   node eval/ab.mjs --tasks <tasks.json> --arms <arms> --primary A:B \\
@@ -752,6 +849,7 @@ Capture traces for an eval run with:
 const VALUE_FLAGS = new Map([
   ['--report', 'report'],
   ['--traces', 'traces'],
+  ['--journal', 'journal'],
   ['--out', 'out'],
   ['--limit', 'limit'],
 ])
@@ -761,7 +859,7 @@ const VALUE_FLAGS = new Map([
  * caller prints it with the usage hint and exits 1.
  */
 function parseArgs(argv) {
-  const parsed = { help: false, report: null, traces: null, out: null, json: false, limit: undefined }
+  const parsed = { help: false, report: null, traces: null, journal: null, out: null, json: false, limit: undefined }
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]
     if (arg === '--help' || arg === '-h') {
@@ -837,21 +935,20 @@ function writeOutFile(outPath, result) {
  * Join one report to one trace source and build the CLI result object.
  * Pure except for reading the inputs; returns the object printed/`--out` written.
  *
- * @param {{reportPath: string, tracesPath: string|null, limit: number,
- *   io?: {warn: Function}}} options
+ * @param {{reportPath: string, tracesPath: string|null,
+ *   journalPath?: string|null, limit: number, io?: {warn: Function}}} options
  */
-function runJoin({ reportPath, tracesPath, limit, io = {} }) {
+function runJoin({ reportPath, tracesPath, journalPath = null, limit, io = {} }) {
   const warn = typeof io.warn === 'function' ? io.warn : () => {}
   const resolvedReport = resolve(reportPath)
   const report = readReportFile(resolvedReport)
   const rows = report.rows
 
   const rowsWithSession = rows.filter((row) => normalizeSessionId(row && row.sessionId) !== null).length
-  if (rowsWithSession === 0) {
-    throw new Error(
-      'no attempt rows carry a sessionId; capture traces with --trace-dir and the openai-compatible agent',
-    )
-  }
+  const journalRequested = journalPath !== null && journalPath !== undefined
+  const noSessionMessage =
+    'no attempt rows carry a sessionId; capture traces with --trace-dir and the openai-compatible agent'
+  if (rowsWithSession === 0 && !journalRequested) throw new Error(noSessionMessage)
 
   const resolvedTraces = tracesPath === null || tracesPath === undefined ? traceDirFromReport(report, resolvedReport) : resolve(tracesPath)
   if (!resolvedTraces) {
@@ -875,6 +972,16 @@ function runJoin({ reportPath, tracesPath, limit, io = {} }) {
     const detail = loaded.errors.length > 0 ? loaded.errors.join('; ') : 'no valid decision traces found'
     throw new Error(`could not load decision traces from ${loaded.path}: ${detail}`)
   }
+
+  // Optional read-only cross-check of the traces actually loaded for the join
+  // against the journal's recorded memory_view rows. Aggregate counts only.
+  const viewIntegrity = journalRequested
+    ? auditViewIntegrity({ traces: loaded.traces, journalPath, warn })
+    : null
+  // With --journal we deliberately audit the loaded traces even when the report
+  // has no session-id rows (the audit then runs on the trace side only), and only
+  // afterwards report the join-level capture problem.
+  if (rowsWithSession === 0) throw new Error(noSessionMessage)
 
   const joinResult = joinAttempts({ rows, traces: loaded.traces })
   if (!joinResult.ok) {
@@ -918,6 +1025,7 @@ function runJoin({ reportPath, tracesPath, limit, io = {} }) {
       segments: { ...loaded.segments },
     },
     coverage: summary.traces,
+    viewIntegrity,
     limit,
     join: {
       joined: joinResult.joined.length,
@@ -969,6 +1077,7 @@ export function main(argv = process.argv.slice(2), io = {}) {
     result = runJoin({
       reportPath: args.report,
       tracesPath: args.traces,
+      journalPath: args.journal,
       limit: args.limit === undefined ? DEFAULT_TRACE_LIMIT : args.limit,
       io: { warn: (message) => stderr(`outcomes: warning: ${message}\n`) },
     })
