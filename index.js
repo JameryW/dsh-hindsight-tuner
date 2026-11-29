@@ -84,7 +84,9 @@ import { flushJournal, record, summarizeTunerJournal } from './lib/log.js'
 import {
   createMemoryLane,
   liveTokenProvider,
+  recallDeadline,
   redactSecrets,
+  reflectToolDeadline,
   registerHindsightTools,
   resolveRuntimeTarget,
   wakeTargetDaemon,
@@ -1129,7 +1131,7 @@ export function apply(ctx, rawConfig) {
         return 'Refused: --limit for recall must be an integer 1..50.'
       }
       const maxTokens = Number(getPath(target.effective, 'recallOptions.max_tokens') ?? settings.recallMaxTokens ?? 2000) || 2000
-      const timeoutMs = Number(target.effective.injectTimeoutMs ?? settings.injectTimeoutMs ?? 7000) || 7000
+      const timeoutMs = recallDeadline(target.effective, settings, { tool: true })
       const res = await withDaemonWake(target, timeoutMs, () => recallMemories({
         apiUrl: target.server.apiUrl,
         apiToken: target.server.token,
@@ -1200,7 +1202,7 @@ export function apply(ctx, rawConfig) {
           ? 'Refused: this directory is outside optInOnly/optInPaths.'
           : 'Refused: Hindsight is disabled in the shared config (disabled: true).'
       }
-      const reflectTimeout = Number(target.effective.reflectToolTimeoutMs ?? target.effective.reflectTimeoutMs ?? 15000) || 15000
+      const reflectTimeout = reflectToolDeadline(target.effective)
       const res = await withDaemonWake(target, reflectTimeout, () => reflectMemories({
         apiUrl: target.server.apiUrl,
         apiToken: target.server.token,

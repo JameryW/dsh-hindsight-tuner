@@ -3103,6 +3103,23 @@ try {
   assert.match(seedCmdCheck.text, /--limit must be an integer 1\.\.500/)
   assert.equal((await command.handler({ rawInput: ' status --limit 5' })).kind, 'error', '--limit rejected on non-seed actions')
 
+  // Long reads get their own deadlines: a turn cannot wait on a full recall, but an
+  // explicit tool call may, and a reflection may take a minute.
+  const { recallDeadline, reflectToolDeadline } = await import('../lib/memory-lane.js')
+  assert.equal(recallDeadline({ injectTimeoutMs: 7000 }, {}), 7000, 'turn-time recall keeps the inject deadline')
+  assert.equal(recallDeadline({ injectTimeoutMs: 7000, recallTimeoutMs: 15000 }, {}), 15000, 'recallTimeoutMs raises only the recall path')
+  assert.equal(recallDeadline({ injectTimeoutMs: 7000 }, {}, { tool: true }), 60000, 'recall tool waits past the inject deadline')
+  assert.equal(recallDeadline({ injectTimeoutMs: 7000, recallToolTimeoutMs: 9000 }, {}, { tool: true }), 9000, 'explicit tool deadline wins')
+  assert.equal(recallDeadline({}, {}, { tool: true }), 60000, 'recall tool has a default deadline')
+  assert.equal(reflectToolDeadline({}), 300000, 'reflection gets a synthesis deadline')
+  assert.equal(reflectToolDeadline({ reflectTimeoutMs: 20000 }), 20000, 'reflectTimeoutMs configures the tool deadline')
+  const badDeadline = validateConfig({ recallTimeoutMs: 10, recallToolTimeoutMs: 10 })
+  assert.deepEqual(
+    badDeadline.map((issue) => issue.path).sort(),
+    ['recallTimeoutMs', 'recallToolTimeoutMs'],
+    'recall deadlines validate their range',
+  )
+
   // selectSectionsByQuery never emits orphaned bare parent headings when their child section is oversized.
   const nestedBareDoc = [
     '## Budget Accounting (pageId: page-02)',

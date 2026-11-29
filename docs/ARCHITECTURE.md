@@ -228,6 +228,16 @@ changing the memory backend.
   A/B report fails the gate above it. `generalizationCheck()` warns when tasks
   have no training/held-out split or when the experiment covers only one agent
   family, so a tuned harness cannot claim broad generalization from one model.
+- **Deadline split.** One deadline cannot serve three different reads: a page
+  lookup answers in milliseconds, a recall fans out over the bank (measured
+  ~14–26 s on a local daemon), and a reflection is an agentic synthesis
+  (measured 83 s and 143 s for the same query). Turn-time injection keeps
+  `injectTimeoutMs` and uses `recallTimeoutMs` for recall, so a slow bank cannot
+  stall the user; the `hindsight_recall` / `hindsight_reflect` tools and their
+  `/hindsight` commands use `recallToolTimeoutMs` (60 s) and
+  `reflectToolTimeoutMs` (300 s), because the caller asked for that work. Before
+  the split, a 7 s inject deadline reported every recall as
+  `timed out after 7000ms` and made reflection look broken.
 
 ## 8. Roadmap
 

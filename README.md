@@ -59,6 +59,14 @@ is installed and enabled (`memoryLane: auto`, design rationale and evidence gate
    next process does not quietly refill the keys; `/hindsight enable` restores
    automatic tuning.
 
+   The same file carries three optional read deadlines, which the preset does not
+   write: `recallTimeoutMs` (turn-time recall, defaults to `injectTimeoutMs`),
+   `recallToolTimeoutMs` (60 s, `hindsight_recall` / `/hindsight recall`), and
+   `reflectToolTimeoutMs` (300 s, `hindsight_reflect` / `/hindsight reflect`).
+   The two tool deadlines exist because one deadline cannot fit a millisecond
+   page lookup, a recall that fans out over the bank, and an agentic
+   reflection — see Limits.
+
 2. **A hard per-turn injection budget.** The tuner registers as the *outermost*
    `agent/pre-step` waterfall listener (`prepend: true`), re-prepends when the
    optional `agents` service mounts, and re-prepends on `agent/created` /
@@ -441,8 +449,10 @@ the next DSH restart; the profile keeps its own copy of the row config.
 - `/hindsight pages [query] [--limit N]` — list the bank's page tree, or run
   hybrid search across pages when `query` is provided.
 - `/hindsight recall <query> [--limit N]` — recall atomic facts and experiences
-  directly from the resolved bank.
-- `/hindsight reflect <query>` — run agentic reflection over the resolved bank.
+  directly from the resolved bank (a tool-side deadline, not the turn deadline,
+  because recall is a heavier read than a page lookup).
+- `/hindsight reflect <query>` — run agentic reflection over the resolved bank
+  with its own synthesis deadline.
 - `/hindsight retain <note>` — store a manual project note into the bank (with
   automatic credential redaction).
 - `/hindsight seed [--limit N]` — ingest up to `N` (1..500, default 30) recent
@@ -573,6 +583,14 @@ survives upgrades):
   `status` line names which rule matched.
 - Behavioural keys are read by the integration per workspace, so a change
   applies to new sessions; `apiToken` is re-read after a rejected request.
+- One deadline does not fit every read. A page lookup answers in milliseconds, a
+  recall fans out over the bank (seconds), and a reflection is an agentic
+  synthesis (a minute or more). Turn-time injection keeps the short inject
+  deadline so a slow bank cannot stall the user; `recallTimeoutMs` raises the
+  recall path only, while `hindsight_recall` / `/hindsight recall` and
+  `hindsight_reflect` / `/hindsight reflect` use the longer tool deadlines
+  (`recallToolTimeoutMs` 60s, `reflectToolTimeoutMs` 120s) because the caller
+  asked for that work.
 - The effective config is the one the integration reads: environment
   (`HINDSIGHT_*`) first, then the file, then `harnesses.dsh`, then a matching
   `paths.<directory>` section, then the `banks.<id>` section (which may also
