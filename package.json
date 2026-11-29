@@ -15,6 +15,10 @@
   },
   "exports": {
     ".": "./index.js",
+    "./client": "./lib/client.js",
+    "./git-fs": "./lib/git-fs.js",
+    "./tokens": "./lib/tokens.js",
+    "./eval/openai-compatible": "./eval/agents/openai-compatible.mjs",
     "./package.json": "./package.json",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./locale/*.json": "./locale/*.json",

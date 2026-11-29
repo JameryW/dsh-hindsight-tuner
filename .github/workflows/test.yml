@@ -21,13 +21,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
-      - name: Unit tests (scenario + view + tokens)
+      - name: Unit tests (scenario + view + tokens + preflight)
         run: |
           node test/scenario.mjs
           node test/view.mjs
+          node test/cluster-preflight.mjs
       - name: Smoke test
         run: node test/smoke.mjs
       - name: Standalone integration test
         run: node test/integration.mjs
       - name: A/B harness self-test
         run: node eval/selftest.mjs
+      - name: A/B harness dry-run check
+        run: node eval/ab.mjs --tasks eval/tasks.example.json --arms A3,A0 --primary A3:A0 --dry-run

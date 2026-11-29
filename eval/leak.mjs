@@ -26,6 +26,7 @@
 
 import { execFileSync } from 'node:child_process'
 import { resolve } from 'node:path'
+import { readGitCommitTimeFs } from '../lib/git-fs.js'
 
 export const TASK_SETS = ['screening', 'confirmation']
 
@@ -48,6 +49,8 @@ function sameCommitRef(left, right) {
 }
 
 function defaultGitCommitTime(cwd, sha) {
+  const fast = readGitCommitTimeFs(cwd, sha)
+  if (fast) return fast
   try {
     return (
       execFileSync('git', ['-C', cwd, 'log', '-1', '--format=%cI', sha], {
@@ -198,6 +201,13 @@ export function assertNoLeakage(tasks, options) {
 
 /** Whether an arm uses memory (the integration injects by default). */
 export function armUsesMemory(arm) {
-  const configured = arm && arm.env && typeof arm.env === 'object' ? arm.env.HINDSIGHT_AUTO_INJECT : undefined
-  return (configured ?? 'pages') !== 'none'
+  const env = arm && arm.env && typeof arm.env === 'object' ? arm.env : null
+  if (!env) return true
+  const disabled = String(env.HINDSIGHT_DISABLED ?? '').trim().toLowerCase()
+  const hooksOff = String(env.HINDSIGHT_DISABLE_HOOKS ?? '').trim().toLowerCase()
+  const lane = String(env.HINDSIGHT_TUNER_MEMORY_LANE ?? '').trim().toLowerCase()
+  if (['1', 'true', 'yes', 'on'].includes(disabled) || ['1', 'true', 'yes', 'on'].includes(hooksOff) || lane === 'off') {
+    return false
+  }
+  return (env.HINDSIGHT_AUTO_INJECT ?? 'pages') !== 'none'
 }

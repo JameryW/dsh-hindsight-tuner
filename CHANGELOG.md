@@ -14,29 +14,55 @@
     singleflight `GET` deduplication, live `401` `tokenProvider` replay,
     transient `502`/`503`/`504`/socket retry, `/memories/recall`, `/reflect`,
     `/memories` with per-item `strategy`/`tags`/`observation_scopes`, `/stats`,
-    `/operations` & `/documents` sync inspection, idempotent cold-bank coding
-    manifest + core page taxonomy bootstrap, `hindsight-embed`/`uvx` detached
-    auto-wake, `/pages` initiative capture, and Git commit seeding) and
-    `lib/memory-lane.js`.
+    `/operations` queue inspection + `/consolidate` trigger (`/hindsight ops`,
+    `/hindsight consolidate`), `/documents` inspection + `/documents/:id` & `/pages/:id`
+    pruning (`/hindsight docs`, `/hindsight forget`), validated `/hindsight config`
+    key inspection/mutation (locked `updateConfigKey`, secret masking, `state.json`
+    untouched) + locked `writeBankSyncState`, line-pinned WikiTrace `file:line`/`#L`
+    anchors + zero-sort Budgeted View shrink + pre-compiled matchers, calibrated
+    `cluster-preflight` `--token-mode`, idempotent cold-bank coding
+    manifest + core page taxonomy bootstrap, pure-FS `.git` HEAD + incremental
+    `sinceSha` Git commit sync backed by per-bank `sync-state.json`, pure-FS
+    Git engine (`lib/git-fs.js`: loose objects, packfile v2 + delta chains,
+    annotated tag peeling, commit log walk, `.git/index` file list without
+    spawning `git`), portable secret-redacted `bank-snapshot@1` export/import,
+    zero-LLM full-module static repository surveyor (`buildCodebaseSurvey` /
+    `surveyCodebase`), `hindsight-embed`/`uvx` detached start/stop lifecycle
+    across runtime turns and `/hindsight daemon` + automatic daemon wake
+    across native `hindsight_*` tools and session retain, single-pass
+    calibrated BPE trimming (`findCutOffsetForCalibrated` /
+    `findBoundaryIndexForCalibrated`), expanded PEM/URL/Basic/API-key secret
+    redaction, `/hindsight read`, zero-CLI multi-provider A/B runner +
+    `--agent-preset` (`openai`/`deepseek`/`anthropic`/`ollama` via
+    `eval/agents/openai-compatible.mjs` + P2 `HINDSIGHT_TUNER_VIEW_POLICY`
+    wiring), standalone-aware `scripts/verify-live.mjs`, `/pages` initiative
+    capture, and Git commit seeding) and `lib/memory-lane.js`.
   - Works completely standalone without `@vectorize-io/hindsight-coding-agents`:
     automatically pulls `pages`, `recall`, or `reflect` context into
     `agent/pre-step` (honouring `signal.aborted`, `toolGuideExtra`,
-    `HINDSIGHT_DISABLE_HOOKS`, and `manageBankConfig`), incrementally retains
-    completed non-subagent DSH session turns on `agent/turn-stopping` and
-    `agent/disposed` (supporting nested `assistant/message`, `tool/call` actions,
-    `inheritedEventCount`, `maxParallelRetains`, watermark deduplication, and
-    credential redaction via `redactSecrets`), registers all 10 native Hindsight
-    tools (`hindsight_search_pages`, `hindsight_list_pages`,
-    `hindsight_read_page` [with `page_id` & `id`], `hindsight_recall`,
-    `hindsight_reflect`, `hindsight_sync_status`, `hindsight_diagnose`,
-    `hindsight_retain`, `hindsight_ingest_document`, and
-    `hindsight_capture_initiative`), and adds `/hindsight init [--limit N]`,
+    `HINDSIGHT_DISABLE_HOOKS`, `manageBankConfig`, optional `gitIngest`, and
+    zero-LLM `codebaseSurvey`), incrementally retains completed non-subagent DSH
+    session turns on `agent/turn-stopping` and `agent/disposed` (supporting
+    nested `assistant/message`, `tool/call` actions, `inheritedEventCount`,
+    `maxParallelRetains`, watermark deduplication, and credential redaction via
+    `redactSecrets`), registers all 11 native Hindsight tools
+    (`hindsight_search_pages`, `hindsight_list_pages`, `hindsight_read_page`
+    [with `page_id` & `id`], `hindsight_recall`, `hindsight_reflect`,
+    `hindsight_sync_status`, `hindsight_diagnose`, `hindsight_retain`,
+    `hindsight_ingest_document`, `hindsight_capture_initiative`, and
+    `hindsight_survey_codebase`), and adds `/hindsight init [--limit N]`,
+    `/hindsight sync [--limit N] [--json]`,
+    `/hindsight survey [--dry-run] [--json]`, `/hindsight export <file>`,
+    `/hindsight import <file>`, `/hindsight daemon [status|start|stop]`,
     `/hindsight stats`, `/hindsight pages`, `/hindsight recall`,
     `/hindsight reflect`, `/hindsight retain`, and `/hindsight seed [--limit N]`.
-  - Ships `tokenBudgetMode: calibrated` in `cordis.patch.yml` so new profiles
-    get zero-dependency BPE-grade token accounting without `js-tiktoken`, and
-    adds `HINDSIGHT_EVAL_AGENT_COMMAND` to `eval/ab.mjs` so evaluations no
-    longer require a hardcoded `claude` CLI default.
+  - Ships `tokenBudgetMode: calibrated` (with direct `fastCount` fast-path)
+    in `cordis.patch.yml` so new profiles get zero-dependency BPE-grade token
+    accounting without `js-tiktoken`, and adds `--from-config`,
+    `HINDSIGHT_EVAL_AGENT_COMMAND`, native in-process `HINDSIGHT_EVAL_HINT` /
+    `R1` / `R2` injection, and multi-provider usage parsing
+    (DeepSeek/OpenAI/Codex/camelCase alongside Anthropic) to `eval/ab.mjs` so
+    evaluations no longer require `claude` CLI or `claude-hint.mjs`.
   - Automatically detects installed/enabled `@vectorize-io/hindsight-coding-agents`
     and yields injection, retention & tool registration without double-injecting
     when both are active; adds validated settings `memoryLane`, `builtinTools`,

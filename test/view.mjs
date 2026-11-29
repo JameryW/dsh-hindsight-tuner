@@ -19,6 +19,7 @@ import {
   VIEW_POLICIES,
 } from '../lib/view.js'
 import {
+  estimateCalibratedTokens,
   estimateTokens,
   overlapRatio,
   repetitionRatio,
@@ -295,6 +296,43 @@ check('budgetedView never emits an orphaned bare heading after shrinking or no-s
   assert.ok(fallback, 'non-bare block still survives no-signal fallback')
   assert.equal(fallback.text.includes('## Huge section'), false, 'no-signal fallback drops orphaned bare heading')
   assert.ok(fallback.text.includes('## Small note'), 'real non-bare block survives')
+})
+
+check('evidenceHints extracts [[page:...]] wikilinks and budgetedView supports estimateCalibratedTokens', () => {
+  const hints = evidenceHints('See [[page:p1]] and [[page:core/arch]] plus `lib/client.js`.')
+  assert.deepEqual(hints, ['page p1', 'page core/arch'])
+
+  const context = 'Inspect lib/client.js surveyCodebase'
+  const text = [
+    '### Unrelated trivia\nold log details that do not match anything here.',
+    '### Surveyor\n- `lib/client.js` `surveyCodebase` creates `survey:codebase-map` ([[page:arch1]]).',
+  ].join('\n\n')
+  const calibrated = budgetedView({
+    text,
+    contextText: context,
+    budget: 220,
+    count: estimateCalibratedTokens,
+  })
+  assert.ok(calibrated, 'budgetedView succeeds with calibrated counter')
+  assert.ok(calibrated.tokens <= 220)
+  assert.ok(calibrated.sources.includes('page arch1'))
+})
+
+check('evidenceHints handles file:line anchors and bare repo paths without capturing URLs', () => {
+  assert.deepEqual(
+    evidenceHints('Bug fixed in `lib/tokens.js:312:5` after checking docs/DETAIL.md#L12.'),
+    ['path lib/tokens.js', 'path docs/DETAIL.md'],
+  )
+  assert.equal(
+    needsEvidenceVerification('Failed before fix in lib/governor.js:488'),
+    false,
+    'bare repo path:line satisfies WikiTrace evidence anchor check',
+  )
+  assert.deepEqual(
+    evidenceHints('See https://example.com/assets/app.js for browser info only.'),
+    [],
+    'HTTP URLs are never mistaken for local repo path anchors',
+  )
 })
 
 console.log('view: all checks passed')

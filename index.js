@@ -7,15 +7,33 @@
  * as an outer governance & diagnostic plane when that bundle is also active.
  */
 
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
 import {
+  BANK_SNAPSHOT_FORMAT,
   bootstrapCodingBank,
+  buildCodebaseSurvey,
+  deleteDocument,
+  deletePage,
+  ensureDaemonAwake,
+  exportBankSnapshot,
   fetchBankStats,
+  fetchSyncStatus,
+  importBankSnapshot,
+  listDocuments,
+  listOperations,
   listPages,
+  readPage,
   recallMemories,
   reflectMemories,
+  requestHindsight,
   retainMemories,
   searchPages,
   seedBankFromGit,
+  stopLocalDaemon,
+  surveyCodebase,
+  triggerConsolidation,
 } from './lib/client.js'
 import {
   appliedPaths,
@@ -24,10 +42,15 @@ import {
   configPath,
   getPath,
   readConfigFile,
+  readSyncState,
+  redact,
   revertTuning,
   setAutoTune,
   sweepStaleTemps,
+  syncStatePath,
   tunerState,
+  updateConfigKey,
+  writeBankSyncState,
 } from './lib/config-file.js'
 import {
   bankResolution,
@@ -60,19 +83,30 @@ import { createGovernor } from './lib/governor.js'
 import { flushJournal, record, summarizeTunerJournal } from './lib/log.js'
 import {
   createMemoryLane,
+  liveTokenProvider,
   redactSecrets,
   registerHindsightTools,
   resolveRuntimeTarget,
+  wakeTargetDaemon,
 } from './lib/memory-lane.js'
 import { DEFAULT_SCENARIO_TIERS, SCENARIO_NAMES, SCENARIO_TIER_NAMES } from './lib/scenario.js'
-import { countTokens, estimateTokens, loadTokenizer, percentile } from './lib/tokens.js'
+import { countTokens, estimateCalibratedTokens, estimateTokens, loadTokenizer, percentile } from './lib/tokens.js'
 import { validateConfig, validateSettings } from './lib/validate.js'
 import { DEFAULT_VIEW_CONTEXT_MESSAGES } from './lib/view.js'
 
 const PLUGIN = 'hindsight-tuner'
 const ACTIONS = ['status', 'tune', 'revert', 'probe', 'suggest', 'enable', 'disable']
 const READ_ACTIONS = ['status', 'probe', 'suggest']
-const COMMAND_ACTIONS = [...ACTIONS, 'init', 'seed', 'pages', 'recall', 'reflect', 'retain', 'stats']
+const COMMAND_ACTIONS = [...ACTIONS, 'config', 'init', 'sync', 'survey', 'docs', 'forget', 'consolidate', 'ops', 'export', 'import', 'daemon', 'seed', 'pages', 'read', 'recall', 'reflect', 'retain', 'stats']
+
+function isLoopbackUrl(rawUrl) {
+  try {
+    const host = new URL(String(rawUrl)).hostname.toLowerCase()
+    return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]'
+  } catch {
+    return false
+  }
+}
 
 export const TUNER_ENV_KEYS = Object.freeze({
   viewPolicy: 'HINDSIGHT_TUNER_VIEW_POLICY',
@@ -186,9 +220,10 @@ function normalizeConfig(input, env = process.env) {
 }
 
 function resolveActiveLane(settings, integration) {
-  const externalActive = Boolean(integration?.installed && integration?.enabled !== false)
   if (settings.memoryLane === 'off') return 'off'
   if (settings.memoryLane === 'builtin') return 'builtin'
+  const resolved = integration === undefined ? findIntegration() : integration
+  const externalActive = Boolean(resolved?.installed && resolved?.enabled !== false)
   if (settings.memoryLane === 'external') return externalActive ? 'external' : 'missing-external'
   return externalActive ? 'external' : 'builtin'
 }
@@ -216,19 +251,11 @@ function integrationCompatibility(integration) {
 }
 
 async function buildStatus(settings, stats, governor, cwd = process.cwd(), sessionId = null, { skipProbe = false } = {}) {
-  const file = readConfigFile()
+  const target = resolveRuntimeTarget(cwd)
+  const { file, project, resolution, layers, effective, isOptedOut, server } = target
   const integration = findIntegration()
   const activeLane = resolveActiveLane(settings, integration)
   const bundles = installedBundles()
-  const project = projectName(cwd)
-  const baseLayers = effectiveConfig(file.config, { cwd })
-  const resolution = bankResolution(baseLayers.config, project.name, cwd)
-  const layers = effectiveConfig(file.config, { cwd, bank: resolution.base ?? resolution.bank })
-  const effective = layers.config
-  const isOptedOut = optedOut(effective, cwd)
-  const resolvedServer = effectiveServer(effective, {}, { tokenSource: layers.tokenSource })
-  const disabled = resolvedServer.disabled || isOptedOut
-  const server = { ...resolvedServer, disabled }
 
   const shouldProbe = !skipProbe && !server.disabled && activeLane !== 'missing-external' && activeLane !== 'off'
   const probe = shouldProbe
@@ -251,6 +278,15 @@ async function buildStatus(settings, stats, governor, cwd = process.cwd(), sessi
     tokenRatio: usableRatio ? charRatio : null,
   })
   const history = summarizeTunerJournal({ windowHours: 24 })
+  const rawSync = readSyncState().banks[resolution.bank]
+  const sync = rawSync
+    ? {
+        lastGitSha: rawSync.lastGitSha ?? null,
+        lastSurveyAt: rawSync.lastSurveyAt ?? null,
+        commitsSinceSurvey: rawSync.commitsSinceSurvey ?? 0,
+        updatedAt: rawSync.updatedAt ?? null,
+      }
+    : null
   const lastInjectAt = activity.lastInject?.ts ? Date.parse(activity.lastInject.ts) : Number.NaN
   const injectSinceBoot = Number.isFinite(lastInjectAt) && Number.isFinite(stats.activatedAt) && lastInjectAt >= stats.activatedAt
 
@@ -375,9 +411,10 @@ async function buildStatus(settings, stats, governor, cwd = process.cwd(), sessi
         : null,
     },
     probe,
+    sync,
     activity,
     history,
-    memory: memoryMetrics(activity, history),
+    memory: memoryMetrics(activity, history, activeLane),
   }
   status.stale = staleProcess(status)
   status.hint = hintFor(status)
@@ -413,6 +450,7 @@ export function apply(ctx, rawConfig) {
   try {
     sweepStaleTemps(configPath())
     sweepStaleTemps(tunerState().path)
+    sweepStaleTemps(syncStatePath())
   } catch {
     // Housekeeping must never fail plugin activation.
   }
@@ -467,9 +505,14 @@ export function apply(ctx, rawConfig) {
       .catch(() => { /* the estimate still applies */ })
   }
 
+  const fastCounter = settings.tokenBudgetMode === 'fast'
+    ? estimateTokens
+    : settings.tokenBudgetMode === 'calibrated'
+      ? estimateCalibratedTokens
+      : null
   const meter = {
     mode: settings.tokenBudgetMode,
-    fastCount: settings.tokenBudgetMode === 'fast' ? estimateTokens : null,
+    fastCount: fastCounter,
     measure(text) {
       const counted = countTokens(text, { mode: settings.tokenBudgetMode, encode: tokenizer?.encode })
       if ((settings.tokenBudgetMode === 'accurate' || settings.tokenBudgetMode === 'calibrated') && counted.exact) {
@@ -480,6 +523,7 @@ export function apply(ctx, rawConfig) {
       return counted.tokens
     },
     count(text) {
+      if (fastCounter) return fastCounter(text)
       return countTokens(text, { mode: settings.tokenBudgetMode, encode: tokenizer?.encode }).tokens
     },
   }
@@ -518,8 +562,9 @@ export function apply(ctx, rawConfig) {
     if (disposed || settings.allowMemoryRetain === false) return
     const agent = payload?.agent ?? payload
     if (!agent?.session || agent.session?.header?.origin === 'subagent') return
-    if (resolveActiveLane(settings, findIntegration()) !== 'builtin') return
-    memoryLane.retainSessionTurns(agent)
+    memoryLane.retainSessionTurns(agent, {
+      shouldRetain: () => resolveActiveLane(settings) === 'builtin',
+    })
   }
 
   const governor = createGovernor(settings, stats, meter, {
@@ -530,8 +575,7 @@ export function apply(ctx, rawConfig) {
       maybeRetainSession(payload)
     },
     fetchRecall(context) {
-      const lane = resolveActiveLane(settings, findIntegration())
-      if (lane !== 'builtin') return null
+      if (resolveActiveLane(settings) !== 'builtin') return null
       return memoryLane.fetchTurnRecall(context)
     },
   })
@@ -603,6 +647,14 @@ export function apply(ctx, rawConfig) {
     const writes = ['tune', 'revert', 'enable', 'disable']
     if (writes.includes(action) && !mayWrite(action, options)) return refusal
 
+    const withDaemonWake = async (target, timeoutMs, fn) => {
+      const first = await fn()
+      if (first?.status === 0 && await wakeTargetDaemon(first, target, timeoutMs)) {
+        return fn()
+      }
+      return first
+    }
+
     if (action === 'tune') {
       const dryRun = options.dryRun === true
       if (options.cap !== undefined) {
@@ -652,6 +704,63 @@ export function apply(ctx, rawConfig) {
       record({ event: 'autotune_enabled' })
       return 'Auto-tune enabled. It applies from this turn on; /hindsight tune applies the lean profile right away.'
     }
+    if (action === 'config') {
+      const rawSpec = String(options.query ?? '').trim()
+      const tokens = rawSpec ? rawSpec.split(/\s+/).filter(Boolean) : []
+      if (options.unset === true) {
+        if (tokens.length !== 1) {
+          return 'Refused: specify a single key with --unset, e.g. /hindsight config pageSearchLimit --unset.'
+        }
+        const key = tokens[0]
+        try {
+          const res = updateConfigKey(key, undefined, { unset: true, dryRun: options.dryRun === true })
+          if (!options.dryRun && res.changed) record({ event: 'config_updated', key, unset: true })
+          if (options.json === true) return JSON.stringify(res, null, 2)
+          return `${options.dryRun ? 'Would unset' : (res.changed ? 'Unset' : 'Already unset')} ${key} in ${res.path}.`
+        } catch (error) {
+          return `Config failed: ${error?.message ?? error}`
+        }
+      }
+      if (tokens.length === 0) {
+        const target = resolveRuntimeTarget(cwd)
+        const payload = {
+          path: target.file.path,
+          status: target.file.kind,
+          bank: target.resolution.bank,
+          server: { mode: target.server.mode, apiUrl: target.server.apiUrl, tokenSet: target.server.tokenSet },
+          fileConfig: redact(target.file.config),
+          effectiveConfig: redact(target.effective),
+        }
+        if (options.json === true) return JSON.stringify(payload, null, 2)
+        const keys = Object.keys(payload.fileConfig ?? {})
+        return [
+          `Hindsight config — ${payload.path} (${payload.status})`,
+          `  server   ${payload.server.apiUrl} (${payload.server.mode}) · token ${payload.server.tokenSet ? 'set' : 'not set'}`,
+          `  bank     ${payload.bank}`,
+          keys.length > 0 ? JSON.stringify(payload.fileConfig, null, 2) : '  (empty file config; run /hindsight tune or /hindsight config <key> <value>)',
+        ].join('\n')
+      }
+      if (tokens.length === 1) {
+        const key = tokens[0]
+        const target = resolveRuntimeTarget(cwd)
+        const fileVal = redact({ [key]: getPath(target.file.config, key) })[key]
+        const effVal = redact({ [key]: getPath(target.effective, key) })[key]
+        if (options.json === true) {
+          return JSON.stringify({ path: target.file.path, key, file: fileVal ?? null, effective: effVal ?? null }, null, 2)
+        }
+        return `${key}: file=${JSON.stringify(fileVal ?? null)} · effective=${JSON.stringify(effVal ?? null)}`
+      }
+      const key = tokens[0]
+      const rawValue = rawSpec.slice(key.length).trim()
+      try {
+        const res = updateConfigKey(key, rawValue, { unset: false, dryRun: options.dryRun === true })
+        if (!options.dryRun && res.changed) record({ event: 'config_updated', key, unset: false })
+        if (options.json === true) return JSON.stringify(res, null, 2)
+        return `${options.dryRun ? 'Would set' : (res.changed ? 'Updated' : 'Unchanged')} ${res.path}: ${key} = ${JSON.stringify(res.value)}${res.backupPath ? ` (backup ${res.backupPath})` : ''}.`
+      } catch (error) {
+        return `Config failed: ${error?.message ?? error}`
+      }
+    }
     if (action === 'init') {
       const integration = findIntegration()
       const lane = resolveActiveLane(settings, integration)
@@ -673,19 +782,23 @@ export function apply(ctx, rawConfig) {
         return 'Refused: --limit must be an integer 1..500.'
       }
       const scopes = target.effective.observationScopes ?? settings.observationScopes
-      const boot = await bootstrapCodingBank({
+      const tokenProvider = liveTokenProvider(cwd)
+      const timeoutMs = Number(target.effective.injectTimeoutMs ?? settings.injectTimeoutMs ?? 7000) || 7000
+      const boot = await withDaemonWake(target, timeoutMs, () => bootstrapCodingBank({
         apiUrl: target.server.apiUrl,
         apiToken: target.server.token,
+        tokenProvider,
         bankId: target.resolution.bank,
         project: target.project.name,
         config: { ...target.effective, observationScopes: scopes },
-      })
+      }))
       if (!boot.ok) return `Init failed (${boot.status}): ${boot.error}`
 
       const tags = scopes === 'per_source' ? ['source:git', 'source:dsh', 'harness:dsh'] : ['source:git', 'harness:dsh']
       const seedRes = await seedBankFromGit({
         apiUrl: target.server.apiUrl,
         apiToken: target.server.token,
+        tokenProvider,
         bankId: target.resolution.bank,
         cwd,
         limit,
@@ -695,11 +808,34 @@ export function apply(ctx, rawConfig) {
       if (!seedRes.ok && seedRes.reason !== 'not-git' && seedRes.reason !== 'empty') {
         return `Init failed during git seed: ${seedRes.error}`
       }
+      if (seedRes.ok && seedRes.headSha) {
+        writeBankSyncState(target.resolution.bank, { lastGitSha: seedRes.headSha })
+      }
+      let surveyCount = 0
+      if (target.effective.codebaseSurvey !== false) {
+        const surveyRes = await surveyCodebase({
+          apiUrl: target.server.apiUrl,
+          apiToken: target.server.token,
+          tokenProvider,
+          bankId: target.resolution.bank,
+          cwd,
+          tags: scopes === 'per_source'
+            ? ['source:survey', 'source:dsh', 'source:upload', 'harness:dsh']
+            : ['source:survey', 'source:upload', 'harness:dsh'],
+          observationScopes: scopes,
+          redactFn: redactSecrets,
+        })
+        if (surveyRes.ok) {
+          surveyCount = surveyRes.fileCount
+          writeBankSyncState(target.resolution.bank, { lastSurveyAt: new Date().toISOString(), commitsSinceSurvey: 0 })
+        }
+      }
       record({
         event: 'builtin_init_ok',
         bank: target.resolution.bank,
         createdPages: boot.createdPages.length,
         seeded: seedRes.ok ? seedRes.count : 0,
+        surveyed: surveyCount,
       })
       const parts = [
         boot.configSynced ? 'bank manifest synced' : 'bank manifest ready',
@@ -709,8 +845,134 @@ export function apply(ctx, rawConfig) {
         seedRes.ok
           ? `seeded ${seedRes.count} git commit(s)`
           : `git seed skipped (${seedRes.reason})`,
+        ...(surveyCount > 0 ? [`surveyed ${surveyCount} file(s)`] : []),
       ]
       return `Initialized bank ${target.resolution.bank}: ${parts.join(' · ')}.`
+    }
+    if (action === 'survey') {
+      if (options.dryRun === true) {
+        const preview = buildCodebaseSurvey({ cwd })
+        if (!preview.ok) return `Survey failed: no project files found in ${cwd}.`
+        const cleanMarkdown = redactSecrets(preview.markdown)
+        if (options.json === true) return JSON.stringify({ ...preview, markdown: cleanMarkdown }, null, 2)
+        return cleanMarkdown
+      }
+      if (settings.allowMemoryRetain === false) {
+        return 'Refused: memory retention is disabled in bundle settings (allowMemoryRetain: false).'
+      }
+      const lane = resolveActiveLane(settings, findIntegration())
+      if (lane === 'off') return 'Refused: memory governance is disabled (memoryLane: off).'
+      if (lane === 'missing-external') {
+        return 'Refused: memoryLane is set to external and @vectorize-io/hindsight-coding-agents is not installed.'
+      }
+      const target = resolveRuntimeTarget(cwd)
+      if (target.server.disabled) {
+        return target.isOptedOut
+          ? 'Refused: this directory is outside optInOnly/optInPaths.'
+          : 'Refused: Hindsight is disabled in the shared config (disabled: true).'
+      }
+      if (process.env.HINDSIGHT_RETAIN_SESSIONS === 'false' || target.effective.retainSessions === false) {
+        return 'Refused: session retention is disabled (HINDSIGHT_RETAIN_SESSIONS=false or retainSessions: false).'
+      }
+      const timeoutMs = Number(target.effective.injectTimeoutMs ?? settings.injectTimeoutMs ?? 15000) || 15000
+      const scopes = target.effective.observationScopes ?? settings.observationScopes
+      const tags = scopes === 'per_source'
+        ? ['source:survey', 'source:dsh', 'source:upload', 'harness:dsh']
+        : ['source:survey', 'source:upload', 'harness:dsh']
+      const res = await withDaemonWake(target, timeoutMs, () => surveyCodebase({
+        apiUrl: target.server.apiUrl,
+        apiToken: target.server.token,
+        tokenProvider: liveTokenProvider(cwd),
+        bankId: target.resolution.bank,
+        cwd,
+        tags,
+        observationScopes: scopes,
+        redactFn: redactSecrets,
+        timeoutMs,
+      }))
+      if (!res.ok) return `Survey failed (${res.status}): ${res.error}`
+      writeBankSyncState(target.resolution.bank, { lastSurveyAt: new Date().toISOString(), commitsSinceSurvey: 0 })
+      record({ event: 'builtin_survey_ok', bank: target.resolution.bank, files: res.fileCount })
+      if (options.json === true) {
+        return JSON.stringify({ bank: target.resolution.bank, documentId: res.documentId, fileCount: res.fileCount, symbolFiles: res.symbolFiles }, null, 2)
+      }
+      return `Surveyed ${res.fileCount} file(s) (${res.symbolFiles} module(s) indexed) into bank ${target.resolution.bank} (doc_id: ${res.documentId}).`
+    }
+    if (action === 'sync') {
+      const integration = findIntegration()
+      const lane = resolveActiveLane(settings, integration)
+      if (lane === 'off') return 'Refused: memory governance is disabled (memoryLane: off).'
+      if (lane === 'missing-external') {
+        return 'Refused: memoryLane is set to external and @vectorize-io/hindsight-coding-agents is not installed.'
+      }
+      const target = resolveRuntimeTarget(cwd)
+      if (target.server.disabled) {
+        return target.isOptedOut
+          ? 'Refused: this directory is outside optInOnly/optInPaths.'
+          : 'Refused: Hindsight is disabled in the shared config (disabled: true).'
+      }
+      const limit = options.limit ?? (Number.isFinite(target.effective.seedLimit) ? target.effective.seedLimit : 30)
+      if (!Number.isInteger(limit) || limit < 1 || limit > 500) {
+        return 'Refused: --limit must be an integer 1..500.'
+      }
+      await memoryLane.flushRetains()
+
+      const timeoutMs = Number(target.effective.injectTimeoutMs ?? settings.injectTimeoutMs ?? 7000) || 7000
+      const tokenProvider = liveTokenProvider(cwd)
+      const bankId = target.resolution.bank
+      const retainPermitted = settings.allowMemoryRetain !== false
+        && process.env.HINDSIGHT_RETAIN_SESSIONS !== 'false'
+        && target.effective.retainSessions !== false
+
+      let gitSummary = { status: 'skipped' }
+      if (retainPermitted) {
+        const prevSha = readSyncState().banks[bankId]?.lastGitSha ?? null
+        const scopes = target.effective.observationScopes ?? settings.observationScopes
+        const tags = scopes === 'per_source' ? ['source:git', 'source:dsh', 'harness:dsh'] : ['source:git', 'harness:dsh']
+        const gitRes = await withDaemonWake(target, timeoutMs, () => seedBankFromGit({
+          apiUrl: target.server.apiUrl,
+          apiToken: target.server.token,
+          tokenProvider,
+          bankId,
+          cwd,
+          limit,
+          sinceSha: prevSha,
+          tags,
+          observationScopes: scopes,
+        }))
+        if (!gitRes.ok && gitRes.reason !== 'not-git' && gitRes.reason !== 'empty') {
+          return `Sync failed (${gitRes.status}): ${gitRes.error}`
+        }
+        if (gitRes.ok && gitRes.headSha) {
+          writeBankSyncState(bankId, { lastGitSha: gitRes.headSha })
+        }
+        if (gitRes.ok && gitRes.count > 0) {
+          record({ event: 'builtin_seed_ok', bank: bankId, count: gitRes.count, incremental: true })
+          gitSummary = { status: 'seeded', count: gitRes.count, headSha: gitRes.headSha }
+        } else if (gitRes.upToDate) {
+          gitSummary = { status: 'up-to-date', count: 0, headSha: gitRes.headSha }
+        } else {
+          gitSummary = { status: gitRes.reason ?? 'empty', count: 0, headSha: gitRes.headSha ?? null }
+        }
+      }
+
+      const statusRes = await withDaemonWake(target, timeoutMs, () => fetchSyncStatus({
+        apiUrl: target.server.apiUrl,
+        apiToken: target.server.token,
+        tokenProvider,
+        bankId,
+        timeoutMs,
+      }))
+      if (!statusRes.ok) return `Sync failed (${statusRes.status}): ${statusRes.error}`
+      if (options.json === true) {
+        return JSON.stringify({ bank: bankId, git: gitSummary, sync: statusRes }, null, 2)
+      }
+      const gitText = gitSummary.status === 'seeded'
+        ? `seeded ${gitSummary.count} new commit(s)`
+        : gitSummary.status === 'up-to-date'
+          ? 'git up to date'
+          : `git ${gitSummary.status}`
+      return `Synced bank ${bankId}: ${gitText} · synced=${statusRes.synced ? 'yes' : 'no'} · pages=${statusRes.pagesCount} · active_operations=${statusRes.activeOperations}.`
     }
     if (action === 'seed') {
       const integration = findIntegration()
@@ -734,16 +996,19 @@ export function apply(ctx, rawConfig) {
       }
       const scopes = target.effective.observationScopes ?? settings.observationScopes
       const tags = scopes === 'per_source' ? ['source:git', 'source:dsh', 'harness:dsh'] : ['source:git', 'harness:dsh']
-      const res = await seedBankFromGit({
+      const timeoutMs = Number(target.effective.injectTimeoutMs ?? settings.injectTimeoutMs ?? 7000) || 7000
+      const res = await withDaemonWake(target, timeoutMs, () => seedBankFromGit({
         apiUrl: target.server.apiUrl,
         apiToken: target.server.token,
+        tokenProvider: liveTokenProvider(cwd),
         bankId: target.resolution.bank,
         cwd,
         limit,
         tags,
         observationScopes: scopes,
-      })
+      }))
       if (!res.ok) return `Seed failed: ${res.error}`
+      if (res.headSha) writeBankSyncState(target.resolution.bank, { lastGitSha: res.headSha })
       record({ event: 'builtin_seed_ok', bank: target.resolution.bank, count: res.count })
       return `Seeded ${res.count} git commit(s) into bank ${target.resolution.bank}${res.operationId ? ` (operation ${res.operationId})` : ''}.`
     }
@@ -763,16 +1028,18 @@ export function apply(ctx, rawConfig) {
         return 'Refused: --limit for pages must be an integer 1..50.'
       }
       const timeoutMs = Number(target.effective.injectTimeoutMs ?? settings.injectTimeoutMs ?? 7000) || 7000
+      const tokenProvider = liveTokenProvider(cwd)
       const query = String(options.query ?? '').trim()
       if (query) {
-        const res = await searchPages({
+        const res = await withDaemonWake(target, timeoutMs, () => searchPages({
           apiUrl: target.server.apiUrl,
           apiToken: target.server.token,
+          tokenProvider,
           bankId: target.resolution.bank,
           query,
           limit: options.limit ?? 5,
           timeoutMs,
-        })
+        }))
         if (!res.ok) return `Pages failed (${res.status}): ${res.error}`
         record({ event: 'builtin_pages_ok', bank: target.resolution.bank, count: res.results.length })
         if (res.results.length === 0) return `No matching pages in bank ${target.resolution.bank} for "${query}".`
@@ -785,13 +1052,14 @@ export function apply(ctx, rawConfig) {
           }),
         ].join('\n')
       }
-      const res = await listPages({
+      const res = await withDaemonWake(target, timeoutMs, () => listPages({
         apiUrl: target.server.apiUrl,
         apiToken: target.server.token,
+        tokenProvider,
         bankId: target.resolution.bank,
         timeoutMs,
         useCache: false,
-      })
+      }))
       if (!res.ok) {
         if (res.status === 404) return `Bank ${target.resolution.bank} is not seeded yet (404).`
         return `Pages failed (${res.status}): ${res.error}`
@@ -803,6 +1071,45 @@ export function apply(ctx, rawConfig) {
         `Pages tree for ${target.resolution.bank} (${shown.length}${shown.length < res.pages.length ? ` of ${res.pages.length}` : ''}):`,
         ...shown.map((page) => `- [${page.id}] ${page.path}${page.isStale ? ' (stale)' : ''}${page.description ? ` — ${page.description}` : ''}`),
       ].join('\n')
+    }
+    if (action === 'read') {
+      const pageTarget = String(options.query ?? '').trim()
+      if (!pageTarget) return 'Refused: specify a page ID, title, or path, e.g. /hindsight read Architecture.'
+      const lane = resolveActiveLane(settings, findIntegration())
+      if (lane === 'off') return 'Refused: memory governance is disabled (memoryLane: off).'
+      if (lane === 'missing-external') {
+        return 'Refused: memoryLane is set to external and @vectorize-io/hindsight-coding-agents is not installed.'
+      }
+      const target = resolveRuntimeTarget(cwd)
+      if (target.server.disabled) {
+        return target.isOptedOut
+          ? 'Refused: this directory is outside optInOnly/optInPaths.'
+          : 'Refused: Hindsight is disabled in the shared config (disabled: true).'
+      }
+      const timeoutMs = Number(target.effective.injectTimeoutMs ?? settings.injectTimeoutMs ?? 7000) || 7000
+      const res = await withDaemonWake(target, timeoutMs, () => readPage({
+        apiUrl: target.server.apiUrl,
+        apiToken: target.server.token,
+        tokenProvider: liveTokenProvider(cwd),
+        bankId: target.resolution.bank,
+        pageId: pageTarget,
+        timeoutMs,
+        useCache: false,
+      }))
+      if (!res.ok) return `Read failed (${res.status}): ${res.error}`
+      record({ event: 'builtin_pages_ok', bank: target.resolution.bank, count: 1 })
+      if (options.json === true) {
+        return JSON.stringify({
+          bank: target.resolution.bank,
+          id: res.id,
+          name: res.name,
+          description: res.description,
+          isStale: res.isStale,
+          content: res.content,
+        }, null, 2)
+      }
+      const staleNote = res.isStale ? ' [stale]' : ''
+      return `# ${res.name} (pageId: ${res.id})${staleNote}\n\n${res.content || '(empty page)'}`
     }
     if (action === 'recall') {
       const query = String(options.query ?? '').trim()
@@ -822,15 +1129,17 @@ export function apply(ctx, rawConfig) {
         return 'Refused: --limit for recall must be an integer 1..50.'
       }
       const maxTokens = Number(getPath(target.effective, 'recallOptions.max_tokens') ?? settings.recallMaxTokens ?? 2000) || 2000
-      const res = await recallMemories({
+      const timeoutMs = Number(target.effective.injectTimeoutMs ?? settings.injectTimeoutMs ?? 7000) || 7000
+      const res = await withDaemonWake(target, timeoutMs, () => recallMemories({
         apiUrl: target.server.apiUrl,
         apiToken: target.server.token,
+        tokenProvider: liveTokenProvider(cwd),
         bankId: target.resolution.bank,
         query,
         maxTokens,
         budget: 'mid',
-        timeoutMs: Number(target.effective.injectTimeoutMs ?? settings.injectTimeoutMs ?? 7000) || 7000,
-      })
+        timeoutMs,
+      }))
       if (!res.ok) return `Recall failed (${res.status}): ${res.error}`
       record({ event: 'builtin_recall_ok', bank: target.resolution.bank, count: res.results.length })
       if (res.results.length === 0) return `No matching memories in bank ${target.resolution.bank}.`
@@ -862,16 +1171,17 @@ export function apply(ctx, rawConfig) {
       }
       const scopes = target.effective.observationScopes ?? settings.observationScopes
       const tags = scopes === 'per_source' ? ['source:dsh', 'source:manual', 'harness:dsh'] : ['source:manual', 'harness:dsh']
-      const res = await retainMemories({
+      const res = await withDaemonWake(target, 7000, () => retainMemories({
         apiUrl: target.server.apiUrl,
         apiToken: target.server.token,
+        tokenProvider: liveTokenProvider(cwd),
         bankId: target.resolution.bank,
         items: [{ content: note, context: 'manual-note' }],
         async: true,
         tags,
         strategy: 'document',
         observationScopes: scopes,
-      })
+      }))
       if (!res.ok) return `Retain failed (${res.status}): ${res.error}`
       record({ event: 'builtin_retain_ok', bank: target.resolution.bank, count: 1 })
       return `Retained memory item into bank ${target.resolution.bank}${res.operationId ? ` (operation ${res.operationId})` : ''}.`
@@ -890,14 +1200,16 @@ export function apply(ctx, rawConfig) {
           ? 'Refused: this directory is outside optInOnly/optInPaths.'
           : 'Refused: Hindsight is disabled in the shared config (disabled: true).'
       }
-      const res = await reflectMemories({
+      const reflectTimeout = Number(target.effective.reflectToolTimeoutMs ?? target.effective.reflectTimeoutMs ?? 15000) || 15000
+      const res = await withDaemonWake(target, reflectTimeout, () => reflectMemories({
         apiUrl: target.server.apiUrl,
         apiToken: target.server.token,
+        tokenProvider: liveTokenProvider(cwd),
         bankId: target.resolution.bank,
         query,
         budget: target.effective.reflectBudget ?? 'low',
-        timeoutMs: Number(target.effective.reflectToolTimeoutMs ?? target.effective.reflectTimeoutMs ?? 15000) || 15000,
-      })
+        timeoutMs: reflectTimeout,
+      }))
       if (!res.ok) return `Reflect failed (${res.status}): ${res.error}`
       record({ event: 'builtin_reflect_ok', bank: target.resolution.bank })
       return res.text || `No reflection produced for bank ${target.resolution.bank}.`
@@ -918,11 +1230,12 @@ export function apply(ctx, rawConfig) {
       const auth = {
         apiUrl: target.server.apiUrl,
         apiToken: target.server.token,
+        tokenProvider: liveTokenProvider(cwd),
         bankId: target.resolution.bank,
         timeoutMs,
       }
       const [statsRes, pagesRes] = await Promise.all([
-        fetchBankStats(auth),
+        withDaemonWake(target, timeoutMs, () => fetchBankStats(auth)),
         listPages({ ...auth, useCache: false }),
       ])
       if (!statsRes.ok && !pagesRes.ok && pagesRes.status !== 404) {
@@ -939,6 +1252,332 @@ export function apply(ctx, rawConfig) {
       }
       return formatBankStats(target.resolution.bank, statsRes, pagesRes)
     }
+    if (action === 'docs') {
+      const lane = resolveActiveLane(settings, findIntegration())
+      if (lane === 'off') return 'Refused: memory governance is disabled (memoryLane: off).'
+      if (lane === 'missing-external') {
+        return 'Refused: memoryLane is set to external and @vectorize-io/hindsight-coding-agents is not installed.'
+      }
+      const target = resolveRuntimeTarget(cwd)
+      if (target.server.disabled) {
+        return target.isOptedOut
+          ? 'Refused: this directory is outside optInOnly/optInPaths.'
+          : 'Refused: Hindsight is disabled in the shared config (disabled: true).'
+      }
+      if (options.limit !== undefined && (!Number.isInteger(options.limit) || options.limit < 1 || options.limit > 200)) {
+        return 'Refused: --limit for docs must be an integer 1..200.'
+      }
+      const timeoutMs = Number(target.effective.injectTimeoutMs ?? settings.injectTimeoutMs ?? 7000) || 7000
+      const res = await withDaemonWake(target, timeoutMs, () => listDocuments({
+        apiUrl: target.server.apiUrl,
+        apiToken: target.server.token,
+        tokenProvider: liveTokenProvider(cwd),
+        bankId: target.resolution.bank,
+        query: options.query,
+        limit: options.limit ?? 20,
+        timeoutMs,
+      }))
+      if (!res.ok) {
+        if (res.status === 404) {
+          if (options.json === true) return JSON.stringify({ bank: target.resolution.bank, total: 0, documents: [] }, null, 2)
+          return `Bank ${target.resolution.bank} has no documents yet (404).`
+        }
+        return `Docs failed (${res.status}): ${res.error}`
+      }
+      if (options.json === true) {
+        return JSON.stringify({ bank: target.resolution.bank, total: res.total, documents: res.documents }, null, 2)
+      }
+      if (res.documents.length === 0) {
+        return options.query
+          ? `No documents in bank ${target.resolution.bank} matching "${options.query}".`
+          : `Bank ${target.resolution.bank} has no documents yet.`
+      }
+      return [
+        `Documents in ${target.resolution.bank} (${res.documents.length}${res.total > res.documents.length ? ` of ${res.total}` : ''}):`,
+        ...res.documents.map((doc) => {
+          const meta = [doc.context, doc.chunkCount > 0 ? `${doc.chunkCount} chunks` : '', doc.updatedAt || doc.createdAt || ''].filter(Boolean).join(' · ')
+          const preview = doc.preview ? `\n  ${doc.preview}` : ''
+          return `- [${doc.id}]${meta ? ` (${meta})` : ''}${preview}`
+        }),
+      ].join('\n')
+    }
+    if (action === 'forget') {
+      const spec = String(options.query ?? '').trim()
+      if (!spec) {
+        return 'Refused: specify a document ID or page:<id>, e.g. /hindsight forget survey:codebase-map or /hindsight forget page:p-arch.'
+      }
+      if (settings.allowMemoryRetain === false) {
+        return 'Refused: memory retention is disabled in bundle settings (allowMemoryRetain: false).'
+      }
+      const lane = resolveActiveLane(settings, findIntegration())
+      if (lane === 'off') return 'Refused: memory governance is disabled (memoryLane: off).'
+      if (lane === 'missing-external') {
+        return 'Refused: memoryLane is set to external and @vectorize-io/hindsight-coding-agents is not installed.'
+      }
+      const target = resolveRuntimeTarget(cwd)
+      if (target.server.disabled) {
+        return target.isOptedOut
+          ? 'Refused: this directory is outside optInOnly/optInPaths.'
+          : 'Refused: Hindsight is disabled in the shared config (disabled: true).'
+      }
+      if (process.env.HINDSIGHT_RETAIN_SESSIONS === 'false' || target.effective.retainSessions === false) {
+        return 'Refused: session retention is disabled (HINDSIGHT_RETAIN_SESSIONS=false or retainSessions: false).'
+      }
+      const isPage = spec.startsWith('page:')
+      const targetId = isPage ? spec.slice('page:'.length).trim() : spec
+      if (!targetId) {
+        return 'Refused: specify a document ID or page:<id>, e.g. /hindsight forget survey:codebase-map or /hindsight forget page:p-arch.'
+      }
+      const timeoutMs = Number(target.effective.injectTimeoutMs ?? settings.injectTimeoutMs ?? 7000) || 7000
+      const tokenProvider = liveTokenProvider(cwd)
+      const res = await withDaemonWake(target, timeoutMs, () => (
+        isPage
+          ? deletePage({ apiUrl: target.server.apiUrl, apiToken: target.server.token, tokenProvider, bankId: target.resolution.bank, pageId: targetId, timeoutMs })
+          : deleteDocument({ apiUrl: target.server.apiUrl, apiToken: target.server.token, tokenProvider, bankId: target.resolution.bank, documentId: targetId, timeoutMs })
+      ))
+      if (!res.ok) return `Forget failed (${res.status}): ${res.error}`
+      record({ event: 'builtin_forget_ok', bank: target.resolution.bank, kind: isPage ? 'page' : 'document', id: targetId })
+      if (options.json === true) {
+        return JSON.stringify({ bank: target.resolution.bank, kind: isPage ? 'page' : 'document', id: targetId, deleted: true }, null, 2)
+      }
+      return `Deleted ${isPage ? 'page' : 'document'} ${targetId} from bank ${target.resolution.bank}.`
+    }
+    if (action === 'consolidate') {
+      if (settings.allowMemoryRetain === false) {
+        return 'Refused: memory retention is disabled in bundle settings (allowMemoryRetain: false).'
+      }
+      const lane = resolveActiveLane(settings, findIntegration())
+      if (lane === 'off') return 'Refused: memory governance is disabled (memoryLane: off).'
+      if (lane === 'missing-external') {
+        return 'Refused: memoryLane is set to external and @vectorize-io/hindsight-coding-agents is not installed.'
+      }
+      const target = resolveRuntimeTarget(cwd)
+      if (target.server.disabled) {
+        return target.isOptedOut
+          ? 'Refused: this directory is outside optInOnly/optInPaths.'
+          : 'Refused: Hindsight is disabled in the shared config (disabled: true).'
+      }
+      if (process.env.HINDSIGHT_RETAIN_SESSIONS === 'false' || target.effective.retainSessions === false) {
+        return 'Refused: session retention is disabled (HINDSIGHT_RETAIN_SESSIONS=false or retainSessions: false).'
+      }
+      await memoryLane.flushRetains()
+      const res = await withDaemonWake(target, 15_000, () => triggerConsolidation({
+        apiUrl: target.server.apiUrl,
+        apiToken: target.server.token,
+        tokenProvider: liveTokenProvider(cwd),
+        bankId: target.resolution.bank,
+        timeoutMs: 15_000,
+      }))
+      if (!res.ok) return `Consolidate failed (${res.status}): ${res.error}`
+      record({ event: 'builtin_consolidate_ok', bank: target.resolution.bank, operationId: res.operationId })
+      if (options.json === true) {
+        return JSON.stringify({ bank: target.resolution.bank, consolidated: true, operationId: res.operationId }, null, 2)
+      }
+      return `Triggered consolidation for bank ${target.resolution.bank}${res.operationId ? ` (operation ${res.operationId})` : ''}.`
+    }
+    if (action === 'ops') {
+      const lane = resolveActiveLane(settings, findIntegration())
+      if (lane === 'off') return 'Refused: memory governance is disabled (memoryLane: off).'
+      if (lane === 'missing-external') {
+        return 'Refused: memoryLane is set to external and @vectorize-io/hindsight-coding-agents is not installed.'
+      }
+      const target = resolveRuntimeTarget(cwd)
+      if (target.server.disabled) {
+        return target.isOptedOut
+          ? 'Refused: this directory is outside optInOnly/optInPaths.'
+          : 'Refused: Hindsight is disabled in the shared config (disabled: true).'
+      }
+      if (options.limit !== undefined && (!Number.isInteger(options.limit) || options.limit < 1 || options.limit > 100)) {
+        return 'Refused: --limit for ops must be an integer 1..100.'
+      }
+      const timeoutMs = Number(target.effective.injectTimeoutMs ?? settings.injectTimeoutMs ?? 7000) || 7000
+      const res = await withDaemonWake(target, timeoutMs, () => listOperations({
+        apiUrl: target.server.apiUrl,
+        apiToken: target.server.token,
+        tokenProvider: liveTokenProvider(cwd),
+        bankId: target.resolution.bank,
+        status: options.query,
+        limit: options.limit ?? 20,
+        timeoutMs,
+      }))
+      if (!res.ok) {
+        if (res.status === 404) {
+          if (options.json === true) return JSON.stringify({ bank: target.resolution.bank, activeCount: 0, total: 0, operations: [] }, null, 2)
+          return `Bank ${target.resolution.bank} has no operations yet (404).`
+        }
+        return `Ops failed (${res.status}): ${res.error}`
+      }
+      if (options.json === true) {
+        return JSON.stringify({ bank: target.resolution.bank, activeCount: res.activeCount, total: res.total, operations: res.operations }, null, 2)
+      }
+      if (res.operations.length === 0) {
+        return options.query
+          ? `No "${options.query}" operations in bank ${target.resolution.bank} (${res.activeCount} active of ${res.total} total).`
+          : `No operations recorded in bank ${target.resolution.bank}.`
+      }
+      return [
+        `Operations in ${target.resolution.bank} (${res.operations.length} shown · ${res.activeCount} active · ${res.total} total):`,
+        ...res.operations.map((op) => `- [${op.id}] ${op.type} · ${op.status}${op.updatedAt || op.createdAt ? ` · ${op.updatedAt || op.createdAt}` : ''}${op.error ? ` — ${op.error}` : ''}`),
+      ].join('\n')
+    }
+    if (action === 'export') {
+      const fileArg = String(options.query ?? '').trim()
+      if (!fileArg && options.json !== true) {
+        return 'Refused: specify a destination file path (/hindsight export <file.json>) or pass --json.'
+      }
+      const lane = resolveActiveLane(settings, findIntegration())
+      if (lane === 'off') return 'Refused: memory governance is disabled (memoryLane: off).'
+      if (lane === 'missing-external') {
+        return 'Refused: memoryLane is set to external and @vectorize-io/hindsight-coding-agents is not installed.'
+      }
+      const target = resolveRuntimeTarget(cwd)
+      if (target.server.disabled) {
+        return target.isOptedOut
+          ? 'Refused: this directory is outside optInOnly/optInPaths.'
+          : 'Refused: Hindsight is disabled in the shared config (disabled: true).'
+      }
+      const timeoutMs = Number(target.effective.injectTimeoutMs ?? settings.injectTimeoutMs ?? 15000) || 15000
+      const res = await withDaemonWake(target, timeoutMs, () => exportBankSnapshot({
+        apiUrl: target.server.apiUrl,
+        apiToken: target.server.token,
+        tokenProvider: liveTokenProvider(cwd),
+        bankId: target.resolution.bank,
+        redactFn: redactSecrets,
+        timeoutMs,
+      }))
+      if (!res.ok) return `Export failed (${res.status}): ${res.error}`
+      const serialized = `${JSON.stringify(res.snapshot, null, 2)}\n`
+      if (fileArg) {
+        const outPath = resolve(cwd, fileArg)
+        const dir = dirname(outPath)
+        mkdirSync(dir, { recursive: true })
+        sweepStaleTemps(outPath)
+        const temp = `${outPath}.tmp-${process.pid}-${Date.now()}-${randomUUID().slice(0, 8)}`
+        writeFileSync(temp, serialized, { encoding: 'utf8', mode: 0o600 })
+        try {
+          renameSync(temp, outPath)
+        } catch (error) {
+          try { unlinkSync(temp) } catch { /* ignore */ }
+          throw error
+        }
+        if (options.json === true) {
+          return JSON.stringify({
+            ok: true,
+            bank: target.resolution.bank,
+            format: BANK_SNAPSHOT_FORMAT,
+            file: outPath,
+            pages: res.snapshot.pages.length,
+          }, null, 2)
+        }
+        return `Exported ${res.snapshot.pages.length} page(s) from bank ${target.resolution.bank} to ${outPath} (${BANK_SNAPSHOT_FORMAT}).`
+      }
+      return serialized.trimEnd()
+    }
+    if (action === 'import') {
+      const fileArg = String(options.query ?? '').trim()
+      if (!fileArg) return 'Refused: provide a snapshot JSON file path, e.g. /hindsight import backup.json.'
+      if (settings.allowMemoryRetain === false) {
+        return 'Refused: memory retention is disabled in bundle settings (allowMemoryRetain: false).'
+      }
+      const lane = resolveActiveLane(settings, findIntegration())
+      if (lane === 'off') return 'Refused: memory governance is disabled (memoryLane: off).'
+      if (lane === 'missing-external') {
+        return 'Refused: memoryLane is set to external and @vectorize-io/hindsight-coding-agents is not installed.'
+      }
+      const target = resolveRuntimeTarget(cwd)
+      if (target.server.disabled) {
+        return target.isOptedOut
+          ? 'Refused: this directory is outside optInOnly/optInPaths.'
+          : 'Refused: Hindsight is disabled in the shared config (disabled: true).'
+      }
+      if (process.env.HINDSIGHT_RETAIN_SESSIONS === 'false' || target.effective.retainSessions === false) {
+        return 'Refused: session retention is disabled (HINDSIGHT_RETAIN_SESSIONS=false or retainSessions: false).'
+      }
+      const inPath = resolve(cwd, fileArg)
+      let snapshot
+      try {
+        snapshot = JSON.parse(readFileSync(inPath, 'utf8'))
+      } catch (error) {
+        return `Import failed: could not read JSON snapshot ${inPath} (${error.message}).`
+      }
+      const timeoutMs = Number(target.effective.injectTimeoutMs ?? settings.injectTimeoutMs ?? 15000) || 15000
+      const scopes = target.effective.observationScopes ?? settings.observationScopes
+      const res = await withDaemonWake(target, timeoutMs, () => importBankSnapshot({
+        apiUrl: target.server.apiUrl,
+        apiToken: target.server.token,
+        tokenProvider: liveTokenProvider(cwd),
+        bankId: target.resolution.bank,
+        snapshot,
+        observationScopes: scopes,
+        redactFn: redactSecrets,
+        timeoutMs,
+      }))
+      if (!res.ok) return `Import failed (${res.status}): ${res.error}`
+      record({ event: 'builtin_import_ok', bank: target.resolution.bank, createdPages: res.createdPages, retainedPages: res.retainedPages })
+      if (options.json === true) {
+        return JSON.stringify({ bank: target.resolution.bank, file: inPath, ...res }, null, 2)
+      }
+      return `Imported snapshot into bank ${target.resolution.bank}: ${res.createdPages} page(s) created · ${res.retainedPages} page(s) retained${res.configSynced ? ' · bank config synced' : ''}.`
+    }
+    if (action === 'daemon') {
+      const sub = (String(options.query ?? 'status').trim() || 'status').toLowerCase()
+      if (!['status', 'start', 'stop'].includes(sub)) {
+        return `Refused: unknown daemon subcommand "${sub}". Use /hindsight daemon [status|start|stop].`
+      }
+      const target = resolveRuntimeTarget(cwd)
+      const baseOpts = {
+        apiUrl: target.server.apiUrl,
+        apiToken: target.server.token,
+        apiPort: target.effective.apiPort ?? 9077,
+        daemonIdleTimeout: target.effective.daemonIdleTimeout,
+        daemonProfile: target.effective.daemonProfile,
+        embedPackagePath: target.effective.embedPackagePath ?? process.env.HINDSIGHT_EMBED_PACKAGE_PATH,
+        embedVersion: target.effective.embedVersion ?? process.env.HINDSIGHT_EMBED_VERSION,
+      }
+      if (sub === 'status') {
+        const health = await requestHindsight({
+          apiUrl: target.server.apiUrl,
+          apiToken: target.server.token,
+          tokenProvider: liveTokenProvider(cwd),
+          path: '/health',
+          timeoutMs: 1500,
+          retry: false,
+        })
+        const running = Boolean(health.ok)
+        if (options.json === true) {
+          return JSON.stringify({
+            running,
+            mode: target.server.mode,
+            apiUrl: target.server.apiUrl,
+            profile: baseOpts.daemonProfile ?? 'coding-agents',
+            status: health.status,
+            version: health.data?.version ?? null,
+            error: running ? null : health.error,
+          }, null, 2)
+        }
+        return running
+          ? `Hindsight daemon running — ${target.server.apiUrl} (${target.server.mode}${health.data?.version ? ` · v${health.data.version}` : ''})`
+          : `Hindsight daemon stopped — ${target.server.apiUrl} (${target.server.mode}${health.error ? ` · ${health.error}` : ''})`
+      }
+      if (target.server.mode !== 'daemon' && !isLoopbackUrl(target.server.apiUrl)) {
+        return `Refused: /hindsight daemon ${sub} only manages local daemon servers (current: ${target.server.apiUrl}, mode ${target.server.mode}).`
+      }
+      if (sub === 'start') {
+        const res = await ensureDaemonAwake({ ...baseOpts, waitMs: 3000 })
+        if (!res.ok) return `Daemon failed to start: ${res.error}`
+        if (res.spawned) record({ event: 'daemon_started', harness: 'dsh', apiUrl: target.server.apiUrl })
+        if (options.json === true) return JSON.stringify({ action: 'start', apiUrl: target.server.apiUrl, ...res }, null, 2)
+        return res.spawned
+          ? `Hindsight daemon started at ${target.server.apiUrl}.`
+          : `Hindsight daemon is already running at ${target.server.apiUrl}.`
+      }
+      const res = await stopLocalDaemon({ ...baseOpts, waitMs: 3000 })
+      if (!res.ok) return `Daemon failed to stop: ${res.error}`
+      if (options.json === true) return JSON.stringify({ action: 'stop', apiUrl: target.server.apiUrl, ...res }, null, 2)
+      return res.alreadyStopped
+        ? `Hindsight daemon was already stopped at ${target.server.apiUrl}.`
+        : `Hindsight daemon stopped at ${target.server.apiUrl}.`
+    }
     if (action === 'probe') {
       const integration = findIntegration()
       const lane = resolveActiveLane(settings, integration)
@@ -949,12 +1588,14 @@ export function apply(ctx, rawConfig) {
         return 'Hindsight memory is disabled (memoryLane: off).'
       }
       const target = resolveRuntimeTarget(cwd)
-      const probe = await probeServer({
+      const tokenProvider = liveTokenProvider(cwd)
+      const probe = await withDaemonWake(target, 4000, () => probeServer({
         apiUrl: target.server.apiUrl,
         apiToken: target.server.token,
+        tokenProvider,
         bankId: target.resolution.bank,
         timeoutMs: 4000,
-      })
+      }))
       return `Hindsight server (${lane}) — ${formatProbe(probe)}\n  ${target.server.apiUrl} · bank ${target.resolution.bank} (${target.resolution.source})${target.server.tokenSet ? '' : ' · no token configured'}`
     }
     if (action === 'suggest') {
@@ -1036,29 +1677,32 @@ export function apply(ctx, rawConfig) {
     try {
       commandCtx.commands.register({
         name: 'hindsight',
-        description: 'Hindsight memory: status [--json] | stats [--json] | init [--limit N] | pages [query] [--limit N] | recall <query> [--limit N] | reflect <query> | retain <note> | seed [--limit N] | tune [--dry-run] [--overwrite] [--cap N] | revert [--dry-run] | probe | suggest | enable | disable',
+        description: 'Hindsight memory: status [--json] | stats [--json] | config [key [val]] [--unset] [--dry-run] [--json] | init [--limit N] | sync [--limit N] [--json] | survey [--dry-run] [--json] | docs [query] [--limit N] [--json] | forget <doc_id|page:id> [--json] | consolidate [--json] | ops [status|active] [--limit N] [--json] | export <file> [--json] | import <file> [--json] | daemon [status|start|stop] [--json] | pages [query] [--limit N] | read <page_id|title|path> [--json] | recall <query> [--limit N] | reflect <query> | retain <note> | seed [--limit N] | tune [--dry-run] [--overwrite] [--cap N] | revert [--dry-run] | probe | suggest | enable | disable',
         async handler(invocation) {
           const parts = String(invocation?.rawInput ?? '').trim().split(/\s+/).filter(Boolean)
           const action = parts.shift() || 'status'
           if (!COMMAND_ACTIONS.includes(action)) {
             return { kind: 'error', text: `Unknown action "${action}". Use ${COMMAND_ACTIONS.join(', ')}.` }
           }
-          const acceptsQuery = ['pages', 'recall', 'reflect', 'retain'].includes(action)
+          const acceptsQuery = ['config', 'docs', 'forget', 'ops', 'pages', 'read', 'recall', 'reflect', 'retain', 'export', 'import', 'daemon'].includes(action)
           const flags = parseCommandFlags(parts, { allowPositional: acceptsQuery })
           if (flags.unknown) {
-            return { kind: 'error', text: `Unknown option "${flags.unknown}". Use --dry-run, --overwrite, --cap N, --limit N, or --json.` }
+            return { kind: 'error', text: `Unknown option "${flags.unknown}". Use --dry-run, --overwrite, --unset, --cap N, --limit N, or --json.` }
           }
           if ((flags.overwrite || flags.cap !== undefined) && action !== 'tune') {
             return { kind: 'error', text: 'Options --overwrite and --cap are only valid for tune.' }
           }
-          if (flags.limit !== undefined && !['init', 'seed', 'pages', 'recall'].includes(action)) {
-            return { kind: 'error', text: 'Option --limit is only valid for init, seed, pages, or recall.' }
+          if (flags.unset && action !== 'config') {
+            return { kind: 'error', text: 'Option --unset is only valid for config.' }
           }
-          if (flags.dryRun && !['tune', 'revert'].includes(action)) {
-            return { kind: 'error', text: 'Option --dry-run is only valid for tune or revert.' }
+          if (flags.limit !== undefined && !['init', 'sync', 'seed', 'pages', 'recall', 'docs', 'ops'].includes(action)) {
+            return { kind: 'error', text: 'Option --limit is only valid for init, sync, seed, pages, recall, docs, or ops.' }
           }
-          if (flags.json && !['status', 'stats'].includes(action)) {
-            return { kind: 'error', text: 'Option --json is only valid for status or stats.' }
+          if (flags.dryRun && !['tune', 'revert', 'survey', 'config'].includes(action)) {
+            return { kind: 'error', text: 'Option --dry-run is only valid for tune, revert, survey, or config.' }
+          }
+          if (flags.json && !['status', 'stats', 'config', 'sync', 'survey', 'docs', 'forget', 'consolidate', 'ops', 'read', 'export', 'import', 'daemon'].includes(action)) {
+            return { kind: 'error', text: 'Option --json is only valid for status, stats, config, sync, survey, docs, forget, consolidate, ops, read, export, import, or daemon.' }
           }
           try {
             const text = await runAction(action, {
@@ -1066,12 +1710,13 @@ export function apply(ctx, rawConfig) {
               sessionId: invocation?.agent?.session?.header?.id,
               dryRun: flags.dryRun === true,
               overwrite: flags.overwrite ? true : undefined,
+              unset: flags.unset === true,
               cap: flags.cap,
               limit: flags.limit,
               query: flags.positional.join(' '),
               json: flags.json === true,
             })
-            const isError = /^(?:Refused:|Init failed|Seed failed:|Pages failed|Recall failed|Reflect failed|Retain failed|Stats failed)/.test(text)
+            const isError = /^(?:Refused:|Config failed:|Init failed|Sync failed|Survey failed|Docs failed|Forget failed|Consolidate failed|Ops failed|Read failed|Export failed|Import failed|Daemon failed|Seed failed:|Pages failed|Recall failed|Reflect failed|Retain failed|Stats failed)/.test(text)
             return { kind: isError ? 'error' : 'success', text }
           } catch (error) {
             return { kind: 'error', text: String(error?.message ?? error) }
@@ -1090,6 +1735,7 @@ function parseCommandFlags(parts, { allowPositional = false } = {}) {
     const part = parts[index]
     if (part === '--dry-run') flags.dryRun = true
     else if (part === '--overwrite') flags.overwrite = true
+    else if (part === '--unset') flags.unset = true
     else if (part === '--json') flags.json = true
     else if (part === '--cap') {
       const raw = index + 1 < parts.length ? parts[++index] : ''

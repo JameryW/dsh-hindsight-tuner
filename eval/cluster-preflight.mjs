@@ -11,7 +11,11 @@
 import { pathToFileURL } from 'node:url'
 import { readFileSync } from 'node:fs'
 
-import { estimateTokens, extractQueryTerms, queryTermWeight, sectionScore, termMatches } from '../lib/tokens.js'
+import { estimateCalibratedTokens, estimateTokens, extractQueryTerms, queryTermWeight, sectionScore, termMatches } from '../lib/tokens.js'
+
+function resolveTokenCounter(tokenMode) {
+  return tokenMode === 'calibrated' ? estimateCalibratedTokens : estimateTokens
+}
 
 const SCREENING_SETS = new Set(['screening', 'train', 'training', 'dev'])
 const PAGE_TOKEN_BUDGET = 300
@@ -199,7 +203,9 @@ export function buildClusterPage({
   commit = '',
   tau = null,
   tokenBudget = PAGE_TOKEN_BUDGET,
+  tokenMode = 'fast',
 } = {}) {
+  const count = resolveTokenCounter(tokenMode)
   const members = (Array.isArray(texts) ? texts : []).filter((text) => typeof text === 'string' && text.trim())
   const ranked = signatureTerms(members)
   const suppliedPath = typeof path === 'string' && members.some((text) => text.includes(path)) ? path : ''
@@ -222,7 +228,7 @@ export function buildClusterPage({
   let includeFooter = true
   const budget = Number.isFinite(tokenBudget) && tokenBudget > 0 ? tokenBudget : PAGE_TOKEN_BUDGET
   let content = render(terms, sentence, includeFooter)
-  while (estimateTokens(content) > budget) {
+  while (count(content) > budget) {
     if (terms.length > 0) terms = terms.slice(0, -1)
     else if (includeFooter) includeFooter = false
     else if (sentence) sentence = ''
@@ -238,7 +244,7 @@ export function buildClusterPage({
     tags: [pageId],
     title: `Cluster: ${label}`,
     content,
-    tokens: estimateTokens(content),
+    tokens: count(content),
     terms: terms.map((entry) => entry.term),
   }
 }
@@ -296,9 +302,10 @@ export function injectionText(pages) {
  * solve on the same attempt, cost moves with r. Treatment attempts must fall
  * below `1/r` of the baseline attempts before cost per solved node drops.
  */
-export function tokenRatio(baselinePages, treatmentPages) {
-  const baselineTokens = estimateTokens(injectionText(baselinePages))
-  const treatmentTokens = estimateTokens(injectionText(treatmentPages))
+export function tokenRatio(baselinePages, treatmentPages, { tokenMode = 'fast' } = {}) {
+  const count = resolveTokenCounter(tokenMode)
+  const baselineTokens = count(injectionText(baselinePages))
+  const treatmentTokens = count(injectionText(treatmentPages))
   const r = baselineTokens > 0 ? treatmentTokens / baselineTokens : null
   return {
     baselineTokens,
@@ -404,6 +411,7 @@ export function suggestCut({
  * This does not call the bank. Search hits stay whatever the two banks returned.
  */
 export function runPreflight(input = {}) {
+  const tokenMode = input.tokenMode === 'calibrated' ? 'calibrated' : 'fast'
   const tau = Number.isFinite(Number(input.tau)) ? Number(input.tau) : Infinity
   const minMembers = Number.isFinite(Number(input.minMembers)) ? Number(input.minMembers) : DEFAULT_MIN_MEMBERS
   const forest = minimumSpanningForest(input.edges)
@@ -416,6 +424,7 @@ export function runPreflight(input = {}) {
     commit: input.commit,
     tau,
     tokenBudget: input.tokenBudget,
+    tokenMode,
   }))
   const clusterIds = pages.map((page) => page.id)
   const tasks = Array.isArray(input.tasks) ? input.tasks : []
@@ -427,7 +436,7 @@ export function runPreflight(input = {}) {
       clusterIds: ids,
       prompt: task.prompt ?? '',
     })
-    const ratio = tokenRatio(task.baseline ?? [], task.treatment ?? [])
+    const ratio = tokenRatio(task.baseline ?? [], task.treatment ?? [], { tokenMode })
     return {
       id: task.id ?? null,
       set: task.set,
@@ -449,13 +458,20 @@ export function runPreflight(input = {}) {
     pageCount: pages.length,
     pageCap: Number.isFinite(Number(input.pageCap)) ? Number(input.pageCap) : DEFAULT_PAGE_CAP,
   })
-  return { forest, clusters, pages, rows, decision, suggestion }
+  return { tokenMode, forest, clusters, pages, rows, decision, suggestion }
 }
 
 function main() {
-  const file = process.argv[2]
+  const args = process.argv.slice(2)
+  let file = null
+  let tokenMode = null
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === '--token-mode' && i + 1 < args.length) tokenMode = args[++i]
+    else if (args[i].startsWith('--token-mode=')) tokenMode = args[i].slice('--token-mode='.length)
+    else if (!file) file = args[i]
+  }
   if (!file) {
-    process.stderr.write('usage: node eval/cluster-preflight.mjs <preflight.json>\n')
+    process.stderr.write('usage: node eval/cluster-preflight.mjs <preflight.json> [--token-mode fast|calibrated]\n')
     process.exit(1)
   }
   let input
@@ -465,7 +481,7 @@ function main() {
     process.stderr.write(`cluster-preflight: cannot read ${file}: ${error.message}\n`)
     process.exit(1)
   }
-  const result = runPreflight(input)
+  const result = runPreflight(tokenMode ? { ...input, tokenMode } : input)
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
 }
 

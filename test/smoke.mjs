@@ -37,8 +37,8 @@ delete process.env.DSH_INSTALL_DIR
 for (const name of ['HINDSIGHT_AUTO_INJECT', 'HINDSIGHT_API_URL', 'HINDSIGHT_API_PORT', 'HINDSIGHT_DISABLED']) delete process.env[name]
 
 const { estimateTokens, truncateToBudget, trimToBudget, allocateBudget, countTokens, percentile, FALLBACK_MARGIN, overlapRatio, repetitionRatio, extractQueryTerms, prioritizeSectionsByQuery, selectSectionsByQuery, buildRecoverableMarker, queryRelevance, splitBlocks } = await import('../lib/tokens.js')
-const { applyTuning, revertTuning, readConfigFile, getPath, autoTuneEnabled, setAutoTune, sweepStaleTemps, tunerState } = await import('../lib/config-file.js')
-const { bankResolution, classifyMoveEvent, cordisRuntimeInfo, diagPath, effectiveConfig, effectiveServer, expandBankTemplate, hotReloadDiagnostics, installedBundles, isProfileRoot, legacyToolNames, optedOut, profileRoots, projectName, summarizeActivity } = await import('../lib/diagnostics.js')
+const { applyTuning, revertTuning, readConfigFile, getPath, autoTuneEnabled, setAutoTune, sweepStaleTemps, tunerState, readSyncState, writeBankSyncState, syncStatePath } = await import('../lib/config-file.js')
+const { bankResolution, classifyMoveEvent, cordisRuntimeInfo, diagPath, effectiveConfig, effectiveServer, expandBankTemplate, hotReloadDiagnostics, installedBundles, isProfileRoot, legacyToolNames, optedOut, probeServer, profileRoots, projectName, summarizeActivity } = await import('../lib/diagnostics.js')
 const { record, flushJournal, journalPending, summarizeTunerJournal } = await import('../lib/log.js')
 
 // --- P37 cordis realm and hot-reload diagnostics ---------------------------
@@ -2447,7 +2447,17 @@ try {
       res.end('{"status":"ok"}')
       return
     }
-    if (req.url?.includes('/pages/tree')) {
+    if (req.url?.includes('/pages/tree') || req.url?.includes('/knowledge-base/tree')) {
+      if (serverMode === 'legacy-kb') {
+        if (req.url.includes('/knowledge-base/tree')) {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end('{"bank_id":"demo","roots":[{"id":"p1","title":"Overview"}]}')
+        } else {
+          res.writeHead(404, { 'content-type': 'application/json' })
+          res.end('{"detail":"Not Found"}')
+        }
+        return
+      }
       if (serverMode === '401') {
         res.writeHead(401, { 'content-type': 'application/json' })
         res.end('{"detail":"Authentication failed: API key required"}')
@@ -2473,10 +2483,13 @@ try {
   const port = server.address().port
   const baseUrl = `http://127.0.0.1:${port}`
 
-  function runVerify(extraEnv) {
+  function runVerify(extraEnv, { keepEnvUrl = false } = {}) {
     return new Promise((resolveProc, rejectProc) => {
       const env = { ...process.env, ...extraEnv }
-      for (const k of ['HINDSIGHT_API_TOKEN', 'HINDSIGHT_API_URL', 'HINDSIGHT_API_PORT', 'HINDSIGHT_AUTO_INJECT', 'HINDSIGHT_DISABLED']) {
+      const stripKeys = keepEnvUrl
+        ? ['HINDSIGHT_API_TOKEN', 'HINDSIGHT_API_PORT', 'HINDSIGHT_AUTO_INJECT', 'HINDSIGHT_DISABLED']
+        : ['HINDSIGHT_API_TOKEN', 'HINDSIGHT_API_URL', 'HINDSIGHT_API_PORT', 'HINDSIGHT_AUTO_INJECT', 'HINDSIGHT_DISABLED']
+      for (const k of stripKeys) {
         delete env[k]
       }
       const child = spawn(process.execPath, [join(root, 'scripts', 'verify-live.mjs'), '--json'], {
@@ -2647,6 +2660,48 @@ try {
     assert.equal(resRootsSeeded.code, 0)
     assert.equal(byName(resRootsSeeded, 'bank').status, 'pass')
     assert.match(byName(resRootsSeeded, 'bank').detail, /is seeded/)
+
+    // 6h: Missing coding-agent.json + HINDSIGHT_API_URL -> env-only NOTE config + PASS health/bank.
+    const caseEnv = join(scratch, 'verify-env')
+    mkdirSync(caseEnv, { recursive: true })
+    const resEnv = await runVerify({
+      DSH_HOME: join(caseEnv, 'dsh-home'),
+      HINDSIGHT_CONFIG: join(caseEnv, 'nonexistent-config.json'),
+      HINDSIGHT_DIAG_FILE: join(caseEnv, 'diag.jsonl'),
+      HINDSIGHT_API_URL: baseUrl,
+    }, { keepEnvUrl: true })
+    assert.equal(resEnv.code, 0)
+    assert.equal(byName(resEnv, 'config').status, 'note')
+    assert.match(byName(resEnv, 'config').detail, /using environment configuration/)
+    assert.equal(byName(resEnv, 'health').status, 'pass')
+    assert.equal(byName(resEnv, 'bank').status, 'pass')
+
+    // 6i: Unrouted 404 on /pages/tree falls back to /knowledge-base/tree.
+    serverMode = 'legacy-kb'
+    const resLegacyKb = await runVerify({
+      DSH_HOME: join(caseB, 'dsh-home'),
+      HINDSIGHT_CONFIG: join(caseB, 'coding-agent.json'),
+      HINDSIGHT_DIAG_FILE: join(caseB, 'diag.jsonl'),
+    })
+    assert.equal(resLegacyKb.code, 0)
+    assert.equal(byName(resLegacyKb, 'bank').status, 'pass')
+    assert.match(byName(resLegacyKb, 'bank').detail, /is seeded/)
+
+    // 6j: Built-in standalone lane treats missing coding-agent.json as a NOTE, not FAIL.
+    const caseJ = join(scratch, 'verify-standalone-missing-cfg')
+    const emptyProfile = join(caseJ, 'empty-profile')
+    mkdirSync(emptyProfile, { recursive: true })
+    const resJ = await runVerify({
+      DSH_HOME: join(caseJ, 'dsh-home'),
+      DSH_PROFILE_DIR: emptyProfile,
+      HINDSIGHT_INTEGRATION_DIR: '/nonexistent',
+      HINDSIGHT_CONFIG: join(caseJ, 'missing-coding-agent.json'),
+      HINDSIGHT_DIAG_FILE: join(caseJ, 'diag.jsonl'),
+      HINDSIGHT_NO_DAEMON_SPAWN: '1',
+    })
+    assert.equal(resJ.data.lane, 'builtin', 'reports builtin standalone lane when external integration is absent')
+    assert.equal(byName(resJ, 'config').status, 'note', 'missing config in standalone mode is a note, not fail')
+    assert.match(byName(resJ, 'config').detail, /built-in standalone lane/)
   } finally {
     await new Promise((resolveClose) => server.close(resolveClose))
   }
@@ -2866,6 +2921,7 @@ try {
       'hindsight_retain',
       'hindsight_ingest_document',
       'hindsight_capture_initiative',
+      'hindsight_survey_codebase',
     ],
     'standalone profile registers hindsight_tuner first followed by all built-in Hindsight tools',
   )
@@ -3112,15 +3168,33 @@ try {
   assert.match(calStatus, /calibrated BPE estimate \(built-in, zero-dependency\)/)
   for (const dispose of calHarness.disposers) dispose()
 
-  // Secret redaction scrubs bearer tokens, API keys, and credential assignments.
-  const secretSample = 'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret and sk-proj-1234567890abcdefghij plus {"apiToken":"topsecret999"} keep trimToBudget'
+  // Secret redaction scrubs bearer/basic tokens, URL credentials, PEM blocks, API keys, and credential assignments.
+  const secretSample = [
+    'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret and Basic dXNlcjpwYXNzMTIz',
+    'postgres://admin:mySecretPass99@localhost:5432/db',
+    'sk-proj-1234567890abcdefghij glpat-abcdefghij1234567890 hf_abcdefghij1234567890 npm_abcdefghij1234567890 hsk_abcdefghij1234567890',
+    'GITHUB_TOKEN=gh_custom_token_123456 DEEPSEEK_API_KEY=ds_secret_987654321 {"apiToken":"topsecret999"}',
+    '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQE\n-----END PRIVATE KEY-----',
+    'keep trimToBudget max_tokens: 2000 prompt_tokens=12345678',
+  ].join(' ')
   const scrubbed = redactSecrets(secretSample)
   assert.ok(!scrubbed.includes('eyJhbGciOiJIUzI1NiJ9'), 'bearer token redacted')
+  assert.ok(!scrubbed.includes('dXNlcjpwYXNzMTIz'), 'basic auth token redacted')
+  assert.ok(!scrubbed.includes('mySecretPass99'), 'URL basic-auth password redacted')
+  assert.ok(scrubbed.includes('postgres://admin:[REDACTED]@localhost:5432/db'), 'URL structure preserved after redaction')
   assert.ok(!scrubbed.includes('sk-proj-1234567890abcdefghij'), 'sk-* key redacted')
+  assert.ok(!scrubbed.includes('glpat-abcdefghij1234567890'), 'glpat-* key redacted')
+  assert.ok(!scrubbed.includes('hf_abcdefghij1234567890'), 'hf_* key redacted')
+  assert.ok(!scrubbed.includes('npm_abcdefghij1234567890'), 'npm_* key redacted')
+  assert.ok(!scrubbed.includes('hsk_abcdefghij1234567890'), 'hsk_* key redacted')
+  assert.ok(!scrubbed.includes('gh_custom_token_123456'), 'GITHUB_TOKEN value redacted')
+  assert.ok(!scrubbed.includes('ds_secret_987654321'), 'DEEPSEEK_API_KEY value redacted')
   assert.ok(!scrubbed.includes('topsecret999'), 'apiToken value redacted')
+  assert.ok(!scrubbed.includes('MIIEvQIBADANBgkqhkiG9w0BAQE'), 'PEM private key redacted')
+  assert.ok(scrubbed.includes('[REDACTED_PRIVATE_KEY]'))
   assert.ok(scrubbed.includes('Bearer [REDACTED]'))
   assert.ok(scrubbed.includes('[REDACTED_KEY]'))
-  assert.ok(scrubbed.includes('keep trimToBudget'), 'normal code identifier preserved')
+  assert.ok(scrubbed.includes('keep trimToBudget max_tokens: 2000 prompt_tokens=12345678'), 'normal identifiers and numeric counters preserved')
 
   // HINDSIGHT_TUNER_* environment overrides let A/B arms switch policies per run without editing cordis.patch.yml.
   const prevTunerEnv = {
@@ -3177,6 +3251,292 @@ try {
     async () => ({ kind: 'enter', messages: [human] }),
   )
   assert.equal(fetchCalledWhenAborted, false, 'governor skips fetchRecall when signal.aborted is true')
+
+  // sync-state.json persists per-bank watermarks without touching state.json
+  const statePathBefore = tunerState().path
+  const stateExistedBefore = existsSync(statePathBefore)
+  const stateRawBefore = stateExistedBefore ? readFileSync(statePathBefore, 'utf8') : null
+  writeBankSyncState('smoke-bank-1', { lastGitSha: '0123456789abcdef0123456789abcdef01234567' })
+  assert.equal(existsSync(syncStatePath()), true, 'sync-state.json created in tuner directory')
+  assert.equal(readSyncState().banks['smoke-bank-1'].lastGitSha, '0123456789abcdef0123456789abcdef01234567')
+  if (stateExistedBefore) {
+    assert.equal(readFileSync(statePathBefore, 'utf8'), stateRawBefore, 'writeBankSyncState never mutates state.json')
+  } else {
+    assert.equal(existsSync(statePathBefore), false, 'writeBankSyncState never creates state.json')
+  }
+
+  // probeServer falls back to /knowledge-base/tree on unrouted 404 but stops on cold-bank 404
+  const probeUrls = []
+  let probeLegacyMode = true
+  const probeSrv = createServer((req, res) => {
+    probeUrls.push(req.url)
+    res.writeHead(req.url.includes('/knowledge-base/tree') ? 200 : 404, { 'content-type': 'application/json' })
+    if (req.url.includes('/knowledge-base/tree')) {
+      res.end('{"roots":[]}')
+    } else {
+      res.end(probeLegacyMode ? '{"detail":"Not Found"}' : '{"detail":"Bank demo not found"}')
+    }
+  })
+  await new Promise((resolveListen) => probeSrv.listen(0, '127.0.0.1', resolveListen))
+  try {
+    const probeBase = `http://127.0.0.1:${probeSrv.address().port}`
+    const legacyProbe = await probeServer({ apiUrl: probeBase, bankId: 'demo', timeoutMs: 2000 })
+    assert.equal(legacyProbe.ok, true, 'probeServer falls back to /knowledge-base/tree on unrouted Not Found 404')
+    assert.deepEqual(probeUrls, [
+      '/v1/default/banks/demo/pages/tree',
+      '/v1/default/banks/demo/knowledge-base/tree',
+    ])
+
+    probeUrls.length = 0
+    probeLegacyMode = false
+    const coldProbe = await probeServer({ apiUrl: probeBase, bankId: 'demo', timeoutMs: 2000 })
+    assert.equal(coldProbe.ok, false)
+    assert.equal(coldProbe.status, 404)
+    assert.deepEqual(probeUrls, ['/v1/default/banks/demo/pages/tree'], 'cold-bank 404 does not trigger /knowledge-base fallback')
+  } finally {
+    await new Promise((resolveClose) => probeSrv.close(resolveClose))
+  }
+
+  // validateConfig checks standalone config keys (gitIngest, pageTriggerType, toolGuideExtra)
+  const { validateConfig } = await import('../lib/validate.js')
+  assert.deepEqual(
+    validateConfig({
+      gitIngest: 'auto',
+      pageTriggerType: 'threshold',
+      toolGuideExtra: 'Prefer page anchors.',
+      daemonProfile: 'coding-agents',
+    }),
+    [],
+    'valid standalone config keys pass validation',
+  )
+  const badStandaloneCfg = validateConfig({
+    gitIngest: 'bogus',
+    pageTriggerType: 'weekly',
+    toolGuideExtra: 123,
+  })
+  assert.deepEqual(
+    badStandaloneCfg.map((i) => i.path).sort(),
+    ['gitIngest', 'pageTriggerType', 'toolGuideExtra'],
+    'validateConfig flags invalid standalone keys',
+  )
+
+  // Static codebase surveyor works offline with zero LLM dependencies and reads full modules (>16KB)
+  const { buildCodebaseSurvey, resolveGitHead } = await import('../lib/client.js')
+  const repoHead = resolveGitHead(root)
+  assert.match(String(repoHead ?? ''), /^[0-9a-f]{40}$/, 'pure-FS resolveGitHead resolves 40-char SHA for repo')
+  const survey = buildCodebaseSurvey({ cwd: root })
+  assert.equal(survey.ok, true)
+  assert.ok(survey.fileCount >= 20, `survey indexed repo files (${survey.fileCount})`)
+  assert.ok(survey.markdown.includes('`lib/governor.js`'), 'survey includes module paths')
+  assert.ok(survey.markdown.includes('`createGovernor`'), 'survey extracts exported symbols')
+  assert.ok(survey.markdown.includes('`surveyCodebase`'), 'survey reads past 16KB to extract late exports in lib/client.js')
+  assert.ok(survey.markdown.includes('`probeServer`'), 'survey reads past 16KB to extract late exports in lib/diagnostics.js')
+  assert.ok(survey.markdown.includes('`lib/tokens.js` — Token accounting'), 'survey extracts >800-char top JSDoc in lib/tokens.js')
+  assert.ok(survey.markdown.includes('`lib/view.js` — Budgeted View'), 'survey extracts >800-char top JSDoc in lib/view.js')
+  assert.ok(!survey.markdown.includes('\n- `') || survey.markdown.endsWith('`') || /\S$/.test(survey.markdown), 'survey trims cleanly on line boundaries')
+
+  // Single-pass calibrated trimming matches reference binary-search trimming byte-for-byte
+  const { subtractRepeated, trimmedLineSet } = await import('../lib/tokens.js')
+  const calibratedFixture = [
+    '# Budget Accounting & ParserNotes',
+    '',
+    "We shouldn't overshoot HTTPRequestParser2026 🚀 boundaries when counting 中文记忆块.",
+    '',
+    '```js',
+    'export function verifyCap(tokenLimit = 128) {',
+    '  return Math.max(0, tokenLimit - 1)',
+    '}',
+    '```',
+    '',
+    'Final paragraph: validate   multi-space padding and trailing CJK 文本溢出控制 behavior.',
+  ].join('\n')
+  const refCalibratedCount = (s) => estimateCalibratedTokens(s)
+  for (let cap = 1; cap <= 120; cap += 1) {
+    assert.equal(
+      trimToBudget(calibratedFixture, cap, '\n…[cut]', estimateCalibratedTokens),
+      trimToBudget(calibratedFixture, cap, '\n…[cut]', refCalibratedCount),
+      `single-pass trimToBudget matches reference binary search at cap=${cap}`,
+    )
+    assert.equal(
+      truncateToBudget(calibratedFixture, cap, '\n…[cut]', estimateCalibratedTokens),
+      truncateToBudget(calibratedFixture, cap, '\n…[cut]', refCalibratedCount),
+      `single-pass truncateToBudget matches reference binary search at cap=${cap}`,
+    )
+  }
+
+  // selectSectionsByQuery memoizes section token counts instead of re-counting across greedy passes
+  let selectCountCalls = 0
+  const spyCount = (s) => {
+    selectCountCalls += 1
+    return estimateCalibratedTokens(s)
+  }
+  const multiSectionDoc = [
+    '# Root',
+    '',
+    '## Alpha',
+    'Alpha line about unrelated cache tuning and workers.',
+    '### SubAlpha',
+    'Detailed SubAlpha budget trimming rules and safety caps.',
+    '## Beta',
+    'Beta rules about network retry backoff.',
+    '## Gamma',
+    'Gamma budget rules with extra context and tokens.',
+  ].join('\n')
+  selectSectionsByQuery(multiSectionDoc, 'budget rules', { maxTokens: 45, count: spyCount })
+  assert.ok(selectCountCalls <= 5, `selectSectionsByQuery memoizes section counts (${selectCountCalls} calls)`)
+
+  // trimmedLineSet + Set-backed subtractRepeated matches string input
+  const prevRecallText = '# Header\n  first line repeated  \n\nsecond block line'
+  const nextRecallText = '# Header\nfirst line repeated\n\nbrand new fact in block two'
+  assert.deepEqual(
+    subtractRepeated(trimmedLineSet(prevRecallText), nextRecallText),
+    subtractRepeated(prevRecallText, nextRecallText),
+    'Set-backed subtractRepeated matches raw string input',
+  )
+
+  // writeBankSyncState sweeps stale <sync-state>.tmp-* crash leftovers
+  const staleSyncTemp = `${syncStatePath()}.tmp-stale-old`
+  writeFileSync(staleSyncTemp, '{"stale":true}')
+  const oldMtime = new Date(Date.now() - 120_000)
+  utimesSync(staleSyncTemp, oldMtime, oldMtime)
+  writeBankSyncState('smoke-bank-2', { lastGitSha: 'fedcba9876543210fedcba9876543210fedcba98' })
+  assert.equal(existsSync(staleSyncTemp), false, 'writeBankSyncState sweeps stale sync-state.json.tmp-* files')
+
+  // Standalone built-in lane prefers tuner.jsonl over leftover legacy diag.jsonl
+  const legacyDiagFile = join(scratch, 'legacy-diag.jsonl')
+  const prevDiagEnv = process.env.HINDSIGHT_DIAG_FILE
+  const prevDshHomeLegacy = process.env.DSH_HOME
+  const standaloneJournalHome = join(scratch, 'standalone-journal-home')
+  mkdirSync(standaloneJournalHome, { recursive: true })
+  writeFileSync(legacyDiagFile, `${JSON.stringify({ ts: new Date().toISOString(), harness: 'dsh', event: 'other_legacy' })}\n`)
+  process.env.HINDSIGHT_DIAG_FILE = legacyDiagFile
+  process.env.DSH_HOME = standaloneJournalHome
+  try {
+    const builtinHarness = makeHarness()
+    apply(builtinHarness.ctx, { autoTune: false, memoryLane: 'builtin', allowMemoryRetain: false })
+    record({ event: 'builtin_inject_ok', chars: 4200, bank: 'demo' })
+    record({ event: 'builtin_inject_pages', count: 3, bank: 'demo' })
+    record({ event: 'builtin_failed', status: 503, endpoint: 'http://127.0.0.1:19999', bank: 'demo', error: 'down' })
+    flushJournal()
+
+    const builtinStatusText = await builtinHarness.tools[0].execute({ action: 'status' }, exec)
+    assert.match(builtinStatusText, /journal\s+.*tuner\.jsonl/, 'built-in status points to tuner.jsonl even when diag.jsonl exists')
+    assert.match(builtinStatusText, /activity 24h \(built-in\): inject_ok 1/, 'built-in activity ignores empty legacy diag.jsonl')
+    assert.match(builtinStatusText, /process\s+newest journal failure still targets http:\/\/127\.0\.0\.1:19999/, 'built-in staleProcess flags recent builtin_failed origin')
+
+    const builtinSuggest = await builtinHarness.tools[0].execute({ action: 'suggest' }, exec)
+    assert.match(builtinSuggest, /observed recall ~\d+ tok p50/, 'built-in suggest uses builtin.injectSizes despite diag.jsonl')
+
+    record({ event: 'builtin_pages_ok', count: 2, bank: 'demo' })
+    flushJournal()
+    const clearedStatus = await builtinHarness.tools[0].execute({ action: 'status' }, exec)
+    assert.doesNotMatch(clearedStatus, /process\s+newest journal failure/, 'newer builtin_pages_ok clears stale builtin failure')
+    for (const dispose of builtinHarness.disposers) dispose()
+  } finally {
+    if (prevDiagEnv === undefined) delete process.env.HINDSIGHT_DIAG_FILE
+    else process.env.HINDSIGHT_DIAG_FILE = prevDiagEnv
+    if (prevDshHomeLegacy === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prevDshHomeLegacy
+  }
+}
+
+// --- pure-FS Git engine (loose + packfile v2 + delta + tag + .git/index) -----
+{
+  const { resolveGitHeadFs, readGitCommitFs, readGitCommitTimeFs, walkGitLogFs, readGitIndexFilesFs } = await import('../lib/git-fs.js')
+  const { buildCodebaseSurvey, seedBankFromGit } = await import('../lib/client.js')
+  const gitFsRepo = join(scratch, 'git-fs-repo')
+  mkdirSync(join(gitFsRepo, 'lib'), { recursive: true })
+  const runGit = (args) => execFileSync('git', args, {
+    cwd: gitFsRepo,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Tester',
+      GIT_AUTHOR_EMAIL: 'tester@example.com',
+      GIT_COMMITTER_NAME: 'Tester',
+      GIT_COMMITTER_EMAIL: 'tester@example.com',
+    },
+  }).trim()
+
+  runGit(['init', '-q', '--object-format=sha1'])
+  writeFileSync(join(gitFsRepo, 'alpha.txt'), 'first\n')
+  runGit(['add', 'alpha.txt'])
+  runGit(['commit', '-q', '-m', 'Initial alpha commit', '-m', 'Body line from initial commit.', '--no-gpg-sign'])
+  const firstSha = runGit(['rev-parse', 'HEAD'])
+
+  writeFileSync(join(gitFsRepo, 'beta.txt'), 'second\n')
+  runGit(['add', 'beta.txt'])
+  runGit(['commit', '-q', '-m', 'Second packed commit', '--no-gpg-sign'])
+  runGit(['tag', '-a', 'v1.0.0', '-m', 'Release tag', '--no-sign'])
+  const secondIsoCli = runGit(['log', '-1', '--format=%cI', 'HEAD'])
+  const secondSha = runGit(['rev-parse', 'HEAD'])
+  runGit(['gc', '-q'])
+
+  writeFileSync(join(gitFsRepo, 'lib', 'sample.js'), '/** Demo exported module. */\nexport function demoHelper() { return 1 }\n')
+  runGit(['add', 'lib/sample.js'])
+  runGit(['commit', '-q', '-m', 'Third loose commit', '--no-gpg-sign'])
+  const headSha = runGit(['rev-parse', 'HEAD'])
+
+  const prevPath = process.env.PATH
+  let retainedPayloads = []
+  const gitSrv = createServer((req, res) => {
+    const chunks = []
+    req.on('data', (c) => chunks.push(c))
+    req.on('end', () => {
+      if (req.url?.includes('/memories')) {
+        retainedPayloads.push(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ success: true, operation_id: 'op-git-fs' }))
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+  })
+  await new Promise((r) => gitSrv.listen(0, '127.0.0.1', r))
+  const gitSrvUrl = `http://127.0.0.1:${gitSrv.address().port}`
+  process.env.PATH = ''
+  try {
+    assert.equal(resolveGitHeadFs(gitFsRepo), headSha, 'resolveGitHeadFs reads loose/packed HEAD with empty PATH')
+    const peeled = readGitCommitFs(gitFsRepo, 'v1.0.0')
+    assert.equal(peeled?.sha, secondSha, 'readGitCommitFs peels annotated packfile v2 tag down to commit')
+    assert.equal(peeled?.subject, 'Second packed commit', 'readGitCommitFs extracts packed commit subject')
+    assert.equal(readGitCommitTimeFs(gitFsRepo, secondSha), secondIsoCli, 'readGitCommitTimeFs matches git log %cI')
+
+    const indexFiles = readGitIndexFilesFs(gitFsRepo, 50)
+    assert.deepEqual(indexFiles, ['alpha.txt', 'beta.txt', 'lib/sample.js'], 'readGitIndexFilesFs decodes .git/index without git CLI')
+
+    const fullWalk = walkGitLogFs(gitFsRepo, { limit: 10 })
+    assert.equal(fullWalk?.items.length, 3, 'walkGitLogFs traverses loose + packed commits')
+    assert.equal(fullWalk?.items[0].sha, headSha, 'walkGitLogFs returns newest commit first')
+
+    const incrWalk = walkGitLogFs(gitFsRepo, { sinceSha: firstSha, limit: 10 })
+    assert.equal(incrWalk?.rangeValid, true)
+    assert.deepEqual(incrWalk?.items.map((i) => i.sha), [headSha, secondSha], 'walkGitLogFs respects sinceSha ancestry')
+
+    const sameWalk = walkGitLogFs(gitFsRepo, { sinceSha: headSha, limit: 10 })
+    assert.equal(sameWalk?.upToDate, true, 'walkGitLogFs reports upToDate when sinceSha equals HEAD')
+
+    const surveyNoCli = buildCodebaseSurvey({ cwd: gitFsRepo })
+    assert.equal(surveyNoCli.ok, true, 'buildCodebaseSurvey succeeds via .git/index with empty PATH')
+    assert.ok(surveyNoCli.fileCount >= 3, 'buildCodebaseSurvey maps repo via .git/index with empty PATH')
+    assert.match(surveyNoCli.markdown, /demoHelper/, 'buildCodebaseSurvey parses JS exports found via .git/index')
+
+    const seededNoCli = await seedBankFromGit({
+      apiUrl: gitSrvUrl,
+      bankId: 'git-fs-bank',
+      cwd: gitFsRepo,
+      sinceSha: firstSha,
+      limit: 10,
+    })
+    assert.equal(seededNoCli.ok, true, 'seedBankFromGit incremental sync succeeds with empty PATH')
+    assert.equal(seededNoCli.count, 2, 'seedBankFromGit retained only commits since firstSha')
+    assert.equal(retainedPayloads.length, 1)
+    assert.equal(retainedPayloads[0].items.length, 2)
+  } finally {
+    process.env.PATH = prevPath
+    await new Promise((r) => gitSrv.close(r))
+  }
 }
 
 // --- package contract -------------------------------------------------------
@@ -3186,6 +3546,9 @@ assert.ok(pkg.engines?.node?.includes('>=22'), 'declares a Node floor the tests 
 assert.equal(pkg.license, 'MIT')
 assert.ok(pkg.files.includes('docs'), 'docs ship with the bundle')
 assert.ok(pkg.scripts?.test, 'package exposes the test command CI runs')
+assert.equal(pkg.exports['./client'], './lib/client.js', 'exports standalone Hindsight client subpath')
+assert.equal(pkg.exports['./git-fs'], './lib/git-fs.js', 'exports pure-FS git engine subpath')
+assert.equal(pkg.exports['./tokens'], './lib/tokens.js', 'exports zero-dependency tokens subpath')
 
 for (const dispose of harness.disposers) dispose()
 for (const dispose of writer.disposers) dispose()

@@ -85,6 +85,15 @@ const pagesStore = [
 const serverRequests = []
 const retainedBatches = []
 const syncedConfigs = []
+const docsStore = [
+  { id: 'doc-1', context: 'seed', chunk_count: 3, updated_at: '2026-11-27T00:00:00Z', original_text: 'Initial project document' },
+  { id: 'survey:codebase-map', context: 'codebase-survey', chunk_count: 5, updated_at: '2026-11-27T01:00:00Z', original_text: '# Codebase Architecture Survey' },
+]
+const deletedDocs = []
+const deletedPages = []
+const opsStore = [
+  { id: 'op-seed-0', type: 'git_ingest', status: 'completed', updated_at: '2026-11-27T00:00:00Z' },
+]
 let transientFlakyLeft = 0
 
 const mockServer = createServer((req, res) => {
@@ -141,6 +150,11 @@ const mockServer = createServer((req, res) => {
     const route = match[2]
 
     if (route === '/pages/tree') {
+      if (url.searchParams.get('fail500')) {
+        res.writeHead(500, { 'content-type': 'application/json' })
+        res.end('{"detail":"boom"}')
+        return
+      }
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({
         bank_id: decodeURIComponent(match[1]),
@@ -232,13 +246,51 @@ const mockServer = createServer((req, res) => {
 
     if (route === '/operations' && req.method === 'GET') {
       res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ operations: [] }))
+      res.end(JSON.stringify({ operations: opsStore }))
+      return
+    }
+
+    if (route === '/consolidate' && req.method === 'POST') {
+      const opId = `op-consolidate-${opsStore.length + 1}`
+      opsStore.push({ id: opId, type: 'consolidation', status: 'running', updated_at: new Date().toISOString() })
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ operation_id: opId, status: 'accepted' }))
       return
     }
 
     if (route === '/documents' && req.method === 'GET') {
       res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ items: [{ id: 'doc-1' }], total: 1 }))
+      res.end(JSON.stringify({ items: docsStore, total: docsStore.length }))
+      return
+    }
+
+    if (route.startsWith('/documents/') && req.method === 'DELETE') {
+      const docId = decodeURIComponent(route.slice('/documents/'.length))
+      const idx = docsStore.findIndex((d) => d.id === docId)
+      if (idx === -1) {
+        res.writeHead(404, { 'content-type': 'application/json' })
+        res.end('{"detail":"Document not found"}')
+        return
+      }
+      docsStore.splice(idx, 1)
+      deletedDocs.push(docId)
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ deleted: true, id: docId }))
+      return
+    }
+
+    if (route.startsWith('/pages/') && route !== '/pages/folders' && req.method === 'DELETE') {
+      const pageId = decodeURIComponent(route.slice('/pages/'.length))
+      const idx = pagesStore.findIndex((p) => p.id === pageId)
+      if (idx === -1) {
+        res.writeHead(404, { 'content-type': 'application/json' })
+        res.end('{"detail":"Page not found"}')
+        return
+      }
+      pagesStore.splice(idx, 1)
+      deletedPages.push(pageId)
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ deleted: true, id: pageId }))
       return
     }
 
@@ -366,7 +418,7 @@ try {
     repeatPolicy: 'skip',
   })
 
-  // Verify all 11 tools are registered in standalone mode (tuner first)
+  // Verify all 12 tools are registered in standalone mode (tuner first)
   assert.deepEqual(
     standalone.tools.map((t) => t.name),
     [
@@ -381,8 +433,9 @@ try {
       'hindsight_retain',
       'hindsight_ingest_document',
       'hindsight_capture_initiative',
+      'hindsight_survey_codebase',
     ],
-    'standalone mode registers tuner + all 10 native Hindsight tools',
+    'standalone mode registers tuner + all 11 native Hindsight tools',
   )
 
   const standaloneEvents = []
@@ -517,9 +570,95 @@ try {
   assert.match(initIdempotentRes.text, /core pages already present/, 'second /hindsight init is idempotent for core pages')
   assert.equal(pagesStore.length, 7, 'idempotent init does not duplicate core pages')
 
+  const batchesBeforeSyncNoop = retainedBatches.length
+  const syncNoopRes = await cmd.handler({ rawInput: 'sync', agent: { session } })
+  assert.equal(syncNoopRes.kind, 'success')
+  assert.match(syncNoopRes.text, /git up to date · synced=yes/, '/hindsight sync skips redundant git seeding when HEAD unchanged')
+  assert.equal(retainedBatches.length, batchesBeforeSyncNoop, 'sync did not re-send unchanged commits')
+
+  writeFileSync(join(repoDir, 'sync-note.js'), 'export const synced = true\n')
+  execFileSync('git', [...gitAuthor, 'add', 'sync-note.js'], { cwd: repoDir, stdio: 'ignore', windowsHide: true })
+  execFileSync('git', [...gitAuthor, 'commit', '-q', '-m', 'feat: add sync-note for incremental sync test'], { cwd: repoDir, stdio: 'ignore', windowsHide: true })
+  const syncNewRes = await cmd.handler({ rawInput: 'sync --limit 5', agent: { session } })
+  assert.equal(syncNewRes.kind, 'success')
+  assert.match(syncNewRes.text, /seeded 1 new commit\(s\) · synced=yes/, '/hindsight sync retains only newly added commit since lastGitSha')
+  assert.equal(retainedBatches.length, batchesBeforeSyncNoop + 1)
+  assert.equal(retainedBatches.at(-1).items.length, 1, 'incremental /hindsight sync sent only 1 new commit')
+  assert.ok(retainedBatches.at(-1).items[0].content.includes('sync-note'), 'new commit subject captured in incremental sync')
+
+  const syncJsonRes = await cmd.handler({ rawInput: 'sync --json', agent: { session } })
+  assert.equal(syncJsonRes.kind, 'success')
+  const syncJson = JSON.parse(syncJsonRes.text)
+  assert.equal(syncJson.git.status, 'up-to-date')
+  assert.equal(syncJson.sync.synced, true)
+
+  const surveyPreviewTool = await callTool('hindsight_survey_codebase', { dry_run: true })
+  assert.match(surveyPreviewTool, /# Codebase Architecture Survey:/, 'hindsight_survey_codebase dry_run builds local markdown')
+  assert.match(surveyPreviewTool, /`tokens\.js`/, 'survey indexes repo files offline')
+
+  const surveyToolRes = await callTool('hindsight_survey_codebase', {})
+  assert.match(surveyToolRes, /doc_id: survey:codebase-map/, 'hindsight_survey_codebase ingests static survey')
+  assert.equal(retainedBatches.at(-1).items[0].document_id, 'survey:codebase-map')
+
+  const surveyCmdDry = await cmd.handler({ rawInput: 'survey --dry-run --json', agent: { session } })
+  assert.equal(surveyCmdDry.kind, 'success')
+  assert.ok(JSON.parse(surveyCmdDry.text).fileCount >= 2)
+
+  const surveyCmdLive = await cmd.handler({ rawInput: 'survey', agent: { session } })
+  assert.equal(surveyCmdLive.kind, 'success')
+  assert.match(surveyCmdLive.text, /Surveyed \d+ file\(s\)/)
+
   const statusText = await callTool('hindsight_tuner', { action: 'status' })
   assert.match(statusText, /lane\s+built-in Hindsight engine \(standalone · tools on\)/)
+  assert.match(statusText, /sync\s+git [0-9a-f]{7}/, '/hindsight status surfaces git sync watermark')
   assert.match(statusText, /activity 24h \(built-in\):/)
+
+  const diagAfterSync = JSON.parse(await callTool('hindsight_diagnose', {}))
+  assert.match(diagAfterSync.sync_state?.lastGitSha ?? '', /^[0-9a-f]{40}$/, 'hindsight_diagnose includes sync_state.lastGitSha')
+
+  // Portable bank snapshot export & import into another bank (no third-party CLI)
+  const snapshotPath = join(scratch, 'exported-bank.json')
+  const exportRes = await cmd.handler({ rawInput: `export ${snapshotPath}`, agent: { session } })
+  assert.equal(exportRes.kind, 'success')
+  assert.match(exportRes.text, /Exported \d+ page\(s\) from bank/)
+  const exportedJson = JSON.parse(readFileSync(snapshotPath, 'utf8'))
+  assert.equal(exportedJson.format, 'dsh-hindsight-tuner/bank-snapshot@1')
+  assert.ok(!readFileSync(snapshotPath, 'utf8').includes('standalone-test-token'), 'snapshot never leaks apiToken')
+  assert.ok(exportedJson.pages.length >= 2)
+
+  const prevBankEnv = process.env.HINDSIGHT_BANK_ID
+  process.env.HINDSIGHT_BANK_ID = 'restored-bank'
+  const batchesBeforeImport = retainedBatches.length
+  try {
+    const importRes = await cmd.handler({ rawInput: `import ${snapshotPath} --json`, agent: { session } })
+    assert.equal(importRes.kind, 'success')
+    const importInfo = JSON.parse(importRes.text)
+    assert.equal(importInfo.ok, true)
+    assert.equal(importInfo.bank, 'restored-bank')
+    assert.ok(importInfo.retainedPages >= 2, 'snapshot import restores non-empty pages')
+    assert.ok(retainedBatches.length > batchesBeforeImport)
+  } finally {
+    if (prevBankEnv === undefined) delete process.env.HINDSIGHT_BANK_ID
+    else process.env.HINDSIGHT_BANK_ID = prevBankEnv
+  }
+
+  // /hindsight daemon status + remote guard
+  const daemonStatusRes = await cmd.handler({ rawInput: 'daemon status', agent: { session } })
+  assert.equal(daemonStatusRes.kind, 'success')
+  assert.match(daemonStatusRes.text, /Hindsight daemon running/)
+
+  const prevModeUrl = readFileSync(process.env.HINDSIGHT_CONFIG, 'utf8')
+  try {
+    writeFileSync(process.env.HINDSIGHT_CONFIG, JSON.stringify({
+      serverMode: 'self-hosted',
+      apiUrl: 'https://remote.example.invalid:9077',
+    }, null, 2))
+    const refusedRemote = await cmd.handler({ rawInput: 'daemon stop', agent: { session } })
+    assert.equal(refusedRemote.kind, 'error')
+    assert.match(refusedRemote.text, /only manages local daemon servers/)
+  } finally {
+    writeFileSync(process.env.HINDSIGHT_CONFIG, prevModeUrl)
+  }
 
   const suggestText = await callTool('hindsight_tuner', { action: 'suggest' })
   assert.match(suggestText, /observed recall ~/)
@@ -599,6 +738,15 @@ try {
   assert.equal(cmdPagesSearch.kind, 'success')
   assert.match(cmdPagesSearch.text, /\[page-budget-02\]/)
 
+  const cmdReadPage = await cmd.handler({ rawInput: 'read Budget Accounting', agent: { session } })
+  assert.equal(cmdReadPage.kind, 'success')
+  assert.match(cmdReadPage.text, /# Budget Accounting \(pageId: page-budget-02\)/)
+  assert.match(cmdReadPage.text, /trimToBudget/)
+
+  const cmdReadJson = await cmd.handler({ rawInput: 'read page-budget-02 --json', agent: { session } })
+  assert.equal(cmdReadJson.kind, 'success')
+  assert.equal(JSON.parse(cmdReadJson.text).id, 'page-budget-02')
+
   const cmdRecall = await cmd.handler({ rawInput: 'recall token ceiling --limit 1', agent: { session } })
   assert.equal(cmdRecall.kind, 'success')
   assert.match(cmdRecall.text, /Always verify trimToBudget caps/)
@@ -631,6 +779,92 @@ try {
   await callTool('hindsight_read_page', { id: 'page-budget-02' })
   const afterInvalidatedRead = serverRequests.filter((r) => r.pathname.endsWith('/pages/page-budget-02')).length
   assert.equal(afterInvalidatedRead - beforeInvalidatedRead, 1, 'retain invalidated pageContentCache')
+
+  // /hindsight docs and /hindsight forget (slash-command-only bank document/page pruning)
+  const docsAll = await cmd.handler({ rawInput: 'docs --json', agent: { session } })
+  assert.equal(docsAll.kind, 'success')
+  assert.equal(JSON.parse(docsAll.text).documents.length, 2, '/hindsight docs lists bank documents')
+
+  const docsSurvey = await cmd.handler({ rawInput: 'docs survey', agent: { session } })
+  assert.equal(docsSurvey.kind, 'success')
+  assert.match(docsSurvey.text, /\[survey:codebase-map\]/, '/hindsight docs filters by query')
+
+  const forgetDoc = await cmd.handler({ rawInput: 'forget survey:codebase-map --json', agent: { session } })
+  assert.equal(forgetDoc.kind, 'success')
+  assert.deepEqual(JSON.parse(forgetDoc.text), {
+    bank: JSON.parse(docsAll.text).bank,
+    kind: 'document',
+    id: 'survey:codebase-map',
+    deleted: true,
+  })
+  assert.ok(deletedDocs.includes('survey:codebase-map'), '/hindsight forget issued DELETE /documents/:id')
+
+  const forgetPage = await cmd.handler({ rawInput: 'forget page:kp-initiative-01 --json', agent: { session } })
+  assert.equal(forgetPage.kind, 'success')
+  assert.equal(JSON.parse(forgetPage.text).kind, 'page')
+  assert.ok(deletedPages.includes('kp-initiative-01'), '/hindsight forget page:<id> issued DELETE /pages/:id')
+
+  // /hindsight consolidate and /hindsight ops manage server consolidation without external admin tools
+  const consolidateRes = await cmd.handler({ rawInput: 'consolidate --json', agent: { session } })
+  assert.equal(consolidateRes.kind, 'success')
+  const consolidatePayload = JSON.parse(consolidateRes.text)
+  assert.equal(consolidatePayload.consolidated, true)
+  assert.match(consolidatePayload.operationId, /^op-consolidate-/)
+
+  const opsAllRes = await cmd.handler({ rawInput: 'ops --json', agent: { session } })
+  assert.equal(opsAllRes.kind, 'success')
+  const opsAll = JSON.parse(opsAllRes.text)
+  assert.equal(opsAll.activeCount, 1)
+  assert.equal(opsAll.total, 2)
+
+  const opsActiveRes = await cmd.handler({ rawInput: 'ops active', agent: { session } })
+  assert.equal(opsActiveRes.kind, 'success')
+  assert.match(opsActiveRes.text, /consolidation · running/)
+
+  // /hindsight config inspects, validates, updates, masks secrets, and unsets keys without touching state.json
+  const savedCfgForCli = readFileSync(process.env.HINDSIGHT_CONFIG, 'utf8')
+  const { tunerState } = await import('../lib/config-file.js')
+  const statePathBeforeCfg = tunerState().path
+  const stateRawBeforeCfg = existsSync(statePathBeforeCfg) ? readFileSync(statePathBeforeCfg, 'utf8') : null
+  try {
+    const cfgInspect = await cmd.handler({ rawInput: 'config --json', agent: { session } })
+    assert.equal(cfgInspect.kind, 'success')
+    assert.equal(JSON.parse(cfgInspect.text).fileConfig.apiToken, '***', '/hindsight config masks apiToken')
+
+    const cfgSetLimit = await cmd.handler({ rawInput: 'config pageSearchLimit 9 --json', agent: { session } })
+    assert.equal(cfgSetLimit.kind, 'success')
+    assert.equal(JSON.parse(cfgSetLimit.text).value, 9)
+    assert.equal(JSON.parse(readFileSync(process.env.HINDSIGHT_CONFIG, 'utf8')).pageSearchLimit, 9)
+
+    const cfgGetSingle = await cmd.handler({ rawInput: 'config pageSearchLimit', agent: { session } })
+    assert.equal(cfgGetSingle.kind, 'success')
+    assert.match(cfgGetSingle.text, /pageSearchLimit: file=9/)
+
+    const cfgSetSecret = await cmd.handler({ rawInput: 'config apiToken rotated-cli-secret-99 --json', agent: { session } })
+    assert.equal(cfgSetSecret.kind, 'success')
+    assert.equal(JSON.parse(cfgSetSecret.text).value, '***', 'apiToken write masks value in CLI output')
+    assert.equal(JSON.parse(readFileSync(process.env.HINDSIGHT_CONFIG, 'utf8')).apiToken, 'rotated-cli-secret-99')
+
+    const cfgUnsetLimit = await cmd.handler({ rawInput: 'config pageSearchLimit --unset --json', agent: { session } })
+    assert.equal(cfgUnsetLimit.kind, 'success')
+    assert.equal(JSON.parse(cfgUnsetLimit.text).changed, true)
+    assert.equal('pageSearchLimit' in JSON.parse(readFileSync(process.env.HINDSIGHT_CONFIG, 'utf8')), false)
+
+    const cfgInvalidKey = await cmd.handler({ rawInput: 'config autoInjcet recall', agent: { session } })
+    assert.equal(cfgInvalidKey.kind, 'error', 'typo key refused by /hindsight config')
+    assert.match(cfgInvalidKey.text, /unknown config key/)
+
+    const cfgInvalidRange = await cmd.handler({ rawInput: 'config pageSearchLimit 99999', agent: { session } })
+    assert.equal(cfgInvalidRange.kind, 'error', 'out-of-range value refused by /hindsight config')
+
+    if (stateRawBeforeCfg === null) {
+      assert.equal(existsSync(statePathBeforeCfg), false, '/hindsight config never creates state.json')
+    } else {
+      assert.equal(readFileSync(statePathBeforeCfg, 'utf8'), stateRawBeforeCfg, '/hindsight config never mutates state.json')
+    }
+  } finally {
+    writeFileSync(process.env.HINDSIGHT_CONFIG, savedCfgForCli)
+  }
 
   // 8. Automatic standalone session turn retention (real DSH nested event shape, agent/turn-stopping, inheritedEventCount, redaction)
   const batchesBeforeSession = retainedBatches.length
@@ -739,18 +973,27 @@ try {
     await new Promise((r) => portFinder.close(r))
 
     const mockDaemonScript = join(scratch, 'mock-hindsight-embed.mjs')
+    const mockPidFile = join(scratch, 'mock-daemon.pid')
     writeFileSync(mockDaemonScript, [
       "import { createServer } from 'node:http'",
+      "import { readFileSync, unlinkSync, writeFileSync } from 'node:fs'",
+      `const pidFile = ${JSON.stringify(mockPidFile)}`,
+      'if (process.argv.includes("stop")) {',
+      '  try { const pid = Number(readFileSync(pidFile, "utf8").trim()); if (pid) process.kill(pid, "SIGTERM") } catch {}',
+      '  try { unlinkSync(pidFile) } catch {}',
+      '  process.exit(0)',
+      '}',
+      'writeFileSync(pidFile, String(process.pid))',
       'const idx = process.argv.indexOf("--port")',
       'const port = Number(process.argv[idx + 1])',
       'const srv = createServer((req, res) => {',
       '  res.writeHead(200, { "content-type": "application/json" })',
       '  if (req.url === "/health") { res.end(\'{"status":"ok"}\'); return }',
       '  res.end(JSON.stringify({ results: [{ id: "d1", type: "world", text: "Auto-woken daemon memory fact" }] }))',
-      '  setImmediate(() => srv.close(() => process.exit(0)))',
       '})',
+      'process.on("SIGTERM", () => srv.close(() => process.exit(0)))',
       'srv.listen(port, "127.0.0.1", () => {',
-      '  const timer = setTimeout(() => srv.close(() => process.exit(0)), 2500)',
+      '  const timer = setTimeout(() => srv.close(() => process.exit(0)), 8000)',
       '  timer.unref()',
       '})',
     ].join('\n'))
@@ -766,6 +1009,21 @@ try {
     }, async () => ({ kind: 'enter', messages: [userTurn1] }))
     const daemonText = injectedText(daemonTurn.messages, 'standalone daemon auto-wake turn')
     assert.ok(daemonText.includes('Auto-woken daemon memory fact'), 'standalone daemon mode auto-spawned and recalled')
+
+    // /hindsight probe works against running local daemon, and /hindsight daemon stop cleanly terminates it
+    const probeWakeCmd = await cmd.handler({ rawInput: 'probe', agent: { session } })
+    assert.equal(probeWakeCmd.kind, 'success')
+    assert.match(probeWakeCmd.text, /bank reachable/, '/hindsight probe auto-wokes local daemon')
+
+    const stopDaemonCmd = await cmd.handler({ rawInput: 'daemon stop', agent: { session } })
+    assert.equal(stopDaemonCmd.kind, 'success')
+    assert.match(stopDaemonCmd.text, /Hindsight daemon stopped/, '/hindsight daemon stop cleanly stopped local daemon')
+
+    // Native agent tools also auto-wake a stopped daemon cleanly when invoked directly
+    const wokeViaTool = await callTool('hindsight_recall', { query: 'auto-wake tool check' })
+    assert.match(wokeViaTool, /Auto-woken daemon memory fact/, 'native tool hindsight_recall auto-wakes stopped daemon')
+    const stopAfterTool = await cmd.handler({ rawInput: 'daemon stop', agent: { session } })
+    assert.equal(stopAfterTool.kind, 'success')
   } finally {
     writeFileSync(process.env.HINDSIGHT_CONFIG, JSON.stringify(baseCfg, null, 2))
   }

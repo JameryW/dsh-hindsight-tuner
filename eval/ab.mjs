@@ -18,8 +18,10 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileS
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { resolveRuntimeTarget } from '../lib/memory-lane.js'
 import { configPath, tunerState } from '../lib/config-file.js'
 import { ENV_KEYS } from '../lib/diagnostics.js'
+import { hintedPrompt } from './agents/claude-hint.mjs'
 import {
   DEFAULT_ARMS,
   evaluate,
@@ -49,6 +51,17 @@ import {
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const DEFAULT_AGENT = Object.freeze(['claude', '-p', '--output-format', 'json'])
+export const AGENT_PRESETS = Object.freeze(['claude', 'openai', 'deepseek', 'anthropic', 'ollama'])
+
+/** Resolve a named agent preset to an argv array for `eval/ab.mjs`. */
+export function resolveAgentPreset(preset) {
+  const normalized = String(preset ?? '').trim().toLowerCase()
+  if (!normalized || !AGENT_PRESETS.includes(normalized)) {
+    throw new Error(`--agent-preset must be one of ${AGENT_PRESETS.join(', ')} (got ${JSON.stringify(preset)})`)
+  }
+  if (normalized === 'claude') return [...DEFAULT_AGENT]
+  return [process.execPath, resolve(HERE, 'agents', 'openai-compatible.mjs'), '--provider', normalized]
+}
 const DEFAULT_REPEATS = 1
 const DEFAULT_TIMEOUT_MS = 600_000
 const DEFAULT_ATTEMPTS = 3
@@ -145,8 +158,12 @@ Experiment:
   --prices <file>             USD per-million-token prices JSON
   --midr-threshold <rate>     MIDR gate ceiling for memory arms (0..1, default 0.05)
   --timeout ms                Per agent/check process timeout (default ${DEFAULT_TIMEOUT_MS})
+  --agent-preset <name>       Zero-CLI or Claude preset: ${AGENT_PRESETS.join(' | ')}
+                              (env HINDSIGHT_EVAL_AGENT_PRESET; non-claude presets run in-process via
+                              eval/agents/openai-compatible.mjs with no external CLI)
   --agent-command "<cmd>"     Agent command; JSON array for args with spaces
-                              (default: env HINDSIGHT_EVAL_AGENT_COMMAND or ${DEFAULT_AGENT.join(' ')})
+                              (default: env HINDSIGHT_EVAL_AGENT_COMMAND or ${DEFAULT_AGENT.join(' ')};
+                              or use zero-CLI ["node","eval/agents/openai-compatible.mjs"])
 
 Isolation:
   --no-isolate                Do not create git worktrees; run in task.cwd
@@ -157,6 +174,8 @@ Isolation:
 
 Bank reproducibility:
   --bank <id>                 Hindsight bank id (env HINDSIGHT_BANK_ID)
+  --from-config               Reuse ~/.hindsight/coding-agent.json (or HINDSIGHT_CONFIG)
+                              when --api-url / --bank / --api-token are omitted
   --fresh-bank                Generate a timestamped unique bank id instead of reusing the
                               resolved default id (#6444: a crash-retried setup must not
                               delete a newly created bank)
@@ -181,6 +200,7 @@ const BOOLEAN_FLAGS = new Set([
   '--no-reset-between-attempts',
   '--no-isolate',
   '--allow-unmet-requires',
+  '--from-config',
   '--fresh-bank',
   '--probe-capabilities',
   '--help',
@@ -192,6 +212,7 @@ const VALUE_FLAGS = new Set([
   '--repeats',
   '--timeout',
   '--arms',
+  '--agent-preset',
   '--agent-command',
   '--attempts',
   '--worktree-root',
@@ -304,6 +325,12 @@ function defaultOptions(env = process.env) {
   const envAgent = typeof env?.HINDSIGHT_EVAL_AGENT_COMMAND === 'string' && env.HINDSIGHT_EVAL_AGENT_COMMAND.trim() !== ''
     ? env.HINDSIGHT_EVAL_AGENT_COMMAND.trim()
     : null
+  const envPresetRaw = !envAgent && typeof env?.HINDSIGHT_EVAL_AGENT_PRESET === 'string' && env.HINDSIGHT_EVAL_AGENT_PRESET.trim() !== ''
+    ? env.HINDSIGHT_EVAL_AGENT_PRESET.trim().toLowerCase()
+    : null
+  const agent = envAgent
+    ? parseAgentCommand(envAgent)
+    : (envPresetRaw ? resolveAgentPreset(envPresetRaw) : [...DEFAULT_AGENT])
   return {
     help: false,
     tasks: null,
@@ -312,8 +339,9 @@ function defaultOptions(env = process.env) {
     timeoutMs: DEFAULT_TIMEOUT_MS,
     dryRun: false,
     arms: null,
-    agent: envAgent ? parseAgentCommand(envAgent) : [...DEFAULT_AGENT],
-    agentRaw: envAgent ?? DEFAULT_AGENT.join(' '),
+    agentPreset: envPresetRaw,
+    agent,
+    agentRaw: envAgent ?? (envPresetRaw ? `preset:${envPresetRaw}` : DEFAULT_AGENT.join(' ')),
     attempts: DEFAULT_ATTEMPTS,
     isolate: true,
     worktreeRoot: null,
@@ -322,6 +350,7 @@ function defaultOptions(env = process.env) {
     apiToken: null,
     fingerprintOut: null,
     verifyFingerprint: null,
+    fromConfig: false,
     freshBank: false,
     probeCapabilities: false,
     midrThreshold: 0.05,
@@ -378,6 +407,9 @@ export function parseArgs(argv = [], { env = process.env } = {}) {
         case '--allow-unmet-requires':
           options.allowUnmetRequires = true
           break
+        case '--from-config':
+          options.fromConfig = true
+          break
         case '--fresh-bank':
           options.freshBank = true
           break
@@ -426,8 +458,16 @@ export function parseArgs(argv = [], { env = process.env } = {}) {
         case '--arms':
           options.arms = String(value)
           break
+        case '--agent-preset': {
+          const preset = String(value).trim().toLowerCase()
+          options.agent = resolveAgentPreset(preset)
+          options.agentPreset = preset
+          options.agentRaw = `preset:${preset}`
+          break
+        }
         case '--agent-command':
           options.agent = parseAgentCommand(value)
+          options.agentPreset = null
           options.agentRaw = String(value)
           break
         case '--attempts':
@@ -918,12 +958,30 @@ function usageFromObject(parsed) {
   ]
   for (const usage of candidates) {
     if (!usage || typeof usage !== 'object') continue
-    const input = tokenNumber(usage.input_tokens)
-    const output = tokenNumber(usage.output_tokens)
     const cacheRead = tokenNumber(usage.cache_read_input_tokens)
+      ?? tokenNumber(usage.prompt_cache_hit_tokens)
+      ?? tokenNumber(usage.cached_input_tokens)
+      ?? tokenNumber(usage.cachedInputTokens)
+      ?? tokenNumber(usage.prompt_tokens_details?.cached_tokens)
     const cacheWrite = tokenNumber(usage.cache_creation_input_tokens)
-    const total = tokenNumber(usage.total_tokens)
-    if (input === null && output === null && cacheRead === null && cacheWrite === null && total === null) {
+      ?? tokenNumber(usage.cacheCreationInputTokens)
+    const output = tokenNumber(usage.output_tokens)
+      ?? tokenNumber(usage.completion_tokens)
+      ?? tokenNumber(usage.outputTokens)
+    const totalRaw = tokenNumber(usage.total_tokens) ?? tokenNumber(usage.totalTokens)
+
+    // Anthropic `input_tokens` excludes cached tokens; DeepSeek `prompt_cache_miss_tokens`
+    // gives uncached input directly, whereas OpenAI/Codex `prompt_tokens` includes
+    // cached tokens so subtract `cacheRead` to avoid double-counting cached reads.
+    let input = tokenNumber(usage.input_tokens)
+    if (input === null) input = tokenNumber(usage.prompt_cache_miss_tokens)
+    if (input === null) {
+      const promptTokens = tokenNumber(usage.prompt_tokens)
+      if (promptTokens !== null) input = Math.max(0, promptTokens - (cacheRead ?? 0))
+    }
+    if (input === null) input = tokenNumber(usage.inputTokens)
+
+    if (input === null && output === null && cacheRead === null && cacheWrite === null && totalRaw === null) {
       continue
     }
     const normalized = {
@@ -932,8 +990,8 @@ function usageFromObject(parsed) {
       cacheRead: cacheRead ?? 0,
       cacheWrite: cacheWrite ?? 0,
     }
-    let tokens = total
-    if (tokens === null) tokens = (input ?? 0) + (output ?? 0)
+    let tokens = totalRaw
+    if (tokens === null) tokens = normalized.input + normalized.output
     const usageTotal = normalized.input + normalized.output + normalized.cacheRead + normalized.cacheWrite
     if ((tokens === null || tokens === 0) && usageTotal > 0) tokens = usageTotal
     return { usage: normalized, tokens }
@@ -1043,11 +1101,18 @@ export function createRunner(options) {
       ? { env: {}, dir: null }
       : prepareIsolatedConfigKeys(baseEnv, effectiveOverrides)
     const env = { ...baseEnv, ...isolated.env }
+    const usesHintWrapper = options.agent.some((part) => /(?:claude-hint|openai-compatible)(?:\.[cm]?js)?$/i.test(String(part)))
+    const stdinPrompt = !usesHintWrapper && env.HINDSIGHT_EVAL_HINT
+      ? hintedPrompt(task.prompt, env.HINDSIGHT_EVAL_HINT, {
+          prevFailure: env.HINDSIGHT_EVAL_PREV_FAILURE,
+          prevSignature: env.HINDSIGHT_EVAL_PREV_SIGNATURE,
+        })
+      : task.prompt
     try {
       const agentResult = await runProcess(options.agent[0], options.agent.slice(1), {
         cwd,
         env,
-        stdin: task.prompt,
+        stdin: stdinPrompt,
         timeoutMs: options.timeoutMs,
       })
       const usage = parseUsage(agentResult.stdout)
@@ -1199,14 +1264,29 @@ function createWorktreeHooks(options, state) {
   }
 }
 
-async function prepareBank(options, tasks) {
-  const repoInfo = detectRepo(tasks)
+function resolveConfiguredBank(options, repoInfo) {
+  const cfgTarget = options.fromConfig ? resolveRuntimeTarget(repoInfo.repo) : null
   const resolved = resolveBank({
-    apiUrl: options.apiUrl,
-    bank: options.bank,
-    token: options.apiToken,
+    apiUrl: options.apiUrl ?? (cfgTarget ? cfgTarget.server.apiUrl : null),
+    bank: options.bank ?? (cfgTarget ? cfgTarget.resolution.bank : null),
+    token: options.apiToken ?? (cfgTarget ? cfgTarget.server.token : null),
     repo: repoInfo.repo,
   })
+  return {
+    cfgTarget,
+    resolved: {
+      ...resolved,
+      source: {
+        ...resolved.source,
+        token: !options.apiToken && cfgTarget?.server?.tokenSet ? 'config' : resolved.source.token,
+      },
+    },
+  }
+}
+
+async function prepareBank(options, tasks) {
+  const repoInfo = detectRepo(tasks)
+  const { cfgTarget, resolved } = resolveConfiguredBank(options, repoInfo)
   const info = {
     apiUrl: resolved.apiUrl,
     bankId: resolved.bank,
@@ -1215,6 +1295,7 @@ async function prepareBank(options, tasks) {
     repoSource: repoInfo.source,
     verified: false,
     freshBank: Boolean(options.freshBank),
+    fromConfig: Boolean(options.fromConfig),
     fingerprint: null,
     capturedAt: null,
     expectedFingerprint: null,
@@ -1233,18 +1314,18 @@ async function prepareBank(options, tasks) {
   if (options.verifyFingerprint) {
     const expected = readFingerprint(options.verifyFingerprint)
     fingerprint = await assertFrozen(expected, {
-      apiUrl: options.apiUrl ?? undefined,
-      bank: options.bank ?? undefined,
-      token: options.apiToken ?? undefined,
+      apiUrl: options.apiUrl ?? (cfgTarget ? resolved.apiUrl : undefined),
+      bank: options.bank ?? (cfgTarget ? resolved.bank : undefined),
+      token: options.apiToken ?? (cfgTarget ? resolved.token ?? undefined : undefined),
     })
     info.verified = true
     info.apiUrl = fingerprint.apiUrl
     info.bankId = fingerprint.bankId
   } else if (options.fingerprintOut) {
     fingerprint = await captureFingerprint({
-      apiUrl: options.apiUrl ?? undefined,
-      bank: options.bank ?? undefined,
-      token: options.apiToken ?? undefined,
+      apiUrl: options.apiUrl ?? (cfgTarget ? resolved.apiUrl : undefined),
+      bank: options.bank ?? (cfgTarget ? resolved.bank : undefined),
+      token: options.apiToken ?? (cfgTarget ? resolved.token ?? undefined : undefined),
       repo: repoInfo.repo,
     })
     info.apiUrl = fingerprint.apiUrl
@@ -1295,6 +1376,7 @@ function buildPlan(options, tasks, armsResult, resolved, repoInfo) {
     apiUrl: resolved.apiUrl,
     bankId: resolved.bank,
     tokenSource: resolved.source.token,
+    fromConfig: Boolean(options.fromConfig),
     freshBank: Boolean(options.freshBank),
     verify: options.verifyFingerprint ? resolve(options.verifyFingerprint) : null,
     fingerprintOut: options.fingerprintOut ? resolve(options.fingerprintOut) : null,
@@ -1332,6 +1414,7 @@ function buildPlan(options, tasks, armsResult, resolved, repoInfo) {
     bank: bankPlan,
     prices: options.prices ? resolve(options.prices) : null,
     costUnit: options.prices ? 'USD' : 'tokens (no --prices: zero prices make cost = total tokens)',
+    agentPreset: options.agentPreset ?? null,
     agent: options.agent,
     timeoutMs: options.timeoutMs,
     reportFile: options.report ? resolve(options.report) : null,
@@ -1402,7 +1485,7 @@ function printPlan(plan, options) {
     lines.push('  fingerprint: none (pass --fingerprint-out or --verify-fingerprint to freeze the bank)')
   }
   lines.push(`  prices: ${plan.prices ?? 'none'} · cost unit: ${plan.costUnit}`)
-  lines.push(`  agent: ${plan.agent.join(' ')} · timeout ${plan.timeoutMs}ms`)
+  lines.push(`  agent: ${plan.agent.join(' ')}${plan.agentPreset ? ` (preset ${plan.agentPreset})` : ''} · timeout ${plan.timeoutMs}ms`)
   lines.push(`  report: ${plan.reportFile ?? 'none'}${options.dryRun ? ' (not written in --dry-run)' : ''}`)
   return lines.join('\n')
 }
@@ -1454,11 +1537,7 @@ export async function main(argv = process.argv.slice(2)) {
     throw new Error('--fresh-bank cannot be combined with --verify-fingerprint: a fresh bank has no frozen baseline')
   }
   if (options.freshBank) {
-    const base = resolveBank({
-      apiUrl: options.apiUrl,
-      token: options.apiToken,
-      repo: repoInfo.repo,
-    })
+    const { resolved: base } = resolveConfiguredBank(options, repoInfo)
     options.bank = uniqueBankId(base.bank)
   }
   // Leak prevention (roadmap §6): a task that will see memory must declare the
@@ -1484,12 +1563,7 @@ export async function main(argv = process.argv.slice(2)) {
       options,
       tasks,
       armsResult,
-      resolveBank({
-        apiUrl: options.apiUrl,
-        bank: options.bank,
-        token: options.apiToken,
-        repo: repoInfo.repo,
-      }),
+      resolveConfiguredBank(options, repoInfo).resolved,
       repoInfo,
     )
     plan.leakage = leakage
@@ -1568,6 +1642,7 @@ export async function main(argv = process.argv.slice(2)) {
       finishedAt,
       tasksFile: resolve(options.tasks),
       armsSource: armsResult.source,
+      agentPreset: options.agentPreset ?? null,
       agent: options.agent,
       timeoutMs: options.timeoutMs,
       attemptsDefault: options.attempts,

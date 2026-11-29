@@ -82,14 +82,25 @@ async function main() {
   const cwd = process.cwd()
   const project = projectName(cwd)
   const repo = project.name
+  const integration = findIntegration()
+  const lane = integration.installed && integration.enabled !== false ? 'external' : 'builtin'
 
   let config = null
   const read = readConfigFile()
+  const hasEnvServer = Boolean(process.env.HINDSIGHT_API_URL || process.env.HINDSIGHT_SERVER_MODE || process.env.HINDSIGHT_API_PORT)
   if (read.kind === 'ok') {
     config = read.config
     pass('config', `${read.path} present`)
   } else if (read.kind === 'missing') {
-    fail('config', `${read.path} does not exist; the integration has nothing to read (run /hindsight tune to create it)`)
+    if (hasEnvServer) {
+      config = {}
+      note('config', `${read.path} not present; using environment configuration`)
+    } else if (lane === 'builtin') {
+      config = {}
+      note('config', `${read.path} not present; built-in standalone lane uses default daemon settings (run /hindsight init or /hindsight tune to persist)`)
+    } else {
+      fail('config', `${read.path} does not exist; the integration has nothing to read (run /hindsight tune to create it)`)
+    }
   } else {
     fail('config', `${read.path} is ${read.kind}: ${read.error}`)
   }
@@ -129,9 +140,13 @@ async function main() {
 
       if (resolution) {
         const bank = resolution.bank
-        const url = `${server.apiUrl.replace(/\/+$/, '')}/v1/default/banks/${encodeURIComponent(bank)}/pages/tree`
+        const baseBankUrl = `${server.apiUrl.replace(/\/+$/, '')}/v1/default/banks/${encodeURIComponent(bank)}`
         try {
-          const tree = await request(url, server.token)
+          let tree = await request(`${baseBankUrl}/pages/tree`, server.token)
+          if (tree.status === 404 && /"detail"\s*:\s*"Not Found"/i.test(tree.raw)) {
+            const legacy = await request(`${baseBankUrl}/knowledge-base/tree`, server.token)
+            if (legacy.status !== 404 || !/"detail"\s*:\s*"Not Found"/i.test(legacy.raw)) tree = legacy
+          }
           bankStatus = tree.status
           if (tree.status === 200) {
             // A reachable bank can still be empty: the daemon creates the bank on
@@ -299,8 +314,6 @@ async function main() {
   }
 
   const failed = results.filter((result) => result.status === 'fail')
-  const integration = findIntegration()
-  const lane = integration.installed && integration.enabled !== false ? 'external' : 'builtin'
   if (json) {
     console.log(JSON.stringify({ cwd, repo, lane, passed: failed.length === 0, results }, null, 2))
   } else {

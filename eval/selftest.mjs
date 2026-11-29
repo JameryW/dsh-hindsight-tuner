@@ -52,6 +52,7 @@ import {
   summarizeArm,
 } from './stats.mjs'
 import { HINT_SEPARATOR, hintedPrompt } from './agents/claude-hint.mjs'
+import { resolveChatEndpoint, runOpenAiCompatibleAgent } from './agents/openai-compatible.mjs'
 import {
   WorktreeError,
   baseShaOf,
@@ -71,6 +72,7 @@ const {
   readPrices,
   resolveArms,
   parseUsage,
+  resolveAgentPreset,
   splitCommand,
   normalizeCheck,
   createRunner,
@@ -78,7 +80,7 @@ const {
   verifyPinnedConfig,
   readPluginVersion,
 } = await import('./ab.mjs')
-import { auditTaskLeakage } from './leak.mjs'
+import { armUsesMemory, auditTaskLeakage } from './leak.mjs'
 
 // ---------------------------------------------------------------------------
 // Tiny assertion / reporting helpers
@@ -1530,6 +1532,9 @@ async function abChecks(repoDir, tempRoot) {
       env: { HINDSIGHT_EVAL_AGENT_COMMAND: 'dsh -p --json' },
     })
     deepEqual(cliOverridesEnv.agent, ['node', 'runner.mjs'], 'explicit --agent-command wins over env default')
+
+    const withFromCfg = parseArgs(['--tasks', 't.json', '--from-config'])
+    equal(withFromCfg.fromConfig, true, 'parseArgs parses --from-config')
   })
 
   check('parseArgs rejects invalid usage', () => {
@@ -1739,7 +1744,339 @@ async function abChecks(repoDir, tempRoot) {
     const total = parseUsage(JSON.stringify({ total_tokens: 7 }))
     equal(total.tokens, 7, 'top-level total_tokens')
     equal(total.usage, null, 'no usage object')
+
+    const deepseek = parseUsage(JSON.stringify({
+      usage: {
+        prompt_tokens: 1000,
+        prompt_cache_hit_tokens: 600,
+        prompt_cache_miss_tokens: 400,
+        completion_tokens: 200,
+        total_tokens: 1200,
+      },
+    }))
+    equal(deepseek.tokens, 1200, 'DeepSeek total_tokens preserved')
+    deepEqual(
+      deepseek.usage,
+      { input: 400, output: 200, cacheRead: 600, cacheWrite: 0 },
+      'DeepSeek prompt_cache_miss_tokens/hit_tokens normalized',
+    )
+
+    const openai = parseUsage(JSON.stringify({
+      usage: {
+        prompt_tokens: 800,
+        prompt_tokens_details: { cached_tokens: 500 },
+        completion_tokens: 150,
+        total_tokens: 950,
+      },
+    }))
+    equal(openai.tokens, 950, 'OpenAI/Codex total_tokens preserved')
+    deepEqual(
+      openai.usage,
+      { input: 300, output: 150, cacheRead: 500, cacheWrite: 0 },
+      'OpenAI/Codex prompt_tokens subtracts cached_tokens to avoid double-billing',
+    )
+
+    const camel = parseUsage(JSON.stringify({
+      usage: { inputTokens: 90, outputTokens: 30, cachedInputTokens: 50, totalTokens: 170 },
+    }))
+    equal(camel.tokens, 170, 'camelCase totalTokens preserved')
+    deepEqual(camel.usage, { input: 90, output: 30, cacheRead: 50, cacheWrite: 0 }, 'camelCase usage fields normalized')
+
     deepEqual(parseUsage('no json here'), { usage: null, tokens: null }, 'no usage found')
+  })
+
+  await checkAsync('createRunner injects R2 structured-pitfall directly without claude-hint wrapper', async () => {
+    const promptsOut = join(tempRoot, 'native-hint-prompts.jsonl')
+    const nativeAgent = join(tempRoot, 'native-direct-agent.mjs')
+    writeFileSync(
+      nativeAgent,
+      [
+        "import { appendFileSync, readFileSync } from 'node:fs'",
+        'const prompt = readFileSync(0, "utf8")',
+        'appendFileSync(process.env.PROMPTS_OUT, JSON.stringify({ prompt }) + "\\n")',
+        'process.exit(0)',
+      ].join('\n'),
+      'utf8',
+    )
+    const runTask = createRunner({
+      agent: [process.execPath, nativeAgent],
+      timeoutMs: 10000,
+    })
+    const arm = { name: 'R2', env: { HINDSIGHT_EVAL_HINT: 'structured-pitfall', PROMPTS_OUT: promptsOut } }
+    const task = {
+      id: 'retry-task',
+      prompt: 'Fix the failing math module',
+      cwd: tempRoot,
+      check: { command: process.execPath, args: ['-e', 'console.error("AssertionError: expected 2 to equal 3 at file:///repo/src/math.js:14:5"); process.exit(1)'] },
+    }
+    const r1 = await runTask({ task, arm, attempt: 1, previousAttempts: [], worktree: null })
+    equal(r1.passed, false, 'attempt 1 fails check')
+    await runTask({ task, arm, attempt: 2, previousAttempts: [r1], worktree: null })
+    const seen = readFileSync(promptsOut, 'utf8').trim().split('\n').map((l) => JSON.parse(l).prompt)
+    equal(seen.length, 2)
+    equal(seen[0], 'Fix the failing math module', 'attempt 1 prompt has no structured pitfall yet')
+    includes(seen[1], '"protocol": "R2-structured-pitfall"', 'attempt 2 injects R2 structured pitfall natively')
+    includes(seen[1], '"locality": "/repo/src/math.js:14:5"', 'native R2 preserves locality')
+  })
+
+  await checkAsync('openai-compatible eval agent runs in-process plugin governance against mock /chat/completions', async () => {
+    const {
+      url: deepseekDefault,
+    } = resolveChatEndpoint(undefined, { DEEPSEEK_API_KEY: 'ds-key-demo' })
+    equal(deepseekDefault, 'https://api.deepseek.com/v1/chat/completions', 'resolveChatEndpoint resolves DeepSeek default URL')
+    equal(
+      resolveChatEndpoint('http://127.0.0.1:8080/custom/v1', {}).url,
+      'http://127.0.0.1:8080/custom/v1/chat/completions',
+      'resolveChatEndpoint normalizes custom OpenAI base URL',
+    )
+
+    let llmStep = 0
+    let hindsightHits = 0
+    const seenStep1User = []
+    const mockSrv = createServer((req, res) => {
+      const chunks = []
+      req.on('data', (c) => chunks.push(c))
+      req.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8')
+        const urlPath = new URL(req.url, 'http://127.0.0.1').pathname
+        if (urlPath.endsWith('/pages/search')) {
+          hindsightHits += 1
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({
+            results: [{
+              id: 'p-eval',
+              name: 'Eval Architecture',
+              path: 'Core/Eval',
+              snippet: 'Remember to write answer=42 into fixed.txt.',
+              score: 0.95,
+            }],
+          }))
+          return
+        }
+        if (urlPath.endsWith('/pages/p-eval')) {
+          hindsightHits += 1
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({
+            id: 'p-eval',
+            name: 'Eval Architecture',
+            content: 'Always verify `fixed.txt` carries `answer=42`.',
+          }))
+          return
+        }
+        if (urlPath === '/v1/chat/completions') {
+          const body = JSON.parse(raw)
+          llmStep += 1
+          if (llmStep % 2 === 1) {
+            seenStep1User.push(body.messages.filter((m) => m.role === 'user').map((m) => m.content).join('\n---\n'))
+            res.writeHead(200, { 'content-type': 'application/json' })
+            res.end(JSON.stringify({
+              choices: [{
+                message: {
+                  role: 'assistant',
+                  content: null,
+                  tool_calls: [{
+                    id: `call_${llmStep}`,
+                    type: 'function',
+                    function: {
+                      name: 'write_file',
+                      arguments: JSON.stringify({ path: 'fixed.txt', content: 'answer=42\n' }),
+                    },
+                  }],
+                },
+              }],
+              usage: { prompt_tokens: 60, prompt_cache_hit_tokens: 10, completion_tokens: 10 },
+            }))
+            return
+          }
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({
+            choices: [{ message: { role: 'assistant', content: 'Done fixing fixed.txt' } }],
+            usage: { prompt_tokens: 40, prompt_cache_hit_tokens: 20, completion_tokens: 10 },
+          }))
+          return
+        }
+        res.writeHead(404)
+        res.end()
+      })
+    })
+    await new Promise((r) => mockSrv.listen(0, '127.0.0.1', r))
+    const srvBase = `http://127.0.0.1:${mockSrv.address().port}`
+    const evalWork = join(tempRoot, 'openai-compat-work')
+    mkdirSync(evalWork, { recursive: true })
+    try {
+      const runCompat = createRunner({
+        agent: [process.execPath, join(HERE, 'agents', 'openai-compatible.mjs')],
+        timeoutMs: 15_000,
+      })
+      const baseTask = {
+        id: 'compat-task',
+        prompt: 'Write fixed.txt with the required answer.',
+        cwd: evalWork,
+        check: { command: process.execPath, args: ['-e', "const fs=require('fs'); process.exit(fs.readFileSync('fixed.txt','utf8').includes('answer=42') ? 0 : 1)"] },
+        env: {
+          HINDSIGHT_EVAL_LLM_BASE_URL: srvBase,
+          HINDSIGHT_EVAL_LLM_API_KEY: 'mock-llm-key',
+          HINDSIGHT_EVAL_LLM_MODEL: 'mock-deepseek',
+          HINDSIGHT_API_URL: srvBase,
+          HINDSIGHT_BANK_ID: 'eval-compat-bank',
+        },
+      }
+      const resA3 = await runCompat({
+        task: baseTask,
+        arm: { name: 'A3', env: { HINDSIGHT_AUTO_INJECT: 'pages' } },
+        attempt: 1,
+        previousAttempts: [],
+        worktree: null,
+      })
+      equal(resA3.passed, true, `A3 openai-compatible run passed: ${resA3.error || resA3.note || ''}`)
+      equal(resA3.tokens, 120, 'A3 aggregates multi-step tokens without double counting cached reads')
+      deepEqual(resA3.usage, { input: 70, output: 20, cacheRead: 30, cacheWrite: 0 }, 'A3 normalized token breakdown')
+      ok(hindsightHits >= 1, 'A3 fetched Hindsight pages via in-process builtin lane')
+      includes(seenStep1User[0], 'Always verify `fixed.txt` carries `answer=42`', 'A3 injected governed memory page into model user messages')
+
+      const hitsBeforeA0 = hindsightHits
+      const resA0 = await runCompat({
+        task: baseTask,
+        arm: { name: 'A0', env: { HINDSIGHT_AUTO_INJECT: 'none' } },
+        attempt: 1,
+        previousAttempts: [],
+        worktree: null,
+      })
+      equal(resA0.passed, true, 'A0 baseline openai-compatible run passed')
+      equal(hindsightHits, hitsBeforeA0, 'A0 baseline makes zero Hindsight server calls')
+      equal(seenStep1User[1].includes('Eval Architecture'), false, 'A0 injects no memory pages')
+    } finally {
+      await new Promise((r) => mockSrv.close(r))
+    }
+  })
+
+  await checkAsync('openai-compatible runner supports Anthropic /v1/messages, Ollama endpoints, and Budgeted View P2 env', async () => {
+    const anthropicAuto = resolveChatEndpoint(undefined, { ANTHROPIC_API_KEY: 'ant-key-demo' })
+    equal(anthropicAuto.provider, 'anthropic', 'ANTHROPIC_API_KEY selects anthropic provider')
+    equal(anthropicAuto.url, 'https://api.anthropic.com/v1/messages', 'anthropic default URL ends with /v1/messages')
+    equal(anthropicAuto.apiKey, 'ant-key-demo')
+
+    const ollamaCfg = resolveChatEndpoint(undefined, {}, { provider: 'ollama' })
+    equal(ollamaCfg.provider, 'ollama', 'explicit ollama provider preserved')
+    equal(ollamaCfg.url, 'http://127.0.0.1:11434/v1/chat/completions', 'ollama default URL normalized')
+
+    let antStep = 0
+    const seenAntHeaders = []
+    const seenAntUserText = []
+    const antWork = join(tempRoot, 'anthropic-compat-work')
+    mkdirSync(antWork, { recursive: true })
+    const antSrv = createServer((req, res) => {
+      const chunks = []
+      req.on('data', (c) => chunks.push(c))
+      req.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8')
+        const urlPath = new URL(req.url, 'http://127.0.0.1').pathname
+        if (urlPath.endsWith('/pages/search')) {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({
+            results: [{
+              id: 'p-budget',
+              name: 'Subsystem Guide',
+              path: 'Core/Subsystem',
+              snippet: 'Unrelated filler block vs target widget fix',
+              score: 0.95,
+            }],
+          }))
+          return
+        }
+        if (urlPath.endsWith('/pages/p-budget')) {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({
+            id: 'p-budget',
+            name: 'Subsystem Guide',
+            content: [
+              '## Unrelated Cache Notes',
+              `${Array.from({ length: 40 }, (_, i) => `Unrelated cache eviction detail number ${i}.`).join(' ')}`,
+              '',
+              '## Widget Fix',
+              'Write `WIDGET_OK=yes` into `target-widget.txt` ([page:p-budget]).',
+            ].join('\n'),
+          }))
+          return
+        }
+        if (urlPath === '/v1/messages') {
+          antStep += 1
+          seenAntHeaders.push(req.headers)
+          const body = JSON.parse(raw)
+          if (antStep === 1) {
+            const firstUser = (body.messages?.[0]?.content ?? []).map((b) => b?.text ?? '').join('\n')
+            seenAntUserText.push(firstUser)
+            res.writeHead(200, { 'content-type': 'application/json' })
+            res.end(JSON.stringify({
+              id: 'msg_1',
+              type: 'message',
+              role: 'assistant',
+              content: [{
+                type: 'tool_use',
+                id: 'toolu_1',
+                name: 'write_file',
+                input: { path: 'target-widget.txt', content: 'WIDGET_OK=yes\n' },
+              }],
+              usage: {
+                input_tokens: 50,
+                cache_read_input_tokens: 20,
+                cache_creation_input_tokens: 10,
+                output_tokens: 15,
+              },
+            }))
+            return
+          }
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({
+            id: 'msg_2',
+            type: 'message',
+            role: 'assistant',
+            content: [{ type: 'text', text: 'Updated target-widget.txt' }],
+            usage: {
+              input_tokens: 30,
+              cache_read_input_tokens: 40,
+              cache_creation_input_tokens: 0,
+              output_tokens: 10,
+            },
+          }))
+          return
+        }
+        res.writeHead(404)
+        res.end()
+      })
+    })
+    await new Promise((r) => antSrv.listen(0, '127.0.0.1', r))
+    const antBase = `http://127.0.0.1:${antSrv.address().port}`
+    try {
+      const antRes = await runOpenAiCompatibleAgent({
+        prompt: 'Fix target-widget.txt according to Widget Fix guidance.',
+        cwd: antWork,
+        provider: 'anthropic',
+        apiBase: antBase,
+        env: {
+          ANTHROPIC_API_KEY: 'ant-secret-key',
+          HINDSIGHT_CONFIG: join(tempRoot, 'missing-ant-config.json'),
+          HINDSIGHT_API_URL: antBase,
+          HINDSIGHT_BANK_ID: 'eval-ant-bank',
+          HINDSIGHT_AUTO_INJECT: 'pages',
+          HINDSIGHT_TUNER_VIEW_POLICY: 'budgeted',
+          HINDSIGHT_TUNER_MAX_INJECT_TOKENS: '240',
+        },
+      })
+      equal(antRes.provider, 'anthropic', 'returns anthropic provider')
+      equal(antRes.steps, 2, 'completed 2-step Anthropic tool_use loop')
+      equal(seenAntHeaders[0]['x-api-key'], 'ant-secret-key', 'sends x-api-key header')
+      equal(seenAntHeaders[0]['anthropic-version'], '2023-06-01', 'sends anthropic-version header')
+      equal(readFileSync(join(antWork, 'target-widget.txt'), 'utf8'), 'WIDGET_OK=yes\n', 'Anthropic tool_use wrote workspace file')
+      equal(antRes.usage.input_tokens, 80, 'Anthropic uncached input_tokens summed without subtracting cache_read')
+      equal(antRes.usage.cache_read_input_tokens, 60, 'Anthropic cache_read_input_tokens summed')
+      equal(antRes.usage.cache_creation_input_tokens, 10, 'Anthropic cache_creation_input_tokens summed')
+      equal(antRes.usage.output_tokens, 25, 'Anthropic output_tokens summed')
+      includes(seenAntUserText[0], 'WIDGET_OK=yes', 'Budgeted View selected matching block for Anthropic prompt')
+      includes(seenAntUserText[0], 'budgeted view kept', 'HINDSIGHT_TUNER_VIEW_POLICY=budgeted activated in-process')
+    } finally {
+      await new Promise((r) => antSrv.close(r))
+    }
   })
 
   // End-to-end dry run through the real CLI entry point: no agents, no network.
@@ -1772,6 +2109,36 @@ async function abChecks(repoDir, tempRoot) {
     equal(plan.bank.fingerprintOut, null, 'no fingerprint capture')
     equal(plan.reportFile, null, 'no report written')
     equal(plan.prices, null, 'no prices')
+  })
+
+  const cfgDryFile = join(tempRoot, 'eval-from-cfg.json')
+  writeFileSync(
+    cfgDryFile,
+    JSON.stringify({
+      serverMode: 'self-hosted',
+      apiUrl: 'http://cfg-eval.invalid:9123',
+      bankId: 'cfg-eval-bank',
+      dynamicBankId: false,
+    }),
+    'utf8',
+  )
+  const fromCfgRun = await runAbCli(
+    ['--tasks', tasksFile, '--arms', 'A0', '--from-config', '--dry-run', '--json'],
+    { HINDSIGHT_CONFIG: cfgDryFile },
+  )
+  const fromCfgOverrideRun = await runAbCli(
+    ['--tasks', tasksFile, '--arms', 'A0', '--from-config', '--api-url', 'http://flag-wins.invalid:9', '--dry-run', '--json'],
+    { HINDSIGHT_CONFIG: cfgDryFile },
+  )
+  check('ab --from-config reuses shared Hindsight config while CLI flags stay highest precedence', () => {
+    equal(fromCfgRun.status, 0, `exit code (stderr: ${fromCfgRun.stderr.trim()})`)
+    const plan = JSON.parse(fromCfgRun.stdout)
+    equal(plan.bank.fromConfig, true)
+    equal(plan.bank.apiUrl, 'http://cfg-eval.invalid:9123')
+    equal(plan.bank.bankId, 'cfg-eval-bank')
+    equal(fromCfgOverrideRun.status, 0)
+    const overridePlan = JSON.parse(fromCfgOverrideRun.stdout)
+    equal(overridePlan.bank.apiUrl, 'http://flag-wins.invalid:9', 'explicit --api-url overrides --from-config')
   })
 
   const frozenFile = join(tempRoot, 'frozen-fingerprint.json')
@@ -2117,6 +2484,61 @@ async function abChecks(repoDir, tempRoot) {
     includes(joined, 'each set needs its own checkout', 'short uppercase screening baseSha matches full confirmation baseSha')
   })
 
+  check('armUsesMemory respects HINDSIGHT_DISABLED, HINDSIGHT_DISABLE_HOOKS, and memoryLane=off', () => {
+    equal(armUsesMemory({ name: 'A3', env: { HINDSIGHT_AUTO_INJECT: 'pages' } }), true, 'default pages arm uses memory')
+    equal(armUsesMemory({ name: 'A0', env: { HINDSIGHT_AUTO_INJECT: 'none' } }), false, 'autoInject=none skips memory')
+    equal(armUsesMemory({ name: 'OFF1', env: { HINDSIGHT_DISABLED: 'true' } }), false, 'HINDSIGHT_DISABLED skips memory')
+    equal(armUsesMemory({ name: 'OFF2', env: { HINDSIGHT_DISABLE_HOOKS: '1' } }), false, 'HINDSIGHT_DISABLE_HOOKS skips memory')
+    equal(armUsesMemory({ name: 'OFF3', env: { HINDSIGHT_TUNER_MEMORY_LANE: 'off' } }), false, 'memoryLane=off skips memory')
+  })
+
+  check('auditTaskLeakage reads git commit cutoff purely via lib/git-fs.js when PATH is empty', () => {
+    const prevPath = process.env.PATH
+    process.env.PATH = ''
+    try {
+      const headAudit = auditTaskLeakage(
+        [{ id: 'fs-cutoff', prompt: 'p', cwd: repoDir, asOf: '2000-01-01T00:00:00Z', baseSha: 'HEAD' }],
+        { now: Date.parse('2030-01-01T00:00:00Z') },
+      )
+      equal(headAudit.ok, false, 'HEAD commit after year 2000 asOf rejected without git CLI')
+      includes(headAudit.problems.join('\n'), 'after its asOf', 'cutoff violation reported purely from FS git objects')
+    } finally {
+      process.env.PATH = prevPath
+    }
+  })
+
+  check('resolveAgentPreset and --agent-preset support zero-CLI providers and claude fallback', () => {
+    deepEqual(resolveAgentPreset('claude'), ['claude', '-p', '--output-format', 'json'], 'claude preset matches default')
+    const dsPreset = resolveAgentPreset('deepseek')
+    equal(dsPreset[0], process.execPath)
+    equal(dsPreset[2], '--provider')
+    equal(dsPreset[3], 'deepseek')
+    const parsedPreset = parseArgs(['--tasks', 't.json', '--agent-preset', 'anthropic'])
+    equal(parsedPreset.agentPreset, 'anthropic')
+    equal(parsedPreset.agent[3], 'anthropic')
+    const envPreset = parseArgs(['--tasks', 't.json'], { env: { HINDSIGHT_EVAL_AGENT_PRESET: 'ollama' } })
+    equal(envPreset.agentPreset, 'ollama')
+    equal(envPreset.agent[3], 'ollama')
+    throws(() => resolveAgentPreset('unknown-cli'), 'must be one of', 'rejects unknown agent preset')
+  })
+
+  const p2DryRun = await runAbCli([
+    '--tasks',
+    join(HERE, 'tasks.example.json'),
+    '--arms',
+    'A3,A3-T,A3-V',
+    '--primary',
+    'A3-V:A3',
+    '--agent-preset',
+    'deepseek',
+    '--dry-run',
+  ])
+  check('ab P2 A3/A3-T/A3-V with --agent-preset deepseek runs --dry-run without --allow-unmet-requires', () => {
+    equal(p2DryRun.status, 0, `exit code (stderr: ${p2DryRun.stderr.trim()})`)
+    includes(p2DryRun.stdout, '(preset deepseek)', 'plan displays selected agent preset')
+    includes(p2DryRun.stdout, '--provider deepseek', 'plan expands preset to zero-CLI runner')
+  })
+
   await checkAsync('createRunner strips retainSessions from coding-agent.json even when arm/task env omit it', async () => {
     const cfgFile = join(tempRoot, 'retain-hindsight.json')
     const outFile = join(tempRoot, 'retain-seen.json')
@@ -2237,9 +2659,9 @@ async function abChecks(repoDir, tempRoot) {
   })
 }
 
-function runAbCli(args) {
+function runAbCli(args, extraEnv = null) {
   return new Promise((resolveRun) => {
-    const child = spawnNode([AB_FILE, ...args])
+    const child = spawnNode([AB_FILE, ...args], extraEnv)
     let stdout = ''
     let stderr = ''
     child.stdout.on('data', (chunk) => {
@@ -2253,11 +2675,11 @@ function runAbCli(args) {
   })
 }
 
-function spawnNode(args) {
+function spawnNode(args, extraEnv = null) {
   const { spawn } = spawnModule
   return spawn(process.execPath, args, {
     cwd: process.cwd(),
-    env: process.env,
+    env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   })

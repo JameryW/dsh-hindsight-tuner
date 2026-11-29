@@ -157,9 +157,13 @@ setup was done; the flag only records the operator's assertion and warns on
 stderr. The same gate applies to `--dry-run` (the plan itself is what the flag
 unlocks); a plan lists every arm's `hint`/`requires`.
 
-- **A3-V** needs the DSH plugin profile setting `settings.viewPolicy=budgeted`
-  (lib/view.js) pinned before the run; `HINDSIGHT_PAGE_SEARCH_LIMIT` only covers
-  the page search limit.
+- **A3-V** pins `HINDSIGHT_TUNER_VIEW_POLICY=budgeted` and
+  `HINDSIGHT_PAGE_SEARCH_LIMIT=12` in arm env (`index.js` `TUNER_ENV_KEYS` and
+  `eval/agents/openai-compatible.mjs` both honor `HINDSIGHT_TUNER_VIEW_POLICY`
+  without requiring external `--allow-unmet-requires`).
+- **Multi-provider zero-CLI preset:** pass `--agent-preset deepseek|openai|anthropic|ollama`
+  (or `HINDSIGHT_EVAL_AGENT_PRESET`) to run `eval/agents/openai-compatible.mjs`
+  without external `claude` CLI or agent bundles.
 - **A1** needs either the fixture repository to contain the handwritten
   conventions file (AGENTS.md/CLAUDE.md) before worktrees are created, or the
   same conventions delivered as a written hint: set `HINDSIGHT_EVAL_HINT` in the
@@ -406,8 +410,9 @@ solved/runs matrix.
   `experiment.tuner.stateChanged` for review.
 - **P3 needs two banks.** One `--fingerprint-out` covers the primary bank; use
   per-arm `HINDSIGHT_BANK_ID` plus separate runs for a full two-bank comparison.
-- **A3-V cannot be selected by env alone.** Pin the DSH plugin profile
-  `viewPolicy` (and record it) before running that arm.
+- **A3-V pins `viewPolicy` via `HINDSIGHT_TUNER_VIEW_POLICY=budgeted`.** Both
+  the plugin's `TUNER_ENV_KEYS` and `eval/agents/openai-compatible.mjs` read this
+  variable per arm, so P2 runs can execute without manual config edits.
 
 ## Files
 

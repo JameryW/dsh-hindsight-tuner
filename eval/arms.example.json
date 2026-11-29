@@ -154,7 +154,7 @@
       "name": "A3-T",
       "gate": "P2",
       "label": "tuner truncation",
-      "description": "Same page memory as A3 but with the tuner's truncation profile pinned: reduced page search limit and long pages clipped before injection.",
+      "description": "Same page memory as A3 with reduced page search limit (HINDSIGHT_PAGE_SEARCH_LIMIT=12) and truncated view (HINDSIGHT_TUNER_VIEW_POLICY=truncate pinned via TUNER_ENV_KEYS).",
       "hypothesis": "Truncation lowers cost per solved node without lowering success versus native pages.",
       "env": {
         "HINDSIGHT_AUTO_INJECT": "pages",
@@ -167,13 +167,13 @@
         "raw.pageSearchLimit": 12,
         "raw.viewPolicy": "truncate"
       },
-      "requires": ["pin the tuner plugin settings/viewPolicy=truncate before the run; env alone cannot express viewPolicy"]
+      "requires": []
     },
     {
       "name": "A3-V",
       "gate": "P2",
       "label": "Budgeted View",
-      "description": "Same page memory and page search limit as A3-T, but the tuner spends the injection budget on scored facts via settings.viewPolicy=budgeted (lib/view.js) instead of clipping text.",
+      "description": "Same page memory and page search limit as A3-T, spending the injection budget on scored facts via HINDSIGHT_TUNER_VIEW_POLICY=budgeted (pinned via TUNER_ENV_KEYS / lib/view.js) instead of clipping text.",
       "hypothesis": "Budgeted View reduces tokens per injection and improves cost per solved node versus both A3 and A3-T at equal success.",
       "env": {
         "HINDSIGHT_AUTO_INJECT": "pages",
@@ -187,7 +187,7 @@
         "raw.pageSearchLimit": 12,
         "raw.viewPolicy": "budgeted"
       },
-      "requires": ["pin settings.viewPolicy=budgeted in the plugin profile config (or state.json) before the run"]
+      "requires": []
     },
     {
       "name": "A3-C",

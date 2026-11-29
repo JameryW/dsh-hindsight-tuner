@@ -16,10 +16,11 @@ is installed and enabled (`memoryLane: auto`, design rationale and evidence gate
    - pulls `pages`, `recall`, or `reflect` context on entering turns (skipping
      subagent turns and skipping whenever another hook already injected
      `plugin:hindsight`);
-   - registers 10 native agent tools (`hindsight_search_pages`, `hindsight_list_pages`,
+   - registers 11 native agent tools (`hindsight_search_pages`, `hindsight_list_pages`,
      `hindsight_read_page`, `hindsight_recall`, `hindsight_reflect`,
      `hindsight_sync_status`, `hindsight_diagnose`, `hindsight_retain`,
-     `hindsight_ingest_document`, and `hindsight_capture_initiative`);
+     `hindsight_ingest_document`, `hindsight_capture_initiative`, and
+     `hindsight_survey_codebase`);
    - automatically retains completed non-subagent session turns on DSH
      lifecycle events (`agent/turn-stopping` & `agent/disposed`, supporting
      nested `assistant/message` + `tool/call` shapes, `inheritedEventCount`,
@@ -29,11 +30,17 @@ is installed and enabled (`memoryLane: auto`, design rationale and evidence gate
      auto-wakes local `hindsight-embed` / `uvx` daemons when `serverMode: daemon`
      is offline, and supports optional periodic background `autoReflect`
      refreshes;
-   - provides `/hindsight init [--limit N]`, `/hindsight stats`, `/hindsight pages [query]`,
+   - provides `/hindsight init [--limit N]`, `/hindsight sync [--limit N] [--json]`,
+     `/hindsight survey [--dry-run] [--json]`, `/hindsight docs [query] [--limit N] [--json]`,
+     `/hindsight forget <doc_id|page:id> [--json]`, `/hindsight export <file>`,
+     `/hindsight import <file>`, `/hindsight daemon [status|start|stop]`,
+     `/hindsight stats`, `/hindsight pages [query]`,
      `/hindsight recall <query>`, `/hindsight reflect <query>`,
      `/hindsight retain <note>`, and `/hindsight seed [--limit N]` (plus opt-in
-     `autoSeed: true`) while honouring `HINDSIGHT_RETAIN_SESSIONS=false` during
-     frozen A/B runs.
+     `autoSeed: true`, `gitIngest: true`, pure-FS Git object/pack/index reading
+     (`lib/git-fs.js`), and zero-LLM `codebaseSurvey` backed by per-bank
+     `sync-state.json` watermarks) while honouring
+     `HINDSIGHT_RETAIN_SESSIONS=false` during frozen A/B runs.
 
 1. **A lean shared profile.** On the first session it fills the missing tuning
    keys in `~/.hindsight/coding-agent.json` — the same file every Hindsight
@@ -362,14 +369,14 @@ A task is `{ id, prompt, cwd, check }` (optional `maxAttempts`, `checkCwd`,
 `env`, and for memory arms the leak-prevention fields `asOf`, `set`, `exclude`,
 `baseSha`); `check` is a command, argv array or `{command, args}` object and its
 exit code is the ground truth. Arms are data: `A0` no memory, `A1` handwritten
-conventions, `A2` Reflect, `A3` Pages, `A3-T` Pages + tuner truncation, `A3-V`
-Pages + Budgeted View, plus the P0 (`R0`/`R1`/`R2`) and P3 (`A4`/`A5`) arms in
-`eval/arms.example.json`. Arms that carry a written `hint` (the P0 `R1`/`R2`
-failure feedback and `A1`) point `--agent-command` (or set
-`HINDSIGHT_EVAL_AGENT_COMMAND`) at
-`eval/agents/claude-hint.mjs`: it prepends that arm's `HINDSIGHT_EVAL_HINT` to
-the prompt it receives on stdin and then runs `HINDSIGHT_EVAL_AGENT_BIN`
-(default `claude`), passing the prompt through unchanged when no hint is set. `--prices` supplies cache-adjusted
+conventions, `A2` Reflect, `A3` Pages, `A3-T` Pages + tuner truncation (`HINDSIGHT_TUNER_VIEW_POLICY=truncate`), `A3-V`
+Pages + Budgeted View (`HINDSIGHT_TUNER_VIEW_POLICY=budgeted`), plus the P0 (`R0`/`R1`/`R2`) and P3 (`A4`/`A5`) arms in
+`eval/arms.example.json`. Run without external agent CLIs via `--agent-preset deepseek|openai|anthropic|ollama`
+(or `HINDSIGHT_EVAL_AGENT_PRESET`), which drives `eval/agents/openai-compatible.mjs`
+directly in-process with HTTP `/v1/chat/completions` or Anthropic `/v1/messages`;
+or for external `claude` CLI runs, point `--agent-command` (or `HINDSIGHT_EVAL_AGENT_COMMAND`) at
+`eval/agents/claude-hint.mjs` (`--agent-preset claude`), which prepends `HINDSIGHT_EVAL_HINT` to
+stdin and runs `HINDSIGHT_EVAL_AGENT_BIN`. `--prices` supplies cache-adjusted
 input/output prices
 so the report's cost columns reflect real cost rather than raw token counts; the
 headline metrics are Attempts to Success and Cost per Solved Node, with Task
@@ -444,6 +451,36 @@ the next DSH restart; the profile keeps its own copy of the row config.
   bank: sync the coding manifest/strategies via `/import`, seed the 4 core page
   templates (`Architecture`, `Conventions`, `Component Map`, `Key Decisions`) if
   absent, and seed up to `N` recent Git commits.
+- `/hindsight sync [--limit N] [--json]` — flush pending session retains,
+  incrementally ingest only new non-merge Git commits since the bank's recorded
+  `lastGitSha` watermark, and check bank synchronization status.
+- `/hindsight survey [--dry-run] [--json]` — generate a zero-LLM static
+  architecture and exported-symbol map (`survey:codebase-map`) of the repository
+  and ingest it into the resolved bank (or preview locally with `--dry-run`).
+- `/hindsight docs [query] [--limit N] [--json]` — list ingested/seeded bank
+  documents (optionally filtered by substring query).
+- `/hindsight forget <doc_id|page:id> [--json]` — permanently remove a stale
+  or unwanted document (`DELETE /documents/:id`) or page (`page:<id>` ->
+  `DELETE /pages/:id`) from the bank (slash-command-only; never exposed as an
+  agent tool).
+- `/hindsight export <file> [--json]` — export a portable, secret-redacted
+  `dsh-hindsight-tuner/bank-snapshot@1` JSON snapshot of bank config, stats, and
+  Markdown pages.
+- `/hindsight import <file> [--json]` — restore a `bank-snapshot@1` JSON
+  snapshot into the resolved bank (config overrides, folders/pages, and scrubbed
+  page contents).
+- `/hindsight daemon [status|start|stop] [--json]` — inspect or manage a local
+  loopback/daemon Hindsight server (`hindsight-embed`, `uvx`, or custom JS
+  launcher).
+- `/hindsight read <page_id|title|path> [--json]` — read the full Markdown body
+  of a Hindsight project page directly without requiring external tools.
+- `/hindsight consolidate [--json]` — flush pending session retains and trigger
+  bank memory/page consolidation (`POST /consolidate`).
+- `/hindsight ops [status|active] [--limit N] [--json]` — inspect recent or
+  active background bank operations (`GET /operations`).
+- `/hindsight config [key [value]] [--unset] [--dry-run] [--json]` — inspect
+  redacted config layers or validate-and-set keys in
+  `~/.hindsight/coding-agent.json` directly (locked, backed up, slash-only).
 - `/hindsight enable` / `/hindsight disable` — turn the persistent auto-tune
   opt-out back on or off. `disable` leaves existing keys untouched.
 
@@ -457,12 +494,12 @@ absent from the schema, while the shared guard refuses a real write even if a
 host dispatches one anyway.
 
 When the built-in lane is active (or `builtinTools: true`), the plugin also
-registers the 10 native memory tools directly (`hindsight_search_pages`,
+registers the 11 native memory tools directly (`hindsight_search_pages`,
 `hindsight_list_pages`, `hindsight_read_page` [accepting both `page_id` and `id`],
 `hindsight_recall`, `hindsight_reflect`, `hindsight_sync_status`,
 `hindsight_diagnose`, and — when `allowMemoryRetain` is on —
-`hindsight_retain`, `hindsight_ingest_document`, and
-`hindsight_capture_initiative`).
+`hindsight_retain`, `hindsight_ingest_document`,
+`hindsight_capture_initiative`, and `hindsight_survey_codebase`).
 
 ## Coexistence
 

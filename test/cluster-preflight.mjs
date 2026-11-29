@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 
-import { estimateTokens } from '../lib/tokens.js'
+import { estimateCalibratedTokens, estimateTokens } from '../lib/tokens.js'
 import { evidenceHints } from '../lib/view.js'
 import {
   buildClusterPage,
@@ -232,5 +232,36 @@ assert.deepEqual(prepared.clusters.map((cluster) => cluster.id), ['cluster:g1'])
 assert.ok(!prepared.pages.some((entry) => entry.content.includes('SECRET_CONFIRMATION_PHRASE')))
 assert.equal(prepared.decision.pass, true, prepared.decision.reasons.join('; '))
 assert.equal(prepared.suggestion.action, 'freeze')
+
+// --- calibrated tokenMode support ------------------------------------------
+const calPage = buildClusterPage({
+  id: 'cluster:calibrated',
+  texts: bloated,
+  path: 'lib/governor.js',
+  commit: 'abc1234',
+  tau: 0.2,
+  tokenBudget: 60,
+  tokenMode: 'calibrated',
+})
+assert.equal(calPage.tokens, estimateCalibratedTokens(calPage.content))
+assert.ok(calPage.tokens <= 60, `calibrated budget holds (${calPage.tokens})`)
+
+const calRatio = tokenRatio(baseline, treatment, { tokenMode: 'calibrated' })
+assert.equal(calRatio.baselineTokens > 0 && calRatio.treatmentTokens > 0, true)
+
+const calPrepared = runPreflight({
+  tokenMode: 'calibrated',
+  tau: 0.3,
+  minMembers: 2,
+  commit: 'abc1234',
+  edges: [
+    { source: 'g1', target: 'g2', weight: 0.1 },
+    { source: 'g2', target: 'g3', weight: 0.2 },
+  ],
+  texts: { g1: texts[0], g2: texts[1], g3: texts[2] },
+  tasks: [{ id: 'screen', set: 'screening', prompt, clusterIds: ['cluster:governor'], baseline, treatment }],
+})
+assert.equal(calPrepared.tokenMode, 'calibrated')
+assert.equal(calPrepared.pages[0].tokens, estimateCalibratedTokens(calPrepared.pages[0].content))
 
 console.log('cluster-preflight: ok')
