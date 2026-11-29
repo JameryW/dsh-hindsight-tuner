@@ -742,7 +742,10 @@ at one bank in the shared Hindsight config:
     `maxInjectTokens: 0` (cap off) falls back to the hard `globalBankMaxTokens`
     ceiling. The cap is enforced even when the whole turn would fit — a shared
     bank silently replacing the project's own recall is exactly the case this
-    cap exists for.
+    cap exists for. On an over-budget turn the capped block is reserved before
+    the water-filling allocation (project recall competes for the remainder and
+    is what gets cut), so the truncate path's query-relevance reordering cannot
+    silently drop the preferences the journal says were capped.
   - When the selected preferences exceed the allowance, whole bullets are kept
     in order until the next one would not fit, and the block ends with
     `…[global preference cut to fit its share budget]`. The provenance markers

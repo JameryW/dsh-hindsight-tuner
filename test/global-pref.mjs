@@ -328,6 +328,38 @@ assert.ok(estimateTokens(ordinaryTurn.text) <= 200, `the merged recall stays ins
 assert.equal(ordinary.stats.capped, 1, 'the ordinary allocation path still ran')
 console.log('ok governor/ordinary cap: merged recall stays inside maxInjectTokens')
 
+// A tight ceiling must not let query-relevant project sections re-order the
+// global block out of the delivered message. The live failure after 0.22.0: a
+// light-tier turn (800) with a 2922-token recall cut the block away entirely
+// even though its own cap allowed it — the journal said "capped", the model
+// never saw the preferences. The block slice is reserved before water-filling,
+// so project recall is what gets cut.
+const reserved = makeSession({ maxInjectTokens: 800, globalBankMaxTokens: 120 })
+const bigNative = [
+  '## Hindsight recalled memories',
+  ...Array.from({ length: 60 }, (_, index) => `- [experience] ${QUERY} budget governor tier cap recall ${index}`),
+].join('\n')
+const reservedTurn = await reserved.turn({ tail: bigNative })
+assert.ok(reservedTurn.split, 'an over-budget turn still carries the global block')
+assert.ok(reservedTurn.text.includes(GLOBAL_PREF_OPEN), 'the block opening survives the cut')
+assert.ok(reservedTurn.text.includes(GLOBAL_PREF_CLOSE), 'the block closing survives the cut')
+assert.ok(estimateTokens(reservedTurn.split.body) <= 120, `the reserved block stays inside globalBankMaxTokens (${estimateTokens(reservedTurn.split.body)} <= 120)`)
+assert.ok(estimateTokens(reservedTurn.text) <= 800, `the over-budget turn stays inside maxInjectTokens (${estimateTokens(reservedTurn.text)} <= 800)`)
+assert.ok(reservedTurn.text.includes('## Hindsight recalled memories'), 'project recall still arrives after the block')
+assert.ok(reservedTurn.text.includes('cut from ~'), 'the project recall is what got cut')
+assert.equal(reserved.stats.capped, 1, 'the ordinary turn cap ran on the reserved turn')
+
+// The same reservation must hold for the Budgeted View path: it selects fact
+// blocks by relevance, and a preference block that does not match the task
+// query would otherwise be omitted like any other low-scoring block.
+const reservedView = makeSession({ maxInjectTokens: 800, globalBankMaxTokens: 120, viewPolicy: 'budgeted' })
+const viewTurn = await reservedView.turn({ tail: bigNative })
+assert.ok(viewTurn.split, 'the budgeted-view turn still carries the global block')
+assert.ok(viewTurn.text.includes(GLOBAL_PREF_OPEN), 'budgeted view keeps the block opening')
+assert.ok(estimateTokens(viewTurn.split.body) <= 120, 'the reserved block stays in its ceiling under budgeted view')
+assert.ok(estimateTokens(viewTurn.text) <= 800, 'the budgeted-view turn stays inside maxInjectTokens')
+console.log(`ok governor/reserved-view: Budgeted View keeps the ${estimateTokens(viewTurn.split.body)}-token block inside 800 tokens`)
+
 // --- journal ----------------------------------------------------------------
 flushJournal()
 const journalPath = join(scratch, 'storages', 'dsh-hindsight-tuner', 'tuner.jsonl')

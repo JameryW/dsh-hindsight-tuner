@@ -1,6 +1,6 @@
 {
   "name": "@jameryw/dsh-hindsight-tuner",
-  "version": "0.22.0",
+  "version": "0.22.1",
   "private": true,
   "type": "module",
   "description": "Self-contained Hindsight project memory engine, token-budgeted governor, and diagnostics for DeepSeek Harness",

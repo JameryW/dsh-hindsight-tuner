@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.22.1
+
+- **A cross-project preference block now survives budget pressure**
+  (`lib/governor.js`, `test/global-pref.mjs`): the 0.21/0.22 cap could trim the
+  block to its allowance and then the turn's ordinary truncate path reordered
+  sections by query relevance and cut the block away entirely. Observed live: a
+  light-tier turn (800) with a 2922-token recall produced a `global_pref_capped`
+  journal row and a delivered message with no `[global-pref]` block at all — the
+  journal said "capped", the model never saw the preferences. The capped block's
+  slice is now reserved before water-filling (project recall competes for what is
+  left) and reassembled after the framing prefix; if the remaining budget cannot
+  fit any project recall, the block is still delivered alone. A regression test
+  pins an 800-token turn that keeps its 120-token block and cuts project recall
+  instead. No change for turns without a global bank or without trimming.
+- **Observed during local-install verification**: the running DSH showed one
+  earlier `global_pref_capped` row (allowed 160) whose delivered message contained
+  no block — this release is the fix; the next turn after reload carries the
+  block.
+
 ## 0.22.0
 
 - **P1/P2 evidence protocol with a hard promotion gate** (`eval/categories.mjs`,

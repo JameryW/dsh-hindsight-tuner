@@ -329,9 +329,13 @@ Four upgrades, each closing a surface that previously failed silently.
   The shipped row runs `verifyReminder: true`, whose envelope wrapping escaped
   the lane's own markers; the governor now escapes only the untrusted tail,
   otherwise the cap would have been a no-op in the default configuration.
-  `status --json` reports `injection.globalPref` and the capped/saved counters,
-  the human `status` prints one `global` line once a bank is configured or a
-  block was capped, and the journal records `global_pref_capped`.
+  The capped slice is reserved before the turn's water-filling allocation, so a
+  query-relevant project recall is what gets cut on an over-budget turn — without
+  the reservation the truncate path reordered sections and silently dropped a
+  block the journal already reported as capped. `status --json` reports
+  `injection.globalPref` and the capped/saved counters, the human `status` prints
+  one `global` line once a bank is configured or a block was capped, and the
+  journal records `global_pref_capped`.
 - **P41 — generated configuration documentation.** The README table is rendered
   from `scripts/config-reference.mjs` (meanings), `normalizeConfig({}, {})`
   (schema defaults) and `cordis.patch.yml` (the shipped row); `npm run
