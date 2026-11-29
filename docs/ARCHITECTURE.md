@@ -320,6 +320,7 @@ changing the memory backend.
 | 0.34 | P3 A5 raw baseline (`eval/p3.mjs --mode raw`) and scoped fact inspection (`list/get` scope, `facts list --project`) | raw mode is a synthetic controlled baseline (no anchors/verification, not captured sessions); inspection is read-only exact-match; real gated A4/A5 runs still required |
 | 0.35 | fact-registry headroom & scope stats: claim-free `fact-stats@1` reporting, `hindsight_fact stats`, `/hindsight facts stats [--json]`, additive `status.facts` line | aggregates from local registry/seed-state files only, not backend truth; no automatic pruning; terminal facts still consume capacity; near-limit is advisory |
 | 0.36 | claim-bound artifact evidence: runtime-trace/formal-proof strict JSON envelopes + validators, `scripts/record-artifact.mjs` recorder, promotion policy now executable for experience/decision | self-asserted artifacts; proves hash/schema/claim binding/recorded pass only — no execution, replay, semantic proof or commit pinning; no gate/retrieval change |
+| 0.37 | terminal-fact pruning: `fact-prune-plan@1` planner, registry `prune()` (dry-run default, chain-safe, one revision/event per removal), `hindsight_fact prune` + `/hindsight facts prune [--days N] [--confirm]` | destructive but explicit-confirm; terminal statuses only; supersedes chains protected; seed documents/seed-state not cleaned (reconcile separately); no automatic schedule |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1087,6 +1088,52 @@ v0.36 makes the policy executable with a narrow, honest trust model.
   commit pinning, and optional metadata is bounded but unverified. Promotion is
   still evidence-consistency, not truth; P3 still decides whether fact
   governance helps, and no retrieval/gate default changed.
+
+## 25. v0.37 terminal-fact pruning
+
+The registry is capped at 500 facts, and v0.35 exposes headroom/terminal debt,
+but there was no way to free capacity: superseded and invalidated facts
+accumulate forever. v0.37 adds an explicit, terminal-only prune with safe
+defaults; it does not prune automatically and does not touch memory context.
+
+- **Plan (`lib/facts/pruning.js`).** `fact-prune-plan@1` accepts a snapshot/map/
+  array/single record and computes candidates from the local registry: only
+  `superseded`/`invalidated` statuses are eligible (any other status is
+  rejected), age comes from `updatedAt` with a `createdAt` fallback and must be
+  at least `olderThanDays` old (default 30; `0` = any past age; missing or
+  future timestamps are never pruned), and a candidate named in another
+  **retained** fact's `supersedes` chain is protected (transitively; protection
+  also accounts for facts kept by the `limit` bound, so no retained supersede
+  edge can dangle). Ordering is deterministic fact-id sort and `limit` is
+  bounded at 200. The planner reads only id/status/supersedes/timestamps —
+  claim and evidence text are never touched — and malformed input yields
+  bounded errors instead of throwing. `formatFactPruneReport()` renders
+  claim-free plan/removal text.
+- **Registry (`registry.prune`).** `dryRun: true` is the default and writes
+  nothing. A real run re-plans inside `store.mutate()` (lock + race-safe),
+  deletes only the planned candidate ids, bumps the revision and emits one
+  `fact_pruned {count}` event only when something was removed; a no-op returns
+  the store's "no change" signal so the revision and file stay untouched.
+- **Surfaces.** `hindsight_fact action="prune"` accepts `olderThanDays`
+  (0..3650, default 30), terminal-only `statuses`, `limit` (1..200, default
+  100), `dryRun` and `confirm`; it applies only when `confirm === true` and
+  `dryRun !== true`, otherwise it returns the plan. `/hindsight facts prune`
+  mirrors that: `--days N`, `--confirm`, `--dry-run` and `--json`; without
+  `--confirm` it is read-only and tells the operator how to apply. Both are
+  local-only (no HTTP) and journal only the count on a real removal, never a
+  claim.
+- **Interaction with seeded memory.** Pruning removes registry records only:
+  already-seeded Hindsight documents and local seed-state entries are not
+  deleted. If the bank should follow the registry, run the seed reconcile
+  (`/hindsight facts seed`) afterwards; a filtered reconcile may defer
+  out-of-scope/missing trackers as documented in §21.
+- **Honest limits.** Deletion is irreversible and explicit-confirm only; no
+  background/scheduled pruning exists. Protection is conservative, so a run may
+  delete fewer than eligible and `droppedByLimit` can be non-zero. Facts with
+  missing/future timestamps are unprunable (age cannot be proven); an empty
+  `statuses` list falls back to both terminal statuses. Pruning does not
+  validate that a terminal status was correct and does not affect retrieval,
+  gates or model defaults.
 
 The one-line summary: **Hindsight stores memory, the tuner governs memory,
 Budgeted View improves information per token, and real task A/B runs decide what

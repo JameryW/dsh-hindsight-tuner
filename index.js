@@ -82,6 +82,7 @@ import {
   seedStatePath,
   seedSummary,
   seedVerifiedFacts,
+  formatFactPruneReport,
   summarizeFactRegistry,
   summarizeSeedScopes,
   summarizeSeedStateForBank,
@@ -1834,11 +1835,36 @@ export function apply(ctx, rawConfig) {
       // back.
       const parts = String(options.query ?? '').trim().split(/\s+/).filter(Boolean)
       const sub = (parts.shift() || 'list').toLowerCase()
-      if (!['list', 'show', 'get', 'stale', 'seed', 'seed-status', 'stats'].includes(sub)) {
-        return `Refused: unknown facts action "${sub}"; use list, show <factId>, stale, seed [reconcile|upsert] [--dry-run], seed-status, or stats.`
+      if (!['list', 'show', 'get', 'stale', 'seed', 'seed-status', 'stats', 'prune'].includes(sub)) {
+        return `Refused: unknown facts action "${sub}"; use list, show <factId>, stale, stats, prune [--days N] [--confirm], seed [reconcile|upsert] [--dry-run], or seed-status.`
       }
       const store = createFileFactStore()
       const registry = createFactRegistry({ store })
+      if (sub === 'prune') {
+        // Destructive only with an explicit --confirm; every other form plans.
+        const olderThanDays = options.days === undefined ? 30 : Number(options.days)
+        const limit = options.limit === undefined ? 100 : Number(options.limit)
+        const dryRun = options.confirm !== true || options.dryRun === true
+        let result
+        try {
+          result = registry.prune({ olderThanDays, limit, dryRun })
+        } catch (error) {
+          return `fact prune failed: ${String(error?.message ?? error)}`
+        }
+        if (!dryRun && Array.isArray(result.removed) && result.removed.length > 0) {
+          record({ event: 'fact_pruned', path: store.path, count: result.removed.length })
+        }
+        if (options.json === true) {
+          return JSON.stringify({
+            path: store.path,
+            dryRun,
+            ...result,
+            ...(dryRun ? { hint: 're-run with --confirm to apply' } : {}),
+          }, null, 2)
+        }
+        const rendered = formatFactPruneReport(result)
+        return dryRun ? `${rendered}\nRe-run with --confirm to apply.` : rendered
+      }
       if (sub === 'stats') {
         // Claim-free registry headroom: aggregates only, no server call.
         const stats = summarizeFactRegistry(registry.snapshot(), { branch: resolveGitBranchFs(cwd) })
@@ -2545,7 +2571,7 @@ export function apply(ctx, rawConfig) {
     try {
       commandCtx.commands.register({
         name: 'hindsight',
-        description: 'Hindsight memory: status [--json] | stats [--json] | facts [list [--project <id>]|show <id>|stale|stats|seed [reconcile|upsert] [--dry-run] [--project <id>] [--all-projects]|seed-status] [--json] | config [key [val]] [--unset] [--dry-run] [--json] | init [--limit N] | sync [--limit N] [--json] | survey [--dry-run] [--json] | docs [query] [--limit N] [--json] | forget <doc_id|page:id> [--json] | consolidate [--json] | ops [status|active] [--limit N] [--json] | export <file> [--json] | import <file> [--json] | daemon [status|start|stop] [--json] | pages [query] [--limit N] | read <page_id|title|path> [--json] | recall <query> [--limit N] | reflect <query> | retain <note> [--global] | seed [--limit N] | tune [--dry-run] [--overwrite] [--cap N] | revert [--dry-run] | probe | suggest | enable | disable',
+        description: 'Hindsight memory: status [--json] | stats [--json] | facts [list [--project <id>]|show <id>|stale|stats|prune [--days N] [--confirm]|seed [reconcile|upsert] [--dry-run] [--project <id>] [--all-projects]|seed-status] [--json] | config [key [val]] [--unset] [--dry-run] [--json] | init [--limit N] | sync [--limit N] [--json] | survey [--dry-run] [--json] | docs [query] [--limit N] [--json] | forget <doc_id|page:id> [--json] | consolidate [--json] | ops [status|active] [--limit N] [--json] | export <file> [--json] | import <file> [--json] | daemon [status|start|stop] [--json] | pages [query] [--limit N] | read <page_id|title|path> [--json] | recall <query> [--limit N] | reflect <query> | retain <note> [--global] | seed [--limit N] | tune [--dry-run] [--overwrite] [--cap N] | revert [--dry-run] | probe | suggest | enable | disable',
         async handler(invocation) {
           const parts = String(invocation?.rawInput ?? '').trim().split(/\s+/).filter(Boolean)
           const action = parts.shift() || 'status'
@@ -2555,7 +2581,7 @@ export function apply(ctx, rawConfig) {
           const acceptsQuery = ['config', 'docs', 'forget', 'ops', 'pages', 'read', 'recall', 'reflect', 'retain', 'export', 'import', 'daemon', 'facts'].includes(action)
           const flags = parseCommandFlags(parts, { allowPositional: acceptsQuery })
           if (flags.unknown) {
-            return { kind: 'error', text: `Unknown option "${flags.unknown}". Use --dry-run, --overwrite, --unset, --cap N, --limit N, --project <id>, --all-projects, or --json.` }
+            return { kind: 'error', text: `Unknown option "${flags.unknown}". Use --dry-run, --overwrite, --unset, --cap N, --limit N, --project <id>, --days N, --confirm, --all-projects, or --json.` }
           }
           if ((flags.overwrite || flags.cap !== undefined) && action !== 'tune') {
             return { kind: 'error', text: 'Options --overwrite and --cap are only valid for tune.' }
@@ -2572,7 +2598,13 @@ export function apply(ctx, rawConfig) {
           if (flags.project !== undefined && action !== 'facts') {
             return { kind: 'error', text: 'Option --project is only valid for facts seed.' }
           }
-          if (flags.limit !== undefined && !['init', 'sync', 'seed', 'pages', 'recall', 'docs', 'ops'].includes(action)) {
+          if (flags.confirm && action !== 'facts') {
+            return { kind: 'error', text: 'Option --confirm is only valid for facts prune.' }
+          }
+          if (flags.days !== undefined && action !== 'facts') {
+            return { kind: 'error', text: 'Option --days is only valid for facts prune.' }
+          }
+          if (flags.limit !== undefined && !['init', 'sync', 'seed', 'pages', 'recall', 'docs', 'ops', 'facts'].includes(action)) {
             return { kind: 'error', text: 'Option --limit is only valid for init, sync, seed, pages, recall, docs, or ops.' }
           }
           if (flags.dryRun && !['tune', 'revert', 'survey', 'config', 'facts'].includes(action)) {
@@ -2588,6 +2620,8 @@ export function apply(ctx, rawConfig) {
               dryRun: flags.dryRun === true,
               allProjects: flags.allProjects === true,
               project: flags.project,
+              days: flags.days,
+              confirm: flags.confirm === true,
               overwrite: flags.overwrite ? true : undefined,
               unset: flags.unset === true,
               global: flags.global === true,
@@ -2596,7 +2630,7 @@ export function apply(ctx, rawConfig) {
               query: flags.positional.join(' '),
               json: flags.json === true,
             })
-            const isError = /^(?:Refused:|Config failed:|Init failed|Sync failed|Survey failed|Docs failed|Forget failed|Consolidate failed|Ops failed|Read failed|Export failed|Import failed|Daemon failed|Seed failed:|Pages failed|Recall failed|Reflect failed|Retain failed|Stats failed|Facts failed|fact seed (?:reconcile )?failed)/.test(text)
+            const isError = /^(?:Refused:|Config failed:|Init failed|Sync failed|Survey failed|Docs failed|Forget failed|Consolidate failed|Ops failed|Read failed|Export failed|Import failed|Daemon failed|Seed failed:|Pages failed|Recall failed|Reflect failed|Retain failed|Stats failed|Facts failed|fact prune failed|fact seed (?:reconcile )?failed)/.test(text)
             return { kind: isError ? 'error' : 'success', text }
           } catch (error) {
             return { kind: 'error', text: String(error?.message ?? error) }
@@ -2617,6 +2651,12 @@ function parseCommandFlags(parts, { allowPositional = false } = {}) {
     else if (part === '--overwrite') flags.overwrite = true
     else if (part === '--global') flags.global = true
     else if (part === '--all-projects') flags.allProjects = true
+    else if (part === '--confirm') flags.confirm = true
+    else if (part === '--days') {
+      flags.days = index + 1 < parts.length ? parts[++index] : ''
+    } else if (part.startsWith('--days=')) {
+      flags.days = part.slice('--days='.length)
+    }
     else if (part === '--project') {
       flags.project = index + 1 < parts.length ? parts[++index] : ''
     } else if (part.startsWith('--project=')) {

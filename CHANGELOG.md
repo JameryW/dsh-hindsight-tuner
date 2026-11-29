@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.37.0
+
+- **Terminal-fact pruning** (`lib/facts/pruning.js` new, `lib/facts/registry.js`,
+  `lib/facts/index.js`, `lib/memory-lane.js`, `index.js`, `test/fact-prune.mjs`):
+  the registry is capped at 500 facts and v0.35 could show headroom/terminal
+  debt, but nothing could free capacity — superseded/invalidated facts
+  accumulated forever. v0.37 adds an explicit, terminal-only prune with safe
+  defaults:
+  - **Plan.** `fact-prune-plan@1` accepts a snapshot/map/array/single record and
+    reports candidates, protected/skipped counts and cutoff. Only
+    `superseded`/`invalidated` statuses are eligible (other statuses are
+    rejected), age comes from `updatedAt` with `createdAt` fallback (default 30
+    days; `0` = any age; missing/future timestamps never prune), and any
+    candidate referenced by a retained fact's `supersedes` chain is protected
+    transitively (including facts kept by the limit bound). Deterministic
+    fact-id ordering, limit ≤200, no claim/evidence reads, bounded errors
+    instead of throws, claim-free formatter.
+  - **Registry `prune()`.** `dryRun:true` is the default and writes nothing;
+    real runs re-plan inside `store.mutate()` (lock/race-safe), delete only
+    planned ids, bump revision and emit one `fact_pruned {count}` only on real
+    removal; no-op leaves revision/file untouched.
+  - **Surfaces.** `hindsight_fact action="prune"` takes `olderThanDays`
+    (0..3650, default 30), terminal-only `statuses`, `limit` (1..200, default
+    100), `dryRun`, `confirm`, and applies only when `confirm:true &&
+    dryRun!==true`; `/hindsight facts prune [--days N] [--confirm] [--dry-run]
+    [--json]` mirrors that and is read-only unless `--confirm`. Local-only, no
+    claims in output/journal.
+  - **Tests/docs.** `test/fact-prune.mjs` (16 checks: terminal-only/status
+    rejection, age boundaries/fallback/0-day/future skip, retained/transitive
+    chain protection, limit determinism and chain safety, malformed/no-claim
+    reads, registry dry-run byte/revision/event no-op, real exact removal +
+    revision bump + single event, no-op stability, tool plan/confirm/confirm+
+    dryRun/invalid args, scratch env/no HTTP) joins npm test/CI. ARCHITECTURE
+    §25 + 0.37 roadmap, README prune workflow; config table unchanged. Version
+    0.37.0.
+  - **Honest limits.** Deletion is irreversible and explicit-confirm only; no
+    automatic/scheduled pruning. Chain protection is conservative (may delete
+    fewer than eligible; `droppedByLimit` can be non-zero). Missing/future
+    timestamps are unprunable. Pruning removes registry records only — seeded
+    Hindsight documents and local seed-state entries are untouched; run seed
+    reconcile afterwards if the bank should follow the registry. No model/
+    retrieval/gate default changed.
+
 ## 0.36.0
 
 - **Claim-bound artifact evidence: runtime-trace and formal-proof validators**

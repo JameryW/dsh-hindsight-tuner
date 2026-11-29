@@ -484,7 +484,7 @@ hindsight_fact action="verify" factId="fact-…"     # validators -> verified/qu
 hindsight_fact action="stale"                       # re-check every fact against HEAD (writes)
 hindsight_fact action="seed"  [mode="upsert"|"reconcile"] [dryRun=true]  # publish; reconcile tombstones
 hindsight_fact action="list" | "get" | "invalidate" | "supersede" | "stats"  # list/get accept scope
-/hindsight facts [list [--project <id>]|show <factId>|stale|stats|seed [reconcile|upsert] [--dry-run] [--project <id>]|seed-status] [--json]
+/hindsight facts [list [--project <id>]|show <factId>|stale|stats|prune [--days N] [--confirm]|seed [reconcile|upsert] [--dry-run] [--project <id>]|seed-status] [--json]
 ```
 
 A fact is stored under `<DSH_HOME>/storages/dsh-hindsight-tuner/facts/facts.json`
@@ -601,6 +601,17 @@ fact. It is explicit-only and never runs on a turn:
   project); the list header reports `matched/total` for the scope-narrowed
   selection and an out-of-scope `get` returns `No fact <id> in scope.` without
   echoing the record. The filter is exact-match only and read-only.
+- **Pruning terminal debt:** `hindsight_fact action="prune"` or
+  `/hindsight facts prune [--days N] [--confirm] [--json]` removes only
+  `superseded`/`invalidated` facts older than `--days` (default 30; 0 = any age).
+  It is safe by default: without `--confirm` (and without the tool's
+  `confirm:true`) it only prints the plan and writes nothing; a fact referenced
+  by another retained fact's `supersedes` chain is protected, and a run may
+  delete fewer than all eligible facts. Deletion is irreversible at the registry
+  level. Seeded Hindsight documents and the local seed-state entries are **not**
+  deleted by pruning — run `/hindsight facts seed` reconcile afterwards if the
+  bank should follow the registry. The `--json` output includes the plan,
+  removed ids, protected/skipped counts and cutoff.
 - **Headroom and terminal debt:** the registry is bounded at 500 facts / 2 MiB,
   and a full store refuses new candidates. `hindsight_fact action="stats"` and
   `/hindsight facts stats [--json]` report total/max, the status/type mix,

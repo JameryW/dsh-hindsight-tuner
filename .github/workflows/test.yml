@@ -58,6 +58,7 @@ jobs:
           node test/fact-seed-scope.mjs
           node test/fact-branch.mjs
           node test/fact-stats.mjs
+          node test/fact-prune.mjs
           node test/status-facts.mjs
           node test/p3.mjs
       - name: Eval trace capture and outcome join

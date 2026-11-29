@@ -788,7 +788,7 @@ await checkAsync('tool: hindsight_fact exposes the additive seed action and opti
   assert.ok(factTool, 'hindsight_fact tool registered')
   assert.deepEqual(
     factTool.parameters.properties.action.enum,
-    ['list', 'get', 'stats', 'add', 'verify', 'stale', 'invalidate', 'supersede', 'seed'],
+    ['list', 'get', 'stats', 'prune', 'add', 'verify', 'stale', 'invalidate', 'supersede', 'seed'],
   )
   assert.equal(factTool.parameters.properties.dryRun.type, 'boolean')
   assert.deepEqual(factTool.parameters.properties.statuses.items.enum, [...FACT_STATUSES])
@@ -881,7 +881,7 @@ await checkAsync('tool: existing fact actions keep working alongside seed', asyn
   const getOut = await factTool.execute({ action: 'get', factId: toolFactA.factId }, toolExec)
   assert.equal(JSON.parse(getOut).status, 'verified')
   const unknownOut = await factTool.execute({ action: 'nope' }, toolExec)
-  assert.match(unknownOut, /use list\|get\|add\|verify\|stale\|invalidate\|supersede\|seed/)
+  assert.match(unknownOut, /use list\|get\|stats\|prune\|add\|verify\|stale\|invalidate\|supersede\|seed/)
 })
 
 // ---------------------------------------------------------------------------
