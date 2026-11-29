@@ -1917,6 +1917,9 @@ async function abChecks(repoDir, tempRoot) {
           HINDSIGHT_EVAL_LLM_BASE_URL: srvBase,
           HINDSIGHT_EVAL_LLM_API_KEY: 'mock-llm-key',
           HINDSIGHT_EVAL_LLM_MODEL: 'mock-deepseek',
+          // Keep this fixture independent of the machine's real shared config:
+          // a local `serverMode: daemon` there would otherwise outrank the mock URL.
+          HINDSIGHT_CONFIG: join(tempRoot, 'openai-compat-missing-config.json'),
           HINDSIGHT_API_URL: srvBase,
           HINDSIGHT_BANK_ID: 'eval-compat-bank',
         },

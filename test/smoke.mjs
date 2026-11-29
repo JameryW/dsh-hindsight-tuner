@@ -444,7 +444,7 @@ assert.deepEqual(
 )
 assert.deepEqual(
   validateConfig({
-    apiUrl: 'https://api.hindsight.vectorize.io',
+    apiUrl: 'http://127.0.0.1:9077',
     optInPaths: ['/tmp/repo'],
     reflectBudget: 'mid',
     daemonIdleTimeout: 600,
@@ -452,6 +452,11 @@ assert.deepEqual(
   }),
   [],
   'valid expanded config rules pass cleanly',
+)
+assert.deepEqual(
+  validateConfig({ apiUrl: 'https://api.hindsight.vectorize.io' }).map((issue) => issue.path),
+  ['apiUrl'],
+  'a cloud API URL is rejected by the local-only policy',
 )
 assert.deepEqual(
   validateConfig({
@@ -748,14 +753,18 @@ assert.equal(stripped.config.bankId, undefined, 'bankId is not inherited from a 
 assert.equal(stripped.config.bankIdTemplate, undefined, 'bankIdTemplate is not inherited from a section')
 assert.equal(stripped.config.autoInject, 'recall', 'the rest of the section still applies')
 
-// Endpoint resolution mirrors resolveConfig's whitelist and `||` fallbacks.
+// Endpoint resolution is local-only: no mode or URL may resolve to the cloud.
 const fallbackMode = effectiveServer({ serverMode: 'local', apiPort: 0, apiToken: '' }, {})
-assert.equal(fallbackMode.mode, 'cloud', 'an unknown serverMode falls back to cloud')
-assert.equal(fallbackMode.apiUrl, 'https://api.hindsight.vectorize.io')
+assert.equal(fallbackMode.mode, 'daemon', 'an unknown serverMode falls back to the local daemon')
+assert.equal(fallbackMode.apiUrl, 'http://127.0.0.1:9077')
 assert.equal(fallbackMode.tokenSet, false)
 assert.equal(fallbackMode.token, undefined, 'an empty token resolves to undefined')
 const zeroPortDaemon = effectiveServer({ serverMode: 'daemon', apiPort: 0 }, {})
 assert.equal(zeroPortDaemon.apiUrl, 'http://127.0.0.1:9077', 'apiPort 0 falls back to 9077 (upstream uses ||)')
+const cloudMode = effectiveServer({ serverMode: 'cloud', apiUrl: 'https://api.hindsight.vectorize.io' }, {})
+assert.equal(cloudMode.mode, 'daemon', 'an explicit cloud mode is forced back to the local daemon')
+assert.equal(cloudMode.apiUrl, 'http://127.0.0.1:9077')
+assert.equal(cloudMode.blockedRemote, true, 'a configured remote API is reported as blocked')
 
 // Template resolution: the placeholders and fallbacks documented upstream.
 assert.equal(expandBankTemplate('{channel}/{user}', { env: {} }), 'default/anonymous', 'channel and user default when the env is unset')
@@ -3318,6 +3327,40 @@ try {
   } finally {
     await new Promise((resolveClose) => probeSrv.close(resolveClose))
   }
+
+  // The local-only policy lives below every caller: a remote URL must not even
+  // reach fetch, whether it arrives through the REST client or the probe.
+  const { requestHindsight } = await import('../lib/client.js')
+  const { validateConfig: validatePolicyConfig } = await import('../lib/validate.js')
+  const realFetch = globalThis.fetch
+  let cloudFetchCalls = 0
+  globalThis.fetch = async () => {
+    cloudFetchCalls += 1
+    throw new Error('the local-only guard must run before fetch')
+  }
+  let blockedRequest
+  let blockedProbe
+  try {
+    blockedRequest = await requestHindsight({
+      apiUrl: 'https://api.hindsight.vectorize.io',
+      path: '/health',
+      timeoutMs: 100,
+    })
+    blockedProbe = await probeServer({ apiUrl: 'https://api.hindsight.vectorize.io', bankId: 'demo', timeoutMs: 100 })
+  } finally {
+    globalThis.fetch = realFetch
+  }
+  assert.equal(cloudFetchCalls, 0, 'no cloud request reaches fetch at all')
+  assert.equal(blockedRequest.ok, false, 'requestHindsight refuses the cloud endpoint')
+  assert.equal(blockedRequest.status, 0)
+  assert.match(blockedRequest.error, /local-only policy/)
+  assert.equal(blockedProbe.ok, false, 'probeServer refuses the cloud endpoint')
+  assert.match(blockedProbe.error, /local-only policy/)
+  assert.deepEqual(
+    validatePolicyConfig({ serverMode: 'cloud' }).map((issue) => issue.path),
+    ['serverMode'],
+    'validateConfig rejects the cloud mode',
+  )
 
   // validateConfig checks standalone config keys (gitIngest, pageTriggerType, toolGuideExtra)
   const { validateConfig } = await import('../lib/validate.js')

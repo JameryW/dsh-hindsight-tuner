@@ -81,6 +81,7 @@ import {
   staleProcess,
 } from './lib/format.js'
 import { createGovernor } from './lib/governor.js'
+import { isLoopbackUrl } from './lib/local-api.js'
 import { flushJournal, record, summarizeTunerJournal } from './lib/log.js'
 import {
   createMemoryLane,
@@ -101,15 +102,6 @@ const PLUGIN = 'hindsight-tuner'
 const ACTIONS = ['status', 'tune', 'revert', 'probe', 'suggest', 'enable', 'disable']
 const READ_ACTIONS = ['status', 'probe', 'suggest']
 const COMMAND_ACTIONS = [...ACTIONS, 'config', 'init', 'sync', 'survey', 'docs', 'forget', 'consolidate', 'ops', 'export', 'import', 'daemon', 'seed', 'pages', 'read', 'recall', 'reflect', 'retain', 'stats']
-
-function isLoopbackUrl(rawUrl) {
-  try {
-    const host = new URL(String(rawUrl)).hostname.toLowerCase()
-    return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]'
-  } catch {
-    return false
-  }
-}
 
 export const TUNER_ENV_KEYS = Object.freeze({
   viewPolicy: 'HINDSIGHT_TUNER_VIEW_POLICY',

@@ -24,6 +24,7 @@ import {
   projectName,
   summarizeActivity,
 } from '../lib/diagnostics.js'
+import { isLoopbackUrl, LOCAL_ONLY_ERROR } from '../lib/local-api.js'
 import { summarizeTunerJournal } from '../lib/log.js'
 
 const STALE_MS = 15 * 60_000
@@ -51,6 +52,7 @@ function originOf(url) {
 }
 
 async function request(url, token, timeoutMs = 5000) {
+  if (!isLoopbackUrl(url)) throw new Error(LOCAL_ONLY_ERROR)
   const headers = { accept: 'application/json' }
   if (token) headers.authorization = `Bearer ${token}`
   const response = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) })
