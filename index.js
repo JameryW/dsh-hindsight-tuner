@@ -469,11 +469,20 @@ async function buildStatus(settings, stats, governor, cwd = process.cwd(), sessi
     },
     // The cross-project preference bank is a separate memory surface with its
     // own ceiling and share; reporting them next to the turn budget keeps the
-    // JSON self-describing without moving any existing field.
+    // JSON self-describing without moving any existing field. The bank id and
+    // recall switch come from the shared config (the only place that enables the
+    // feature), so status can stay silent when no global bank is configured
+    // instead of advertising ceilings for a bank that does not exist.
     injection: {
       globalPref: {
         maxTokens: settings.globalBankMaxTokens,
         maxSharePct: settings.globalBankMaxSharePct,
+        bank: typeof effective.globalBankId === 'string' && effective.globalBankId.trim()
+          ? effective.globalBankId.trim()
+          : null,
+        recall: typeof effective.globalBankId === 'string' && effective.globalBankId.trim()
+          ? effective.globalBankRecall !== false
+          : false,
       },
     },
     probe,

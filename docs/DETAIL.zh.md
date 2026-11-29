@@ -8,6 +8,8 @@
 - **无感共存保护**：若当前 Profile 同时启用了 `@vectorize-io/hindsight-coding-agents`，`memoryLane: auto` 会自动让出拉取与工具注册，仅保留外层 Token 预算治理与诊断，绝不重复注入。
 - **内置原生工具**：`hindsight_tuner`（默认只读诊断）以及 `hindsight_search_pages`、`hindsight_list_pages`、`hindsight_read_page`、`hindsight_recall`、`hindsight_reflect`、`hindsight_sync_status`、`hindsight_diagnose`、`hindsight_retain`、`hindsight_ingest_document`、`hindsight_capture_initiative`、`hindsight_survey_codebase`。
 - **严格预算与安全边界**：通过最外层 `agent/pre-step` 强制执行 `maxInjectTokens` 上限（发布预设默认启用内置零依赖 `calibrated` 结构化 BPE 分词，也可选 `fast`），支持自适应/场景分层预算、重复跳过与增量 `new-facts delta`、上下文压缩后安全重注入、`[snapshot #N]` 单调快照头与防提示注入数据边界包裹。
+- **跨项目偏好受控**：配置 `globalBankId` 后，共享库块强制带有 `## 全局偏好（跨项目）[global-pref]` … `[end global-pref]` 溯源标记，并受 `globalBankMaxTokens`（默认 600）与 `globalBankMaxSharePct`（默认为当前档位的 20%，含 60 token 地板）双重约束；即使整轮预算放得下也会执行，伪造标记会被转义、裁剪会明确标注，`status` 同时显示上限与 capped/saved 计数。
+- **验证面有护栏**：`npm run docs:check` 依据 `normalizeConfig` 与 `cordis.patch.yml` 校验/重建 README 配置表；契约快照固定 5 个 `dsh.client.inject` 注入面、槽位注册与两条仪表盘路由；`scripts/verify-live.mjs` 新增常驻 `ui` 与可选 `ui-live` 可达性检查；`eval/` 支持可选的 rubric（LLM-as-a-Judge）评分，且永不替代确定性的 `check` 门禁。
 
 ## 交互斜杠命令
 

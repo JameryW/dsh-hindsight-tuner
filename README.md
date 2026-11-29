@@ -728,11 +728,13 @@ at one bank in the shared Hindsight config:
     `…[global preference cut to fit its share budget]`. The provenance markers
     survive the cut, so a capped block never reads as complete.
   - The cap is observable: `status --json` reports
-    `injection.globalPref.{maxTokens,maxSharePct}` plus
-    `budget.globalPrefCapped` / `budget.globalPrefSavedTokens`, and the journal
-    records `global_pref_capped` (`allowed`, `before`, `after`, `share`) when a
-    block is cut. The lane's `builtin_global_recall_ok` row carries the block's
-    `tokens`.
+    `injection.globalPref.{bank,recall,maxTokens,maxSharePct}` plus
+    `budget.globalPrefCapped` / `budget.globalPrefSavedTokens`; the human
+    `status` prints one `global` line once a bank is configured or a block was
+    capped (bank, recall switch, both ceilings, capped/saved counters), and the
+    journal records `global_pref_capped` (`allowed`, `before`, `after`, `share`)
+    when a block is cut. The lane's `builtin_global_recall_ok` row carries the
+    block's `tokens`.
 - The block says where it came from. Its opening line is
   `## 全局偏好（跨项目）[global-pref]` and its footer is `[end global-pref]`; the
   governor only treats a block as global when that opening line starts the

@@ -20,11 +20,15 @@
   region early. The shipped row runs `verifyReminder: true`, and its envelope
   wrapping used to escape the lane's own markers, which would have made the cap
   a silent no-op; the governor now escapes only the untrusted tail. Status
-  reports `injection.globalPref` plus `budget.globalPrefCapped` /
-  `globalPrefSavedTokens`, and the journal records `global_pref_capped`
-  (`allowed`, `before`, `after`, `share`) with `tokens` on
-  `builtin_global_recall_ok`. A new regression suite pins cap-off, light,
-  deep, tiny-tier floor, forged-marker and framing cases.
+  reports `injection.globalPref.{bank,recall,maxTokens,maxSharePct}` plus
+  `budget.globalPrefCapped` / `globalPrefSavedTokens`, and the human `status`
+  prints one `global` line (bank, recall switch, both ceilings, capped/saved
+  counters) once a bank is configured or a block was capped, so a too-small
+  share is visible before it silently starves project recall. The journal
+  records `global_pref_capped` (`allowed`, `before`, `after`, `share`) with
+  `tokens` on `builtin_global_recall_ok`. A new regression suite pins cap-off,
+  light, deep, tiny-tier floor, forged-marker, framing and status-formatting
+  cases.
 
 - **Configuration docs can no longer drift** (`scripts/config-reference.mjs`,
   `scripts/check-config-docs.mjs`, `test/config-docs.mjs`, `README.md`,

@@ -354,4 +354,40 @@ for (const entry of capEvents) {
 }
 console.log(`ok journal: ${capEvents.length} global_pref_capped events with before/after/allowed/share`)
 
+// --- status formatting ------------------------------------------------------
+// The caps must be visible before anything is cut (a too-small share otherwise
+// looks identical to a bank that never recalled), but default ceilings for a
+// feature that is not configured must not be advertised as if it were running.
+const { formatGlobalPref } = await import('../lib/format.js')
+assert.equal(
+  formatGlobalPref({ injection: { globalPref: { maxTokens: 600, maxSharePct: 20 } }, budget: {} }),
+  null,
+  'an unconfigured global bank prints no status line',
+)
+assert.match(
+  formatGlobalPref({
+    injection: { globalPref: { maxTokens: 600, maxSharePct: 20, bank: 'coding-agent::global' } },
+    budget: {},
+  }),
+  /^ {2}global {3}bank coding-agent::global · cap 600 tok · share 20% of tier$/,
+  'status prints the configured bank and both ceilings before anything is capped',
+)
+assert.match(
+  formatGlobalPref({
+    injection: { globalPref: { maxTokens: 600, maxSharePct: 20, bank: 'coding-agent::global', recall: false } },
+    budget: { globalPrefCapped: 2, globalPrefSavedTokens: 300 },
+  }),
+  /recall off · cap 600 tok · share 20% of tier · capped 2 · saved ~300 tok/,
+  'status prints recall-off plus the capped/saved counters',
+)
+assert.equal(
+  formatGlobalPref({
+    injection: { globalPref: { maxTokens: 600, maxSharePct: 20 } },
+    budget: { globalPrefCapped: 1 },
+  }),
+  '  global   no global bank configured · cap 600 tok · share 20% of tier · capped 1',
+  'a capped block is still reported when the shared config no longer names the bank',
+)
+console.log('ok status: global preference ceilings and counters are printed only when they matter')
+
 console.log('global-pref: all checks passed')
