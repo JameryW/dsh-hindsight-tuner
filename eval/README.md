@@ -140,7 +140,10 @@ This pack is **not** the frozen screening/confirmation protocol set and its
 results are **not gate evidence**: categories are represented once, there are no
 preregistered statistics, and A3 still needs a prepared bank/pages and real
 memory. Use it to exercise the pipeline with a model, then prepare the real
-fixture sets for P1/P2.
+fixture sets for P1/P2. `test/make-fixtures.mjs` additionally runs the generated
+pack end-to-end through the real `ab.mjs` with a deterministic solver agent
+(`EVAL_FIXTURE_SOLVER=1`), so the generated tasks are proven runnable as a set,
+not just individually solvable.
 
 ## Task file
 

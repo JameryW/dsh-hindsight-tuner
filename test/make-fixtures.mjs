@@ -107,6 +107,40 @@ check('the CLI help and unknown-option paths are explicit', () => {
   assert.match(bad.stderr, /unknown option --bogus/)
 })
 
+check('generated fixtures run end-to-end through ab.mjs with a deterministic solver', () => {
+  const reportPath = join(scratch, 'report.json')
+  const solver = join(ROOT, 'eval', 'agents', 'fixture-solver.mjs')
+  const run = spawnSync(process.execPath, [
+    join(ROOT, 'eval', 'ab.mjs'),
+    '--tasks', join(pack, 'tasks.json'),
+    '--arms', 'A0',
+    '--no-isolate',
+    '--repeats', '1',
+    '--attempts', '1',
+    '--agent-command', JSON.stringify([process.execPath, solver]),
+    '--report', reportPath,
+    '--json',
+  ], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    timeout: 120_000,
+    env: {
+      ...process.env,
+      DSH_EVAL_FIXTURE_ROOT: pack,
+      DSH_HOME: join(scratch, 'e2e-dsh-home'),
+      HOME: join(scratch, 'e2e-home'),
+      EVAL_FIXTURE_SOLVER: '1',
+      HINDSIGHT_API_URL: 'http://127.0.0.1:9',
+    },
+  })
+  assert.equal(run.status, 0, run.stderr)
+  const report = JSON.parse(readFileSync(reportPath, 'utf8'))
+  assert.deepEqual(report.arms.map((arm) => arm.name), ['A0'])
+  assert.equal(report.tasks.length, 5)
+  assert.equal(report.rows.length, 5)
+  assert.equal(report.rows.every((row) => row.passed === true), true, JSON.stringify(report.rows))
+})
+
 check('no user-home or extra files are written outside the target', () => {
   assert.equal(existsSync(join(process.env.HOME ?? '', '.gitconfig-fixture-test')), false)
   const readme = readFileSync(join(pack, 'README.md'), 'utf8')

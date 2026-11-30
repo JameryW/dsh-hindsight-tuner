@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.45.0
+
+- **Fixture-pack end-to-end proof** (`eval/agents/fixture-solver.mjs`,
+  `test/make-fixtures.mjs`): v0.44 proved each generated fixture's check
+  individually; v0.45 proves the generated pack runs through the real P1/P2
+  harness as a set:
+  - **Solver.** A test-only, `EVAL_FIXTURE_SOLVER=1`-gated agent identifies the
+    generated fixture from cwd, writes only its static reference files and
+    prints minimal usage JSON; refuses unknown cwds and is not a model
+    substitute.
+  - **Integration.** `test/make-fixtures.mjs` generates the pack, then runs the
+    real `eval/ab.mjs` (`--arms A0 --no-isolate`, solver as `--agent-command`)
+    and requires five tasks/rows with zero failures. This exercises task
+    loading, cwd handling, agent spawn, checks, report rows and cleanup for
+    generated fixtures.
+  - **Docs.** eval README sample-pack section notes the end-to-end proof;
+    ARCHITECTURE §34 + 0.45 roadmap; version 0.45.0.
+  - **Honest limits.** The proof is about harness/fixture wiring only, not model
+    ability, memory benefit or P1/P2 gates; the solver is env-gated and disabled
+    by default; the pack remains a sample, not the frozen protocol set.
+
 ## 0.44.0
 
 - **Sample model-runnable fixture pack** (`eval/make-fixtures.mjs`,

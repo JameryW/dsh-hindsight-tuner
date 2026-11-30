@@ -328,6 +328,7 @@ changing the memory backend.
 | 0.42 | multi-agent/project scope context: `fact-scope-context@1` resolver (env project > normalized git remote, branch/task/tenant/agent), fs-only git-config reads, `/hindsight facts scope [--json]` + scope counts | context is advisory; no auto-fill of add/seed; remote may be absent; same checkout shares project unless task/tenant env set; agentId never stored; no automatic multi-agent isolation |
 | 0.43 | opt-in current-scope application: `useCurrentScope` on fact add/list/get/seed, `--current-scope` on `facts list`/`seed`; explicit fields win and a resolvable projectId is required | still no implicit scope; off by default; filters/writes remain explicit; context can be stale; no automatic multi-agent isolation |
 | 0.44 | sample model-runnable fixture pack: `eval/make-fixtures.mjs` generates one real git fixture per category whose check fails before a reference fix; `--verify` proves solvability; writes `tasks.json` | sample, not the frozen protocol sets and not gate evidence; one task/category, no preregistered statistics; A3 still needs a prepared bank; real P1/P2 still require the frozen fixtures |
+| 0.45 | fixture-pack end-to-end proof: `eval/agents/fixture-solver.mjs` (test-only, env-gated) solves generated fixtures, and `test/make-fixtures.mjs` runs the whole generated pack through real `ab.mjs` (5/5 rows) | proves generated tasks run as a set through the harness, not that a model or memory works; solver is not a model substitute and is disabled unless EVAL_FIXTURE_SOLVER=1 |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1387,6 +1388,27 @@ replace the frozen protocol sets.
   default. Real gates still require the frozen fixture sets, frozen fingerprints
   and the full category mix. The generator is offline/scratch-only and does not
   touch the user profile, Hindsight, the network or a bank.
+
+## 34. v0.45 fixture-pack end-to-end proof
+
+`--verify` in v0.44 proved each generated fixture's check individually, but not
+that the generated pack actually runs through the P1/P2 harness as a task set.
+v0.45 adds a deterministic, test-only solver and an integration check:
+
+- **Solver (`eval/agents/fixture-solver.mjs`).** Env-gated by
+  `EVAL_FIXTURE_SOLVER=1`; it identifies the generated fixture from cwd, writes
+  only that fixture's static reference files and prints a minimal usage JSON. It
+  refuses unknown cwds and without the gate; it is not a model substitute and
+  must not be used for evidence.
+- **Integration.** `test/make-fixtures.mjs` generates the pack, then runs the
+  real `eval/ab.mjs` with `--arms A0 --no-isolate` and the solver as
+  `--agent-command`, and requires five tasks/rows with every row passing. This
+  exercises task loading, cwd handling, agent spawn, check execution, report
+  rows and cleanup for generated fixtures.
+- **Honest limits.** A green run proves the generated task set and harness
+  wiring work; it proves nothing about a real model's ability, memory benefit or
+  P1/P2 gates. The solver uses the generator's reference patches and is disabled
+  by default. The pack remains a sample, not the frozen protocol set.
 
 The one-line summary: **Hindsight stores memory, the tuner governs memory,
 Budgeted View improves information per token, and real task A/B runs decide what
