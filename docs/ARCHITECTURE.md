@@ -1329,7 +1329,7 @@ guessing them.
 
 ## 31. Architecture upgrade record
 
-The engineering scope of this upgrade cycle (v0.16 → v0.42) is recorded in
+The engineering scope of this upgrade cycle (v0.16 → v0.43) is recorded in
 [docs/UPGRADE.md](UPGRADE.md): the completed layers and their tests, the explicit
 honest boundaries, the completion criteria, and the remaining user/production
 inputs (real P1/P2/P2R/P3 runs and a demand-gated v1.0 provider design). That
