@@ -2013,7 +2013,16 @@ export function apply(ctx, rawConfig) {
         const projectFilter = typeof options.project === 'string' && options.project.trim()
           ? options.project.trim()
           : null
-        const scope = projectFilter ? { projectId: projectFilter } : undefined
+        let seedScope = null
+        if (options.currentScope === true) {
+          seedScope = scopeFromContext(resolveScopeContext({ cwd }))
+          if (!seedScope.projectId) {
+            return 'Refused: --current-scope needs a resolvable projectId (set HINDSIGHT_TUNER_PROJECT_ID or a git origin remote).'
+          }
+        }
+        const scope = seedScope
+          ? { ...seedScope, ...(projectFilter ? { projectId: projectFilter } : {}) }
+          : projectFilter ? { projectId: projectFilter } : undefined
         const scopeSummary = summarizeSeedScopes(registry.snapshot(), { statuses: ['verified'] })
         if (scopeSummary.multiProject && !scope && options.allProjects !== true) {
           record({
@@ -2143,7 +2152,20 @@ export function apply(ctx, rawConfig) {
         const projectFilter = typeof options.project === 'string' && options.project.trim()
           ? options.project.trim()
           : null
-        const scopeFilter = projectFilter ? { projectId: projectFilter } : null
+        let listScope = null
+        if (options.currentScope === true) {
+          const context = resolveScopeContext({ cwd })
+          listScope = scopeFromContext(context)
+          if (!listScope.projectId) {
+            return 'Refused: --current-scope needs a resolvable projectId (set HINDSIGHT_TUNER_PROJECT_ID or a git origin remote).'
+          }
+        }
+        const scopeFilter = listScope
+          ? { ...listScope, ...(projectFilter ? { projectId: projectFilter } : {}) }
+          : projectFilter ? { projectId: projectFilter } : null
+        const scopeLabel = scopeFilter
+          ? Object.entries(scopeFilter).map(([key, value]) => `${key}=${value}`).join('&')
+          : null
         const facts = scopeFilter ? allFacts.filter((fact) => matchesFactScope(fact, scopeFilter)) : allFacts
         if (options.json === true) {
           return JSON.stringify({
@@ -2155,11 +2177,11 @@ export function apply(ctx, rawConfig) {
         if (facts.length === 0) {
           return allFacts.length === 0
             ? `No facts in ${store.path} yet. Use the hindsight_fact tool (action: add) to store an explicit candidate.`
-            : `No facts match scope projectId=${projectFilter} · ${store.path}.`
+            : `No facts match scope ${scopeLabel} · ${store.path}.`
         }
         return [
           scopeFilter
-            ? `Facts (${facts.length}/${allFacts.length}) · scope projectId=${projectFilter} · ${store.path}`
+            ? `Facts (${facts.length}/${allFacts.length}) · scope ${scopeLabel} · ${store.path}`
             : `Facts (${facts.length}) · ${store.path}`,
           ...facts.slice(0, 50).map((fact) => {
             const evidence = Array.isArray(fact.evidenceRefs) ? fact.evidenceRefs.length : 0
@@ -2646,7 +2668,7 @@ export function apply(ctx, rawConfig) {
           const acceptsQuery = ['config', 'docs', 'forget', 'ops', 'pages', 'read', 'recall', 'reflect', 'retain', 'export', 'import', 'daemon', 'facts'].includes(action)
           const flags = parseCommandFlags(parts, { allowPositional: acceptsQuery })
           if (flags.unknown) {
-            return { kind: 'error', text: `Unknown option "${flags.unknown}". Use --dry-run, --overwrite, --unset, --cap N, --limit N, --project <id>, --days N, --confirm, --all-projects, or --json.` }
+            return { kind: 'error', text: `Unknown option "${flags.unknown}". Use --dry-run, --overwrite, --unset, --cap N, --limit N, --project <id>, --days N, --confirm, --current-scope, --all-projects, or --json.` }
           }
           if ((flags.overwrite || flags.cap !== undefined) && action !== 'tune') {
             return { kind: 'error', text: 'Options --overwrite and --cap are only valid for tune.' }
@@ -2665,6 +2687,9 @@ export function apply(ctx, rawConfig) {
           }
           if (flags.confirm && action !== 'facts') {
             return { kind: 'error', text: 'Option --confirm is only valid for facts prune.' }
+          }
+          if (flags.currentScope && action !== 'facts') {
+            return { kind: 'error', text: 'Option --current-scope is only valid for facts.' }
           }
           if (flags.days !== undefined && action !== 'facts') {
             return { kind: 'error', text: 'Option --days is only valid for facts prune.' }
@@ -2687,6 +2712,7 @@ export function apply(ctx, rawConfig) {
               project: flags.project,
               days: flags.days,
               confirm: flags.confirm === true,
+              currentScope: flags.currentScope === true,
               overwrite: flags.overwrite ? true : undefined,
               unset: flags.unset === true,
               global: flags.global === true,
@@ -2717,6 +2743,7 @@ function parseCommandFlags(parts, { allowPositional = false } = {}) {
     else if (part === '--global') flags.global = true
     else if (part === '--all-projects') flags.allProjects = true
     else if (part === '--confirm') flags.confirm = true
+    else if (part === '--current-scope') flags.currentScope = true
     else if (part === '--days') {
       flags.days = index + 1 < parts.length ? parts[++index] : ''
     } else if (part.startsWith('--days=')) {

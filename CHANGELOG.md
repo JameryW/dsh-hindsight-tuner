@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.43.0
+
+- **Opt-in current-scope application** (`lib/memory-lane.js`, `index.js`,
+  `test/fact-current-scope.mjs`): v0.42 resolves the current repo/env scope but
+  did not apply it, so callers had to retype project/branch/task/tenant. v0.43
+  makes the handoff explicit:
+  - **Tool.** `hindsight_fact` actions `add`, `list`, `get` and `seed` accept
+    `useCurrentScope: true`, merging the resolved scope into the operation;
+    explicitly supplied `scope` fields win and `agentId` is never stored.
+  - **Command.** `/hindsight facts list --current-scope` and
+    `/hindsight facts seed ... --current-scope` merge the same resolved scope
+    (explicit `--project` wins). The flag is rejected outside facts.
+  - **Safety.** Applying current scope requires a resolvable `projectId`; the
+    tool/command refuses with an actionable message instead of listing all facts
+    or writing an unscoped fact. It is off by default (nothing implicit), only a
+    boolean is accepted, and seed still requires explicit publish permissions /
+    supports dry-run. Seed's multi-project guard still sees the merged exact
+    scope filter.
+  - **Tests/docs.** `test/fact-current-scope.mjs` (7 checks: schema; env project
+    fill with explicit-field precedence; default add unchanged; list scoping and
+    header; seed dry-run scoped with no HTTP; unresolvable-project refusals for
+    add/list/seed; non-boolean rejection) joins npm test/CI. README scope docs,
+    ARCHITECTURE §32 + 0.43 roadmap; version 0.43.0.
+  - **Honest limits.** Context is convenience, not tenant isolation: env vars are
+    shared by every teammate in the same process, stale values can point at the
+    wrong project, a checkout without a remote has no projectId, and explicit
+    fields always win. No model/retrieval/gate change.
+
 ## 0.42.0
 
 - **Multi-agent/project scope context** (`lib/facts/scope-context.js` new,

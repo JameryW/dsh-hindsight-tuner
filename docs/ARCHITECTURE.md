@@ -326,6 +326,7 @@ changing the memory backend.
 | 0.40 | P3 post-seed verification: `p3-seed-verify@1` bounded read-back listing/retries, `seed.verify`/`seed.verified`, `seed-not-verified` caveat, `--no-verify-seed`; verified A4 and raw A5 seeds | proves document ids are listable (metadata existence), not content/embeddings/retrieval; retries bounded; publish success alone no longer counts as seeded; HTTP only when seeding; no model/gate change |
 | 0.41 | offline eval rehearsal: `eval/rehearsal.mjs` builds a throwaway git fixture + two tasks and runs the real `ab.mjs` pipeline with `eval/agents/mock.mjs`; validates rows/usage/report | proves harness plumbing only (no model/network/Hindsight): injection, traces, outcome joins, gates against a real agent remain untested; mock agent refuses unless explicitly enabled; scratch HOME/DSH_HOME |
 | 0.42 | multi-agent/project scope context: `fact-scope-context@1` resolver (env project > normalized git remote, branch/task/tenant/agent), fs-only git-config reads, `/hindsight facts scope [--json]` + scope counts | context is advisory; no auto-fill of add/seed; remote may be absent; same checkout shares project unless task/tenant env set; agentId never stored; no automatic multi-agent isolation |
+| 0.43 | opt-in current-scope application: `useCurrentScope` on fact add/list/get/seed, `--current-scope` on `facts list`/`seed`; explicit fields win and a resolvable projectId is required | still no implicit scope; off by default; filters/writes remain explicit; context can be stale; no automatic multi-agent isolation |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1334,6 +1335,30 @@ honest boundaries, the completion criteria, and the remaining user/production
 inputs (real P1/P2/P2R/P3 runs and a demand-gated v1.0 provider design). That
 document is the baseline to consult before adding further runtime complexity;
 code capability is not evidence that memory helps.
+
+## 32. v0.43 opt-in current-scope application
+
+v0.42 resolved the current repo/env scope but deliberately did not apply it.
+v0.43 makes the handoff explicit: a caller can ask an operation to use the
+resolved context, while the default and every write remain explicit.
+
+- **Flag/argument.** `hindsight_fact` actions `add`, `list`, `get` and `seed`
+  accept `useCurrentScope: true`; `/hindsight facts list` and
+  `/hindsight facts seed` accept `--current-scope`. The resolved scope
+  (`projectId` from env or normalized git remote, plus branch/task/tenant) is
+  merged into the operation; explicitly supplied `scope` fields and `--project`
+  win. `agentId` never enters a fact scope.
+- **Required project.** Applying current scope requires a resolvable
+  `projectId`; the tool/command refuses with an actionable message instead of
+  silently listing all facts or writing an unscoped fact. `useCurrentScope`
+  must be a boolean and is rejected otherwise. Off by default, nothing is
+  filled/filtered implicitly; seed still requires an explicit publish action
+  (dry-run supported) and permissions.
+- **Honest limits.** The context can be stale (env variables are shared by every
+  teammate in the same process; a checkout without a remote has no projectId),
+  so this is convenience, not tenant isolation. It does not change seed's
+  multi-project safety rules: the merged filter is still an exact scope filter,
+  and explicit fields override discovery. No model/retrieval/gate change.
 
 The one-line summary: **Hindsight stores memory, the tuner governs memory,
 Budgeted View improves information per token, and real task A/B runs decide what

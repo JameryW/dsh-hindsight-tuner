@@ -485,7 +485,7 @@ hindsight_fact action="verify" factId="fact-…"     # validators -> verified/qu
 hindsight_fact action="stale"                       # re-check every fact against HEAD (writes)
 hindsight_fact action="seed"  [mode="upsert"|"reconcile"] [dryRun=true]  # publish; reconcile tombstones
 hindsight_fact action="list" | "get" | "invalidate" | "supersede" | "stats"  # list/get accept scope
-/hindsight facts [list [--project <id>]|show <factId>|stale|stats|scope|prune [--days N] [--confirm]|seed [reconcile|upsert] [--dry-run] [--project <id>]|seed-status] [--json]
+/hindsight facts [list [--project <id>] [--current-scope]|show <factId>|stale|stats|scope|prune [--days N] [--confirm]|seed [reconcile|upsert] [--dry-run] [--project <id>] [--current-scope]|seed-status] [--json]
 ```
 
 A fact is stored under `<DSH_HOME>/storages/dsh-hindsight-tuner/facts/facts.json`
@@ -617,6 +617,10 @@ fact. It is explicit-only and never runs on a turn:
   print its own context, but the same checkout shares the same project unless a
   task/tenant env var is set; agentId is context-only and never stored in a fact
   scope. No git binary/network is used (bounded fs reads of git config/HEAD).
+  Applying it is opt-in: `hindsight_fact ... useCurrentScope: true`,
+  `facts list --current-scope` or `facts seed ... --current-scope` merges the
+  current scope (explicit `scope`/`--project` fields win) and requires a
+  resolvable projectId; without the flag nothing is filled or filtered.
 - **Pruning terminal debt:** `hindsight_fact action="prune"` or
   `/hindsight facts prune [--days N] [--confirm] [--json]` removes only
   `superseded`/`invalidated` facts older than `--days` (default 30; 0 = any age).
