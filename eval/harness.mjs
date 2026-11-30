@@ -316,12 +316,14 @@ export async function evaluate(options = {}) {
     prepareRun,
     finishRun,
     verifyBank,
+    shouldRun,
   } = options
   if (typeof runTask !== 'function') fail('evaluate requires a runTask function')
   if (onRow !== undefined && typeof onRow !== 'function') fail('onRow must be a function')
   if (prepareRun !== undefined && typeof prepareRun !== 'function') fail('prepareRun must be a function')
   if (finishRun !== undefined && typeof finishRun !== 'function') fail('finishRun must be a function')
   if (verifyBank !== undefined && typeof verifyBank !== 'function') fail('verifyBank must be a function')
+  if (shouldRun !== undefined && typeof shouldRun !== 'function') fail('shouldRun must be a function')
   if (!Number.isInteger(repeats) || repeats < 1) fail('repeats must be an integer >= 1')
   const maxAttemptsDefault = normalizeMaxAttempts(defaultMaxAttempts, 'defaultMaxAttempts', DEFAULT_MAX_ATTEMPTS)
 
@@ -362,6 +364,7 @@ export async function evaluate(options = {}) {
         verifiedArms.add(armName)
       }
       for (let repeat = 0; repeat < repeats; repeat += 1) {
+        if (shouldRun && !shouldRun({ task, arm, repeat })) continue
         let context = null
         if (prepareRun) context = await prepareRun({ task, arm, repeat })
         const runRows = []

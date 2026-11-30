@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.46.0
+
+- **Randomized assignment planning (experimental P2R)** (`eval/assignment.mjs`,
+  `eval/ab.mjs`, `eval/harness.mjs`, `test/assignment.mjs`): P1/P2 are paired
+  designs, but a later cost/effect question may want one randomized arm per
+  task/repeat. v0.46 adds reproducible planning/validation without claiming a
+  causal estimator:
+  - **Planner.** `random-assignment@1` is category-stratified, deterministic
+    (sha256-seeded shuffle) and balanced per category (arm counts differ by at
+    most one where the category size allows), with one arm per task/repeat. It
+    records `counterfactual:false`, seed, repeats and per-category balance.
+    `validateAssignment` checks schema/completeness/duplicates/arms/repeats and
+    balance; `assignmentLookup` maps task/repeat to arm.
+  - **Harness/CLI.** `evaluate` accepts an optional `shouldRun({task,arm,repeat})`
+    filter; `eval/ab.mjs --assignment <manifest>` validates before any worktree,
+    agent or bank call, runs only assigned units, records assignment metadata in
+    plan/report, and warns when combined with `--primary` (paired gates are not
+    valid for this design). The planner CLI writes a frozen JSON manifest.
+  - **Tests/docs.** `test/assignment.mjs` (6 checks: determinism, completeness
+    and per-category balance, validation rejects missing/duplicate/unknown,
+    lookup, harness shouldRun filtering, CLI write/refusal) joins npm test/CI.
+    eval README P2R section, README quick start, ARCHITECTURE §35 + 0.46
+    roadmap; version 0.46.0.
+  - **Honest limits.** This is a plan, not a causal analysis: no propensities,
+    counterfactual/off-policy numbers or gate conclusions; small categories may
+    be uneven; freeze the seed/manifest before running. A real randomized P2R
+    still needs a preregistered estimator, frozen fixtures and banks.
+
 ## 0.45.0
 
 - **Fixture-pack end-to-end proof** (`eval/agents/fixture-solver.mjs`,

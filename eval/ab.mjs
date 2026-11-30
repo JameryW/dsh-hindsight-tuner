@@ -22,6 +22,7 @@ import { resolveRuntimeTarget } from '../lib/memory-lane.js'
 import { configPath, tunerState } from '../lib/config-file.js'
 import { ENV_KEYS } from '../lib/diagnostics.js'
 import { hintedPrompt } from './agents/claude-hint.mjs'
+import { assignmentLookup, validateAssignment } from './assignment.mjs'
 import {
   DEFAULT_ARMS,
   evaluate,
@@ -216,6 +217,8 @@ Experiment:
                               (default: refuse so a gated arm cannot run silently unconfigured)
   --repeats N                 Repetitions per (arm, task) (default ${DEFAULT_REPEATS})
   --attempts N                Max attempts per run when a task fails (default ${DEFAULT_ATTEMPTS})
+  --assignment <file>         Experimental: run only the arm assigned by a frozen
+                              randomized manifest (eval/assignment.mjs); not a paired design
   --primary A:B               Preregistered comparison: A is treatment, B is baseline
   --memory-baseline <ARM>     Arm the report's memory/MIDR block compares against (must be
                               one of the selected arms; e.g. A1 for P1, A3 for P2)
@@ -332,6 +335,7 @@ const VALUE_FLAGS = new Set([
   '--api-token',
   '--fingerprint-out',
   '--verify-fingerprint',
+  '--assignment',
   '--primary',
   '--memory-baseline',
   '--bootstraps',
@@ -495,6 +499,8 @@ function defaultOptions(env = process.env) {
     help: false,
     tasks: null,
     report: null,
+    // Experimental P2R: optional frozen randomized-assignment manifest.
+    assignment: null,
     // v0.29 trace capture: null = no decision-trace directory; the value is the
     // absolute resolved directory once main() has planned/created it.
     traceDir: null,
@@ -686,6 +692,9 @@ export function parseArgs(argv = [], { env = process.env } = {}) {
           break
         case '--verify-fingerprint':
           options.verifyFingerprint = String(value)
+          break
+        case '--assignment':
+          options.assignment = String(value)
           break
         case '--primary':
           options.primary = parsePrimary(String(value))
@@ -1785,13 +1794,23 @@ function resolveRubricJudge(options, env = process.env) {
   })
 }
 
-function buildPlan(options, tasks, armsResult, resolved, repoInfo) {
+function buildPlan(options, tasks, armsResult, resolved, repoInfo, assignmentManifest = null) {
   const worktreeRoot = options.worktreeRoot ? resolve(options.worktreeRoot) : null
   const armList = armsResult.arms
-  const plannedRuns = tasks.length * armList.length * options.repeats
+  const plannedRuns = assignmentManifest
+    ? assignmentManifest.assignments.length
+    : tasks.length * armList.length * options.repeats
   let maxAgentInvocations = 0
-  for (const task of tasks) {
-    maxAgentInvocations += (task.maxAttempts ?? options.attempts) * armList.length * options.repeats
+  if (assignmentManifest) {
+    const tasksById = new Map(tasks.map((task) => [task.id, task]))
+    for (const entry of assignmentManifest.assignments) {
+      const task = tasksById.get(entry.taskId)
+      maxAgentInvocations += task ? (task.maxAttempts ?? options.attempts) : options.attempts
+    }
+  } else {
+    for (const task of tasks) {
+      maxAgentInvocations += (task.maxAttempts ?? options.attempts) * armList.length * options.repeats
+    }
   }
   const taskPlans = tasks.map((task) => {
     let repo = null
@@ -1863,6 +1882,15 @@ function buildPlan(options, tasks, armsResult, resolved, repoInfo) {
     attemptsDefault: options.attempts,
     plannedRuns,
     maxAgentInvocations,
+    assignment: assignmentManifest
+      ? {
+          file: resolve(options.assignment),
+          schema: assignmentManifest.schema,
+          seed: assignmentManifest.seed,
+          design: assignmentManifest.design,
+          assignedRuns: assignmentManifest.assignments.length,
+        }
+      : null,
     memoryBaseline: options.memoryBaseline ?? null,
     strictTaskSet: Boolean(options.strictTaskSet),
     rubric: buildRubricPlan(options, tasks),
@@ -1955,8 +1983,11 @@ function printPlan(plan, options) {
   }
   lines.push(`  repeats: ${plan.repeats} · attempts: ${plan.attemptsDefault} default (per-task overrides shown above)`)
   lines.push(
-    `  runs: ${plan.tasks.length} tasks × ${plan.arms.length} arms × ${plan.repeats} repeats = ` +
-      `${plan.plannedRuns} runs · at most ${plan.maxAgentInvocations} agent invocations`,
+    plan.assignment
+      ? `  runs: ${plan.assignment.assignedRuns} randomized unit(s) from ${plan.assignment.file} ` +
+        `(seed ${plan.assignment.seed}; not a paired design) · at most ${plan.maxAgentInvocations} agent invocations`
+      : `  runs: ${plan.tasks.length} tasks × ${plan.arms.length} arms × ${plan.repeats} repeats = ` +
+        `${plan.plannedRuns} runs · at most ${plan.maxAgentInvocations} agent invocations`,
   )
   lines.push(
     `  memory baseline: ${plan.memoryBaseline ?? 'auto (R0/A0 when an arm is present)'}` +
@@ -2110,6 +2141,26 @@ export async function main(argv = process.argv.slice(2)) {
     process.stderr.write(`eval: warning: running arm(s) whose declared requires are not verified:\n${detail}\n`)
   }
   const primary = options.primary ? parsePrimary(options.primary, armNames) : null
+  // Experimental P2R: an assignment manifest is validated against the task
+  // set/arms/repeats *before* any worktree, agent or bank call. It selects one
+  // arm per task/repeat, so the run is not a paired design and must not be read
+  // as a P1/P2 gate result.
+  let assignmentManifest = null
+  let assignmentUnits = null
+  if (options.assignment) {
+    const { target, value } = readJsonFile(options.assignment, 'assignment file')
+    const check = validateAssignment(value, { tasks, arms: armsResult.arms, repeats: options.repeats })
+    if (!check.ok) {
+      throw new Error(`assignment manifest ${target} is invalid:\n- ${check.errors.join('\n- ')}`)
+    }
+    assignmentManifest = value
+    assignmentUnits = assignmentLookup(value)
+    if (options.primary) {
+      process.stderr.write(
+        'eval: warning: --assignment selects one arm per task/repeat; --primary gates assume a paired design and are not valid evidence here\n',
+      )
+    }
+  }
   const repoInfo = detectRepo(tasks)
   if (options.freshBank && options.bank) {
     throw new Error('--fresh-bank cannot be combined with --bank: the generated id must not be overridden')
@@ -2162,6 +2213,7 @@ export async function main(argv = process.argv.slice(2)) {
       armsResult,
       resolveConfiguredBank(options, repoInfo).resolved,
       repoInfo,
+      assignmentManifest,
     )
     plan.leakage = leakage
     // Categories are attached next to the leakage audit, exactly as they are in
@@ -2232,6 +2284,9 @@ export async function main(argv = process.argv.slice(2)) {
       prepareRun: hooks.prepareRun,
       finishRun: hooks.finishRun,
       verifyBank,
+      shouldRun: assignmentUnits
+        ? ({ task, arm, repeat }) => assignmentUnits.get(`${task.id}\u0000${repeat}`) === arm.name
+        : undefined,
       requireAsOf: memoryArms.length > 0,
       onRow: options.json
         ? undefined
@@ -2345,6 +2400,16 @@ export async function main(argv = process.argv.slice(2)) {
     // captureErrors counts attempts whose trace could not be correlated because
     // the agent emitted no parsable sessionId (never a run failure).
     trace: traceReportMetadata(resolvedTraceDir, traceCapture ? traceCapture.errors : 0),
+    // Experimental P2R: frozen assignment metadata, null in paired runs.
+    assignment: assignmentManifest
+      ? {
+          schema: assignmentManifest.schema,
+          seed: assignmentManifest.seed,
+          design: assignmentManifest.design,
+          assignedRuns: assignmentManifest.assignments.length,
+          counterfactual: false,
+        }
+      : null,
   }
   report.midr = stats.memoryGate(report.memory, { threshold: options.midrThreshold })
   report.generalization = stats.generalizationCheck(tasks, { agent: options.agent })

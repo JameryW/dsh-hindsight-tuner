@@ -145,6 +145,30 @@ pack end-to-end through the real `ab.mjs` with a deterministic solver agent
 (`EVAL_FIXTURE_SOLVER=1`), so the generated tasks are proven runnable as a set,
 not just individually solvable.
 
+## Randomized assignment planning (experimental P2R)
+
+P1/P2 are paired designs: every task runs under every arm. A later P2R
+cost/effect question may instead want one randomized arm per task/repeat.
+`eval/assignment.mjs` plans that assignment deterministically and validates a
+frozen manifest; `eval/ab.mjs --assignment <file>` then runs only the assigned
+arm for each task/repeat:
+
+```sh
+node eval/assignment.mjs --tasks tasks.json --arms A3,A0 --seed 7 --repeats 2 \
+  --out experiments/p2r-assignment.json
+node eval/ab.mjs --tasks tasks.json --arms A3,A0 \
+  --assignment experiments/p2r-assignment.json --report experiments/p2r.json
+```
+
+The planner stratifies by task category and balances arms within each category
+(counts differ by at most one when the category size allows), using a
+sha256-based deterministic shuffle of the seed. The manifest records
+`counterfactual:false` and the plan only. This is **not** a paired P1/P2 run:
+`--primary` gates assume paired rows, and the harness warns when both are used;
+propensities/causal effects are neither estimated nor claimed. Freeze the seed
+and manifest before running; treat any result as exploratory until a
+preregistered estimator exists.
+
 ## Task file
 
 ```json

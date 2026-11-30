@@ -68,6 +68,7 @@ jobs:
         run: |
           node test/rehearsal.mjs
           node test/make-fixtures.mjs
+          node test/assignment.mjs
       - name: Eval trace capture and outcome join
         run: |
           node test/trace-capture.mjs

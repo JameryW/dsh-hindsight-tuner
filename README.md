@@ -741,6 +741,9 @@ node eval/rehearsal.mjs [--json] [--keep]
 # sample model-runnable fixtures (one task per category; not the frozen protocol set)
 node eval/make-fixtures.mjs --out /tmp/eval-fixtures --verify
 
+# experimental P2R: deterministic, category-balanced randomized arm assignment
+node eval/assignment.mjs --tasks tasks.json --arms A3,A0 --seed 7 --out /tmp/assignment.json
+
 # inspect the plan: tasks, arms, worktrees, bank actions — spawns nothing
 node eval/ab.mjs --tasks eval/tasks.example.json --arms A3,A0 --primary A3:A0 --dry-run
 

@@ -1,4 +1,4 @@
-# 架构升级完成记录（v0.16 → v0.45）
+# 架构升级完成记录（v0.16 → v0.46）
 
 > 目的：把 2026-11-29 至 2026-11-30 这轮架构演进的**范围、证据、边界和剩余事项**
 > 固定下来，避免后续把"代码能力完成"误读为"真实收益已被证明"。
@@ -6,7 +6,7 @@
 
 ## 1. 完成判定
 
-本轮"完成架构升级"指：**v0.16 路线图启动后、v0.45 为止的所有计划内架构项均已
+本轮"完成架构升级"指：**v0.16 路线图启动后、v0.46 为止的所有计划内架构项均已
 实现、测试、文档化，并保持 main == origin/main；没有未实现的计划内代码能力。**
 它**不**包含：
 
@@ -27,7 +27,7 @@
 | 注入/预算 | budgeted view、scenario tiers、repeat/delta、compaction re-injection、utility view（opt-in）、adaptive retrieval router、统一 deadline | `test/smoke.mjs`、`test/governance.mjs`、`test/utility-view.mjs`、`test/retrieval.mjs` |
 | 可靠性/快照 | durable retain outbox、strict content snapshot、worktree/isolation、bank fingerprint、成本/utility 统计、ancestry leak check | `test/reliability.mjs`、`test/snapshot.mjs`、`test/isolation.mjs`、`test/eval-selftest` |
 | 事实治理 | Fact Registry（CAS/rev/500 上限）、Validator Registry（Git/File/Test/Human/Artifact）、按类型 promotion、版本/分支失效、scope 解析与显式 opt-in 应用、stats/prune/孤儿、seed/reconcile、claim-bound artifact recorder | `test/facts.mjs`、`test/validators.mjs`、`test/artifact-*.mjs`、`test/fact-*.mjs` |
-| 评测/证据 | P1/P2 harness、冻结任务模板、gate/统计、P3 oracle + raw A5 + seed 回读、decision trace、outcomes join、trace↔view audit、offline rehearsal、sample model-runnable fixture pack + end-to-end solver proof | `test/p3.mjs`、`test/outcomes.mjs`、`test/trace-audit.mjs`、`test/rehearsal.mjs`、`eval/selftest.mjs` |
+| 评测/证据 | P1/P2 harness、冻结任务模板、gate/统计、P3 oracle + raw A5 + seed 回读、decision trace、outcomes join、trace↔view audit、offline rehearsal、sample model-runnable fixture pack + end-to-end solver proof、experimental randomized-assignment planner | `test/p3.mjs`、`test/outcomes.mjs`、`test/trace-audit.mjs`、`test/rehearsal.mjs`、`eval/selftest.mjs` |
 
 ## 3. 明确的诚实边界
 

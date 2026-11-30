@@ -329,6 +329,7 @@ changing the memory backend.
 | 0.43 | opt-in current-scope application: `useCurrentScope` on fact add/list/get/seed, `--current-scope` on `facts list`/`seed`; explicit fields win and a resolvable projectId is required | still no implicit scope; off by default; filters/writes remain explicit; context can be stale; no automatic multi-agent isolation |
 | 0.44 | sample model-runnable fixture pack: `eval/make-fixtures.mjs` generates one real git fixture per category whose check fails before a reference fix; `--verify` proves solvability; writes `tasks.json` | sample, not the frozen protocol sets and not gate evidence; one task/category, no preregistered statistics; A3 still needs a prepared bank; real P1/P2 still require the frozen fixtures |
 | 0.45 | fixture-pack end-to-end proof: `eval/agents/fixture-solver.mjs` (test-only, env-gated) solves generated fixtures, and `test/make-fixtures.mjs` runs the whole generated pack through real `ab.mjs` (5/5 rows) | proves generated tasks run as a set through the harness, not that a model or memory works; solver is not a model substitute and is disabled unless EVAL_FIXTURE_SOLVER=1 |
+| 0.46 | randomized assignment planning (experimental P2R): `eval/assignment.mjs` deterministic category-stratified balanced plan + validator; `eval/ab.mjs --assignment` runs only the assigned arm per task/repeat and records manifest metadata | plan-only, no propensity/causal estimation; not a paired design; `--primary` gates are warned as invalid; exploratory until a preregistered estimator exists |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1409,6 +1410,34 @@ v0.45 adds a deterministic, test-only solver and an integration check:
   wiring work; it proves nothing about a real model's ability, memory benefit or
   P1/P2 gates. The solver uses the generator's reference patches and is disabled
   by default. The pack remains a sample, not the frozen protocol set.
+
+## 35. v0.46 randomized assignment planning (experimental P2R)
+
+P1/P2 remain paired designs. A later P2R question may prefer one randomized arm
+per task/repeat, but such a plan must be reproducible, balanced and auditable
+before it can be used. v0.46 adds planning and validation, without claiming
+causal identification.
+
+- **Planner (`eval/assignment.mjs`).** `planAssignment({tasks, arms, seed,
+  repeats})` produces `random-assignment@1`: category-stratified, deterministic
+  (sha256-seeded shuffle), with one arm per task/repeat and per-category arm
+  counts differing by at most one where the category size allows. It records
+  `counterfactual:false`, arms, seed, repeat and per-category balance.
+  `validateAssignment()` checks schema, completeness, duplicates, arm/repeat
+  membership and balance; `assignmentLookup()` maps task/repeat to arm.
+- **Harness hook.** `evaluate({...})` accepts an optional `shouldRun({task, arm,
+  repeat})`; when it returns false the unit is skipped before a worktree/agent
+  run. This is a general seam, not P2R-specific.
+- **CLI.** `eval/ab.mjs --assignment <manifest>` validates the manifest against
+  the task set/arms/repeats before any run, filters the matrix, records
+  `assignment` metadata in the report/plan, and warns when combined with
+  `--primary` (paired gates are not valid for this design). The planner CLI
+  writes a frozen JSON manifest; no model/network is involved.
+- **Honest limits.** This is a **plan**, not a causal estimator: no propensity
+  scores, no counterfactual/off-policy numbers, no gate conclusions. Categories
+  with fewer units than arms are necessarily uneven. Freeze the seed/manifest
+  before running; a randomized P2R analysis still needs a preregistered
+  estimator and the usual frozen fixtures/banks.
 
 The one-line summary: **Hindsight stores memory, the tuner governs memory,
 Budgeted View improves information per token, and real task A/B runs decide what
