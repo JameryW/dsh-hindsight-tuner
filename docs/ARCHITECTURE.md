@@ -325,6 +325,7 @@ changing the memory backend.
 | 0.39 | seed bookkeeping integrity: `summarizeSeedOrphans` reports orphaned/degraded seed-state entries after prune/status drift in tool stats, `facts stats`, `facts seed-status` and `status` | local seed-state observations, not bank truth; prune creates orphans; no automatic cleanup — reconcile tombstones/deletes; bounded IDs; no claims |
 | 0.40 | P3 post-seed verification: `p3-seed-verify@1` bounded read-back listing/retries, `seed.verify`/`seed.verified`, `seed-not-verified` caveat, `--no-verify-seed`; verified A4 and raw A5 seeds | proves document ids are listable (metadata existence), not content/embeddings/retrieval; retries bounded; publish success alone no longer counts as seeded; HTTP only when seeding; no model/gate change |
 | 0.41 | offline eval rehearsal: `eval/rehearsal.mjs` builds a throwaway git fixture + two tasks and runs the real `ab.mjs` pipeline with `eval/agents/mock.mjs`; validates rows/usage/report | proves harness plumbing only (no model/network/Hindsight): injection, traces, outcome joins, gates against a real agent remain untested; mock agent refuses unless explicitly enabled; scratch HOME/DSH_HOME |
+| 0.42 | multi-agent/project scope context: `fact-scope-context@1` resolver (env project > normalized git remote, branch/task/tenant/agent), fs-only git-config reads, `/hindsight facts scope [--json]` + scope counts | context is advisory; no auto-fill of add/seed; remote may be absent; same checkout shares project unless task/tenant env set; agentId never stored; no automatic multi-agent isolation |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1287,6 +1288,43 @@ real subprocess rehearsal that proves the plumbing without touching either.
   scoring, or any memory benefit. A real P1/P2 run still needs prepared fixtures
   and a real model; a green rehearsal is a harness sanity check, not
   experimental evidence.
+
+## 30. v0.42 multi-agent/project scope context
+
+Fact scope (`projectId`, `branch`, `taskId`, `tenantId`) is deliberately
+explicit: a wrong scope silently excludes facts from list/seed and can make a
+multi-agent or multi-task setup look empty. v0.42 adds read-only discovery of
+the *current* context so operators can see the exact identities instead of
+guessing them.
+
+- **Resolver (`lib/facts/scope-context.js`).** `fact-scope-context@1`:
+  `resolveScopeContext({cwd, env, remoteUrl, gitFs})` returns
+  `{projectId, projectSource, branch, taskId, tenantId, agentId, scope,
+  scopeKey, errors}`. Project precedence is a valid
+  `HINDSIGHT_TUNER_PROJECT_ID` (source `env`), else the `origin` git remote
+  normalized (source `remote`), else null. `/hindsight facts scope [--json]`
+  prints the advisory context, the fact-scope object (with `agentId` excluded)
+  and counts of registry facts matching the project / exact scope; it never
+  writes and never auto-fills a fact or seed.
+- **Remote/branch reads.** The resolver is fs-only: it reads bounded
+  `<gitDir>/config` + `<commonDir>/config` (worktree `gitdir:`/`commondir`
+  honored) for remotes and `HEAD` for the branch; no `git` binary, shell,
+  network, daemon or user profile write. `normalizeGitRemote` accepts
+  scp/https/ssh/git forms and canonicalizes to `host/owner/repo` (host
+  lowercased, path case/nested namespaces kept, credentials/ports/query/
+  fragment/trailing `.git` stripped); local and `file:` URLs are rejected.
+  Optional env vars `HINDSIGHT_TUNER_{TASK,TENANT,AGENT}_ID` are validated and
+  bounded; invalid values warn (name only) and are ignored.
+- **Honest limits.** This is a **suggestion, not registration or proof**: env
+  variables can be stale or shared by every teammate in the same process, and a
+  remote can be absent (projectId null). The same checkout therefore shares a
+  project across agents unless task/tenant variables are set explicitly;
+  `agentId` is context-only and never enters a fact scope; no automatic
+  multi-agent isolation, branch protection or fact auto-fill exists. The
+  config parser is not full git-config (no includes/insteadOf/worktree
+  `config.worktree`, first URL per section, 256 KiB read cap); branch/task env
+  IDs are capped at 200 code points while the fact model allows 256. Context
+  counts are exact-match aggregates and never include claims.
 
 The one-line summary: **Hindsight stores memory, the tuner governs memory,
 Budgeted View improves information per token, and real task A/B runs decide what

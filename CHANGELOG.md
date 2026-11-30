@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.42.0
+
+- **Multi-agent/project scope context** (`lib/facts/scope-context.js` new,
+  `lib/facts/index.js`, `index.js`, `test/fact-scope-context.mjs`): fact scope is
+  explicit, so a wrong project/branch/task silently excludes facts and makes a
+  multi-agent or multi-task setup look empty. v0.42 adds read-only discovery:
+  - **Resolver.** `fact-scope-context@1` (`resolveScopeContext`) returns project,
+    project source, branch, task/tenant/agent ids, the fact-scope object (never
+    including `agentId`), a scope key and bounded warnings. Project precedence
+    is valid `HINDSIGHT_TUNER_PROJECT_ID` → normalized `origin` git remote →
+    null; branch comes from the git HEAD file; task/tenant/agent env values are
+    validated (≤200 code points, control-free) and invalid ones warn (name only)
+    without failing.
+  - **Fs-only git reads.** No git binary/shell/network: bounded
+    `<gitDir>/config` + `<commonDir>/config` (worktree commondir) and HEAD reads.
+    `normalizeGitRemote` canonicalizes scp/https/ssh/git remotes to
+    `host/owner/repo` (host lowercase, path case/nested namespaces preserved,
+    credentials/ports/query/fragment/trailing `.git` stripped; local/file
+    rejected); `resolveGitRemotes`/`resolveGitRemoteUrl` expose configured
+    remotes.
+  - **Command.** `/hindsight facts scope [--json]` prints the advisory context,
+    the fact-scope object and registry counts for the project / exact scope; it
+    is read-only, makes no HTTP call and never auto-fills `add`/`seed`. Help and
+    README explain env precedence and remote normalization.
+  - **Tests/docs.** `test/fact-scope-context.mjs` (14 checks: env
+    precedence/fallback, remote forms incl credentials/ports/query/nested
+    namespaces/local rejection, invalid/control/overlong env warnings without
+    value echo, injected/fs branches, detached/no-git null, scope excludes
+    agentId, formatter bounds/claim-free, explicit override/null,
+    determinism/no-writes/never-throw) joins npm test/CI. ARCHITECTURE §30 +
+    0.42 roadmap; version 0.42.0.
+  - **Honest limits.** Context is a suggestion, not registration/proof: env vars
+    can be stale and are shared by every teammate in the same process; a
+    checkout without a remote yields a null projectId; the same checkout shares
+    a project across agents unless task/tenant vars differ; `agentId` is
+    context-only and never stored in fact scope. No automatic multi-agent
+    isolation, branch protection or auto-fill. The config parser is not full
+    git-config (no includes/insteadOf/worktree `config.worktree`, first URL per
+    section, 256 KiB cap); IDs cap at 200 code points vs the model's 256.
+    No model/retrieval/gate change.
+
 ## 0.41.0
 
 - **Offline eval rehearsal** (`eval/rehearsal.mjs`, `eval/agents/mock.mjs`,

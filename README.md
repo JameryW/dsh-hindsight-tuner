@@ -484,7 +484,7 @@ hindsight_fact action="verify" factId="fact-…"     # validators -> verified/qu
 hindsight_fact action="stale"                       # re-check every fact against HEAD (writes)
 hindsight_fact action="seed"  [mode="upsert"|"reconcile"] [dryRun=true]  # publish; reconcile tombstones
 hindsight_fact action="list" | "get" | "invalidate" | "supersede" | "stats"  # list/get accept scope
-/hindsight facts [list [--project <id>]|show <factId>|stale|stats|prune [--days N] [--confirm]|seed [reconcile|upsert] [--dry-run] [--project <id>]|seed-status] [--json]
+/hindsight facts [list [--project <id>]|show <factId>|stale|stats|scope|prune [--days N] [--confirm]|seed [reconcile|upsert] [--dry-run] [--project <id>]|seed-status] [--json]
 ```
 
 A fact is stored under `<DSH_HOME>/storages/dsh-hindsight-tuner/facts/facts.json`
@@ -605,6 +605,17 @@ fact. It is explicit-only and never runs on a turn:
   project); the list header reports `matched/total` for the scope-narrowed
   selection and an out-of-scope `get` returns `No fact <id> in scope.` without
   echoing the record. The filter is exact-match only and read-only.
+- **Scope discovery:** `/hindsight facts scope [--json]` resolves the current
+  project from `HINDSIGHT_TUNER_PROJECT_ID` (highest precedence), else the
+  repository's `origin` remote normalized to `host/owner/repo` (scp/https/ssh
+  forms; credentials, ports, query strings and `.git` stripped), plus the
+  current branch from the git HEAD file and optional `HINDSIGHT_TUNER_TASK_ID` /
+  `_TENANT_ID` / `_AGENT_ID`. It prints the advisory `scope` object and counts
+  registry facts for the project / exact scope; it is read-only and never
+  auto-fills `add`/`seed` (scope stays explicit). A multi-agent teammate can
+  print its own context, but the same checkout shares the same project unless a
+  task/tenant env var is set; agentId is context-only and never stored in a fact
+  scope. No git binary/network is used (bounded fs reads of git config/HEAD).
 - **Pruning terminal debt:** `hindsight_fact action="prune"` or
   `/hindsight facts prune [--days N] [--confirm] [--json]` removes only
   `superseded`/`invalidated` facts older than `--days` (default 30; 0 = any age).

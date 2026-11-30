@@ -83,6 +83,9 @@ import {
   seedSummary,
   seedVerifiedFacts,
   formatFactPruneReport,
+  formatScopeContext,
+  resolveScopeContext,
+  scopeFromContext,
   summarizeFactRegistry,
   summarizeSeedOrphans,
   summarizeSeedScopes,
@@ -1844,11 +1847,39 @@ export function apply(ctx, rawConfig) {
       // back.
       const parts = String(options.query ?? '').trim().split(/\s+/).filter(Boolean)
       const sub = (parts.shift() || 'list').toLowerCase()
-      if (!['list', 'show', 'get', 'stale', 'seed', 'seed-status', 'stats', 'prune'].includes(sub)) {
-        return `Refused: unknown facts action "${sub}"; use list, show <factId>, stale, stats, prune [--days N] [--confirm], seed [reconcile|upsert] [--dry-run], or seed-status.`
+      if (!['list', 'show', 'get', 'stale', 'seed', 'seed-status', 'stats', 'prune', 'scope'].includes(sub)) {
+        return `Refused: unknown facts action "${sub}"; use list, show <factId>, stale, stats, scope, prune [--days N] [--confirm], seed [reconcile|upsert] [--dry-run], or seed-status.`
       }
       const store = createFileFactStore()
       const registry = createFactRegistry({ store })
+      if (sub === 'scope') {
+        // Read-only discovery only: it never registers or auto-fills a scope.
+        const context = resolveScopeContext({ cwd })
+        const scope = scopeFromContext(context)
+        const allFacts = registry.list()
+        const projectCount = context.projectId
+          ? allFacts.filter((fact) => matchesFactScope(fact, { projectId: context.projectId })).length
+          : null
+        const exactCount = Object.keys(scope).length > 0
+          ? allFacts.filter((fact) => matchesFactScope(fact, scope)).length
+          : null
+        if (options.json === true) {
+          return JSON.stringify({
+            path: store.path,
+            context,
+            scope,
+            counts: { total: allFacts.length, project: projectCount, exact: exactCount },
+          }, null, 2)
+        }
+        const counts = [`registry ${allFacts.length} fact(s)`]
+        if (projectCount !== null) counts.push(`${projectCount} in project`)
+        if (exactCount !== null) counts.push(`${exactCount} matching exact scope`)
+        return [
+          formatScopeContext(context),
+          `facts: ${counts.join(' · ')}`,
+          'Scope is explicit: passed to add/seed/list; set HINDSIGHT_TUNER_PROJECT_ID, _TASK_ID or _TENANT_ID to override discovery.',
+        ].join('\n')
+      }
       if (sub === 'prune') {
         // Destructive only with an explicit --confirm; every other form plans.
         const olderThanDays = options.days === undefined ? 30 : Number(options.days)
@@ -2605,7 +2636,7 @@ export function apply(ctx, rawConfig) {
     try {
       commandCtx.commands.register({
         name: 'hindsight',
-        description: 'Hindsight memory: status [--json] | stats [--json] | facts [list [--project <id>]|show <id>|stale|stats|prune [--days N] [--confirm]|seed [reconcile|upsert] [--dry-run] [--project <id>] [--all-projects]|seed-status] [--json] | config [key [val]] [--unset] [--dry-run] [--json] | init [--limit N] | sync [--limit N] [--json] | survey [--dry-run] [--json] | docs [query] [--limit N] [--json] | forget <doc_id|page:id> [--json] | consolidate [--json] | ops [status|active] [--limit N] [--json] | export <file> [--json] | import <file> [--json] | daemon [status|start|stop] [--json] | pages [query] [--limit N] | read <page_id|title|path> [--json] | recall <query> [--limit N] | reflect <query> | retain <note> [--global] | seed [--limit N] | tune [--dry-run] [--overwrite] [--cap N] | revert [--dry-run] | probe | suggest | enable | disable',
+        description: 'Hindsight memory: status [--json] | stats [--json] | facts [list [--project <id>]|show <id>|stale|stats|scope|prune [--days N] [--confirm]|seed [reconcile|upsert] [--dry-run] [--project <id>] [--all-projects]|seed-status] [--json] | config [key [val]] [--unset] [--dry-run] [--json] | init [--limit N] | sync [--limit N] [--json] | survey [--dry-run] [--json] | docs [query] [--limit N] [--json] | forget <doc_id|page:id> [--json] | consolidate [--json] | ops [status|active] [--limit N] [--json] | export <file> [--json] | import <file> [--json] | daemon [status|start|stop] [--json] | pages [query] [--limit N] | read <page_id|title|path> [--json] | recall <query> [--limit N] | reflect <query> | retain <note> [--global] | seed [--limit N] | tune [--dry-run] [--overwrite] [--cap N] | revert [--dry-run] | probe | suggest | enable | disable',
         async handler(invocation) {
           const parts = String(invocation?.rawInput ?? '').trim().split(/\s+/).filter(Boolean)
           const action = parts.shift() || 'status'

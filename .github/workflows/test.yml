@@ -55,6 +55,7 @@ jobs:
           node test/fact-link.mjs
           node test/fact-reconcile.mjs
           node test/fact-scope.mjs
+          node test/fact-scope-context.mjs
           node test/fact-seed-scope.mjs
           node test/fact-branch.mjs
           node test/fact-stats.mjs
