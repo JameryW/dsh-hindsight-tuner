@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.44.0
+
+- **Sample model-runnable fixture pack** (`eval/make-fixtures.mjs`,
+  `test/make-fixtures.mjs`): real P1/P2 runs need prepared fixtures, so the
+  harness could only be exercised offline. v0.44 adds a small sample generator:
+  - **Generator.** `node eval/make-fixtures.mjs --out <dir> [--verify]
+    [--force] [--json]` writes one real git checkout per preregistered category
+    (`convention`, `needle`, `stale-trap`, `multi-turn`, `no-memory`) with a
+    deterministic failing check, fixed commit dates and reference fixes.
+    `--verify` copies each repo to scratch, applies the reference and proves the
+    baseline fails / reference passes; generated repositories stay unsolved. It
+    also writes `tasks.json` (fixed `asOf`,
+    `${DSH_EVAL_FIXTURE_ROOT}/<id>` cwd) and a usage README.
+  - **Usage.** Export `DSH_EVAL_FIXTURE_ROOT` and run `eval/ab.mjs` with a real
+    agent preset; dry-run first. A3 still needs a prepared Hindsight bank/pages.
+  - **Tests/docs.** `test/make-fixtures.mjs` (6 checks: five categorised
+    fixtures, baseline-fail/reference-pass, real `readTasks` acceptance, fixed
+    commit date, existing-directory refusal/force, CLI help/unknown option,
+    no user-home writes) joins npm test/CI. eval README sample-pack section,
+    README quick start, ARCHITECTURE §33 + 0.44 roadmap; version 0.44.0.
+  - **Honest limits.** This is a **sample**, not the frozen
+    screening/confirmation protocol set and not gate evidence: one task per
+    category, no preregistered statistics, no P1/P2 conclusion. A3 memory must be
+    prepared separately. It is offline/scratch-only and does not touch the user
+    profile, Hindsight, the network or a bank. Real gates still need the frozen
+    fixtures and fingerprints.
+
 ## 0.43.0
 
 - **Opt-in current-scope application** (`lib/memory-lane.js`, `index.js`,

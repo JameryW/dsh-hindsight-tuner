@@ -64,9 +64,10 @@ jobs:
           node test/fact-seed-orphans.mjs
           node test/status-facts.mjs
           node test/p3.mjs
-      - name: Offline eval rehearsal
+      - name: Offline eval rehearsal and sample fixtures
         run: |
           node test/rehearsal.mjs
+          node test/make-fixtures.mjs
       - name: Eval trace capture and outcome join
         run: |
           node test/trace-capture.mjs

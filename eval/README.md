@@ -117,6 +117,31 @@ unless `EVAL_MOCK_AGENT=1`, writes only its designated file, and the rehearsal
 uses a scratch HOME/DSH_HOME and a closed loopback API URL so it cannot touch the
 user profile or a live daemon. `--keep` keeps the scratch report for inspection.
 
+## Sample model-runnable fixture pack
+
+The frozen protocol sets need prepared fixture repositories, so a real model run
+normally cannot start on a fresh machine. `node eval/make-fixtures.mjs --out
+<dir> --verify` generates a small **sample** pack: one fixture per preregistered
+category, each a real git checkout whose deterministic check fails before the
+reference fix. `--verify` proves baseline-fails/reference-passes in a scratch
+copy, so the generated repositories stay unsolved. It also writes
+`<dir>/tasks.json` (fixed `asOf`) and a README:
+
+```sh
+node eval/make-fixtures.mjs --out /tmp/eval-fixtures --verify
+export DSH_EVAL_FIXTURE_ROOT=/tmp/eval-fixtures
+node eval/ab.mjs --tasks /tmp/eval-fixtures/tasks.json --arms A3,A0 --primary A3:A0 --dry-run
+# then a real run with your agent/model:
+node eval/ab.mjs --tasks /tmp/eval-fixtures/tasks.json --arms A3,A0 --primary A3:A0 \
+  --agent-preset deepseek --report /tmp/eval-fixtures/report.json
+```
+
+This pack is **not** the frozen screening/confirmation protocol set and its
+results are **not gate evidence**: categories are represented once, there are no
+preregistered statistics, and A3 still needs a prepared bank/pages and real
+memory. Use it to exercise the pipeline with a model, then prepare the real
+fixture sets for P1/P2.
+
 ## Task file
 
 ```json

@@ -738,6 +738,9 @@ node eval/selftest.mjs
 # still no network/model/Hindsight; validates rows/checks/report plumbing only
 node eval/rehearsal.mjs [--json] [--keep]
 
+# sample model-runnable fixtures (one task per category; not the frozen protocol set)
+node eval/make-fixtures.mjs --out /tmp/eval-fixtures --verify
+
 # inspect the plan: tasks, arms, worktrees, bank actions — spawns nothing
 node eval/ab.mjs --tasks eval/tasks.example.json --arms A3,A0 --primary A3:A0 --dry-run
 

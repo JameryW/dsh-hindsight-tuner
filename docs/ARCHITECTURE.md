@@ -327,6 +327,7 @@ changing the memory backend.
 | 0.41 | offline eval rehearsal: `eval/rehearsal.mjs` builds a throwaway git fixture + two tasks and runs the real `ab.mjs` pipeline with `eval/agents/mock.mjs`; validates rows/usage/report | proves harness plumbing only (no model/network/Hindsight): injection, traces, outcome joins, gates against a real agent remain untested; mock agent refuses unless explicitly enabled; scratch HOME/DSH_HOME |
 | 0.42 | multi-agent/project scope context: `fact-scope-context@1` resolver (env project > normalized git remote, branch/task/tenant/agent), fs-only git-config reads, `/hindsight facts scope [--json]` + scope counts | context is advisory; no auto-fill of add/seed; remote may be absent; same checkout shares project unless task/tenant env set; agentId never stored; no automatic multi-agent isolation |
 | 0.43 | opt-in current-scope application: `useCurrentScope` on fact add/list/get/seed, `--current-scope` on `facts list`/`seed`; explicit fields win and a resolvable projectId is required | still no implicit scope; off by default; filters/writes remain explicit; context can be stale; no automatic multi-agent isolation |
+| 0.44 | sample model-runnable fixture pack: `eval/make-fixtures.mjs` generates one real git fixture per category whose check fails before a reference fix; `--verify` proves solvability; writes `tasks.json` | sample, not the frozen protocol sets and not gate evidence; one task/category, no preregistered statistics; A3 still needs a prepared bank; real P1/P2 still require the frozen fixtures |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1359,6 +1360,33 @@ resolved context, while the default and every write remain explicit.
   so this is convenience, not tenant isolation. It does not change seed's
   multi-project safety rules: the merged filter is still an exact scope filter,
   and explicit fields override discovery. No model/retrieval/gate change.
+
+## 33. v0.44 sample model-runnable fixture pack
+
+Real P1/P2 runs still require prepared fixture repositories, which meant the
+harness could only be exercised with the mock rehearsal. v0.44 adds a small
+sample generator so a real model/agent run can start immediately; it does not
+replace the frozen protocol sets.
+
+- **Generator (`eval/make-fixtures.mjs`).** `--out <dir> [--verify] [--force]
+  [--json]` writes one git checkout for each preregistered category
+  (`convention`, `needle`, `stale-trap`, `multi-turn`, `no-memory`), each with a
+  small source tree, a deterministic failing check, fixed commit dates and a
+  README. `--verify` copies every fixture to a scratch tree, applies the
+  reference files and runs the check: a fixture is accepted only when the
+  baseline fails and the reference passes, and generated repositories themselves
+  remain unsolved. It also writes `tasks.json` with fixed `asOf` and
+  `${DSH_EVAL_FIXTURE_ROOT}` cwd values.
+- **Usage.** After generation, export `DSH_EVAL_FIXTURE_ROOT` and run
+  `eval/ab.mjs` with a real agent preset; A3 still needs a prepared Hindsight
+  bank/pages and memory is not magically populated by these fixtures.
+- **Honest limits.** This is a **sample**, not the frozen screening/confirmation
+  protocol set: one task per category, no preregistered sample size, no P1/P2
+  gate conclusion. A run on it demonstrates the pipeline and can expose harness
+  issues, but it is not evidence that memory helps or a basis for promoting a
+  default. Real gates still require the frozen fixture sets, frozen fingerprints
+  and the full category mix. The generator is offline/scratch-only and does not
+  touch the user profile, Hindsight, the network or a bank.
 
 The one-line summary: **Hindsight stores memory, the tuner governs memory,
 Budgeted View improves information per token, and real task A/B runs decide what
