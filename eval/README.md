@@ -439,6 +439,16 @@ completed A4/A5 run answers it.
    rather than expecting one filtered run to clean everything.
    `/hindsight facts seed-status` shows the local tracked state. Seed state is
    local bookkeeping, not proof of backend content.
+   A real (non-dry) seed is **read back by default**: the harness lists the
+   bank's documents (bounded pages and retries) and only reports the bank as
+   seeded when every published document id is listable. The report carries
+   `seed.verify` / `seed.verified`; a publish that cannot be read back sets
+   `seed.ok:false`, adds the `seed-not-verified` caveat and exits 1, so a
+   half-seeded A4 bank cannot be mistaken for setup. `--no-verify-seed` skips
+   the listing (with a warning) and records an explicit unverified publish.
+   Read-back proves **metadata existence**, not document content, embeddings or
+   retrieval quality; eventual consistency is covered only by the bounded retry
+   window, and verification performs read-only HTTP only when seeding.
 3. **Build the A5 bank** either from real captured session facts through the
    ordinary raw-retain / Git-seed path (the evidence-grade choice), or — for a
    controlled synthetic baseline from the same oracle — with
@@ -447,7 +457,9 @@ completed A4/A5 run answers it.
    claim as a plain document with **no anchors and no verification**, so the
    contrast isolates the anchor/verification variable; it is deliberately not
    a captured session fact and the report carries the
-   `synthetic-raw-baseline` caveat. A4 seeds only verified facts while raw A5
+   `synthetic-raw-baseline` caveat. Raw seeds get the same read-back verification
+  (or explicit `--no-verify-seed`), so the baseline bank is checked the same way.
+  A4 seeds only verified facts while raw A5
    seeds all oracle facts by design; keep both banks covering the same project
    set (the multi-project refusal applies to raw mode too).
 4. **Freeze each bank separately** (`--fingerprint-out` once per bank; never one

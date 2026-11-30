@@ -323,6 +323,7 @@ changing the memory backend.
 | 0.37 | terminal-fact pruning: `fact-prune-plan@1` planner, registry `prune()` (dry-run default, chain-safe, one revision/event per removal), `hindsight_fact prune` + `/hindsight facts prune [--days N] [--confirm]` | destructive but explicit-confirm; terminal statuses only; supersedes chains protected; seed documents/seed-state not cleaned (reconcile separately); no automatic schedule |
 | 0.38 | evidence integrity: `trace-view-audit@1` cross-checks decision traces' `deliveredViewId`/session against governor `memory_view` journal rows; `eval/outcomes.mjs --journal` adds additive `viewIntegrity` coverage | compares two local record-only sources; match is not backend delivery proof; missing can mean journal disabled/rotated/unflushed, not tampering; bounded tail window; no ids/content; no gate change |
 | 0.39 | seed bookkeeping integrity: `summarizeSeedOrphans` reports orphaned/degraded seed-state entries after prune/status drift in tool stats, `facts stats`, `facts seed-status` and `status` | local seed-state observations, not bank truth; prune creates orphans; no automatic cleanup — reconcile tombstones/deletes; bounded IDs; no claims |
+| 0.40 | P3 post-seed verification: `p3-seed-verify@1` bounded read-back listing/retries, `seed.verify`/`seed.verified`, `seed-not-verified` caveat, `--no-verify-seed`; verified A4 and raw A5 seeds | proves document ids are listable (metadata existence), not content/embeddings/retrieval; retries bounded; publish success alone no longer counts as seeded; HTTP only when seeding; no model/gate change |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1220,6 +1221,40 @@ bank.
   the old cap, dropping `lib/view.js` from the checked-in survey and failing the
   smoke assertion. The intent of the cap is "every current lib module"; 64
   restores it with headroom (survey markdown 18.9k under the fixed 20k cap).
+
+## 28. v0.40 P3 post-seed verification
+
+`eval/p3.mjs` used to report "published N document(s)" from the retain response
+alone. A retain success means the backend accepted the request, not that the
+documents are listable: ingestion is asynchronous, a batch can be dropped, or a
+misconfigured bank can accept documents elsewhere. An A4/A5 run could therefore
+start against a half-seeded bank and silently measure the wrong thing.
+
+- **Verification (`eval/seed-verify.mjs`).** `p3-seed-verify@1` lists the target
+  bank through an injected `listDocuments({limit, offset})`, collects document
+  ids across at most 5 pages × 200 per attempt, and retries up to 3 times with a
+  300 ms backoff (all bounds injectable for tests; sleeps injectable). Success
+  requires **every** expected id to be listed; the result carries
+  `checked/found/missing/attempts/totalListed/pages/errors`, sorts and caps
+  missing ids at 20, clips errors, and never throws. It reads document ids only
+  — never content, previews, tags or claim text — and writes nothing.
+- **P3 integration.** After a successful non-dry seed in both verified and raw
+  modes, the harness attaches `seed.verify` (null for no seed/dry-run/skipped),
+  `seed.verified`, and sets `seed.ok = publishOk && verify.ok`. A failed
+  read-back adds the `seed-not-verified` caveat, distinguishes publish failure
+  from read-back failure in `seed.error`, and makes the CLI exit 1; the report's
+  seed line prints `published … read-back verified N/N` only on success.
+  `--no-verify-seed` skips the listing, records `seed.verify:null`/`verified:
+  false`, warns on stderr, and leaves the publish explicitly unverified; dry
+  runs never list. Verification performs read-only HTTP only when a real seed
+  ran.
+- **Honest limits.** A pass proves the bank's **document listing** returns every
+  reported id: metadata existence, not body/content correctness, embedding
+  state, retrieval quality, or that A4/A5 memory helps. Eventual consistency is
+  covered only inside the bounded retry window; a permanent listing failure or
+  a very large bank outside the page cap is reported as failure rather than
+  guessed. The check adds no writes, no model calls and no gate; a verified
+  seed remains a precondition for a clean P3 run, not evidence of benefit.
 
 The one-line summary: **Hindsight stores memory, the tuner governs memory,
 Budgeted View improves information per token, and real task A/B runs decide what

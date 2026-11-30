@@ -52,6 +52,10 @@
  *     unless `allowMultipleProjects: true` is passed explicitly; the fact
  *     registry is shared per DSH_HOME, so silently mixing projects would publish
  *     one project's claims into another project's bank.
+ *   - A real seed is read back before it counts: the report only says
+ *     `seed.ok:true` when every published document id is listable in the bank
+ *     (bounded pages/attempts). That is existence, not content or embedding
+ *     proof, and `--no-verify-seed` records an explicit unverified publish.
  *   - Raw mode publishes the oracle's claims without verification by design;
  *     its report caveat says `synthetic-raw-baseline` and its documents carry no
  *     `[[fact:` anchor and no verification claim, so A5 cannot be mistaken for
@@ -89,7 +93,8 @@ import {
 } from '../lib/facts/index.js'
 import { createDefaultValidatorRegistry } from '../lib/validators/index.js'
 import { resolveGitHeadFs } from '../lib/git-fs.js'
-import { retainMemories } from '../lib/http-client.js'
+import { listDocuments, retainMemories } from '../lib/http-client.js'
+import { verifySeededDocuments } from './seed-verify.mjs'
 
 /** Schema tag of the oracle facts file. */
 export const P3_ORACLE_SCHEMA = 'dsh-hindsight-tuner/p3-oracle-facts@1'
@@ -713,6 +718,74 @@ function writeReportFile(outPath, report) {
 }
 
 /**
+ * Default listers/verification wiring for the post-seed read-back.
+ *
+ * The injected `listDocuments` is the test seam (no HTTP); the default wrapper
+ * calls the same Hindsight `/documents` listing the plugin uses, with the seed's
+ * own apiUrl/apiToken/bankId and a bounded timeout. A read-back is read-only and
+ * only ever inspects document ids.
+ */
+function defaultReadBackLister({ targetUrl, apiToken, bankId }) {
+  return (page) => listDocuments({
+    apiUrl: targetUrl,
+    apiToken,
+    bankId,
+    limit: page.limit,
+    offset: page.offset,
+    timeoutMs: 10_000,
+  })
+}
+
+/**
+ * Attach the bounded post-seed read-back to a seed block.
+ *
+ * Runs only when the publish succeeded, this is not a dry run, verification was
+ * not disabled, and the seed reported at least one document id. `seed.verify`
+ * stays null for every skipped case; `seed.verified` is a boolean (false unless
+ * the read-back found every document). When verification runs it decides
+ * `seed.ok`: a publish that cannot be read back is not a verified seed.
+ *
+ * Failure messages deliberately distinguish the publish phase from the read-back
+ * phase: the publish error is left untouched; a read-back failure gets its own
+ * message naming found/checked counts. Both are claim-free.
+ *
+ * @param {object} options seed block plus publish/dry-run/listing wiring
+ * @returns {Promise<void>}
+ */
+async function applySeedReadBack({
+  seed,
+  dryRunFlag,
+  verifySeedEnabled,
+  injectedListDocuments,
+  targetUrl,
+  apiToken,
+  sleep,
+}) {
+  seed.verify = null
+  seed.verified = false
+  if (seed.ok !== true || dryRunFlag === true || verifySeedEnabled !== true) return
+  if (!Array.isArray(seed.documentIds) || seed.documentIds.length === 0) return
+  const list = typeof injectedListDocuments === 'function'
+    ? injectedListDocuments
+    : defaultReadBackLister({ targetUrl, apiToken, bankId: seed.bankId })
+  const verify = await verifySeededDocuments({
+    documentIds: seed.documentIds,
+    listDocuments: list,
+    bankId: seed.bankId,
+    ...(typeof sleep === 'function' ? { sleep } : {}),
+  })
+  seed.verify = verify
+  seed.verified = verify.ok === true
+  if (verify.ok !== true) {
+    seed.ok = false
+    const firstError = verify.errors.length > 0 ? verify.errors[0] : 'no expected document was listed'
+    seed.error =
+      `seed published ${seed.count} document(s) to bank ${seed.bankId} but read-back verification failed ` +
+      `(${verify.found}/${verify.checked} found; ${firstError}); do not treat this bank as seeded`
+  }
+}
+
+/**
  * Build (and optionally publish) the A5 synthetic-raw-baseline report.
  *
  * Raw mode does not use a fact registry or validators at all: it renders the
@@ -739,6 +812,9 @@ async function runRawProtocol({
   retain,
   clock,
   allowMultipleProjects,
+  injectedListDocuments,
+  verifySeed = true,
+  sleep,
 }) {
   const documents = buildRawDocuments(loaded.facts)
   const projectIds = [...new Set(
@@ -759,8 +835,11 @@ async function runRawProtocol({
     count: 0,
     documentIds: [],
     skipped: null,
+    verify: null,
+    verified: false,
     error: null,
   }
+  let resolvedTargetUrl = null
 
   if (requested) {
     if (projectIds.length > 1 && allowMultipleProjects !== true) {
@@ -772,6 +851,7 @@ async function runRawProtocol({
       const targetUrl = apiUrl === undefined || apiUrl === null || String(apiUrl).trim() === ''
         ? DEFAULT_API_URL
         : String(apiUrl).trim()
+      resolvedTargetUrl = targetUrl
       if (!isLoopbackApiUrl(targetUrl)) {
         seed.ok = false
         seed.error = `apiUrl must be a loopback URL (127.0.0.1/localhost/[::1]); got ${safeUrlForMessage(targetUrl)}`
@@ -810,6 +890,18 @@ async function runRawProtocol({
     }
   }
 
+  await applySeedReadBack({
+    seed,
+    dryRunFlag,
+    verifySeedEnabled: verifySeed,
+    injectedListDocuments,
+    targetUrl: resolvedTargetUrl,
+    apiToken,
+    sleep,
+  })
+  const caveats = [...P3_RAW_CAVEATS]
+  if (seed.verify !== null && seed.verify.ok !== true) caveats.push('seed-not-verified')
+
   return {
     schema: P3_REPORT_SCHEMA,
     generatedAt: nowIso(clock),
@@ -823,7 +915,7 @@ async function runRawProtocol({
     raw: { total: documents.length, documentIds, bytes },
     projectIds,
     seed,
-    caveats: [...P3_RAW_CAVEATS],
+    caveats,
   }
 }
 
@@ -866,6 +958,9 @@ export async function runP3Protocol({
   now,
   factDir,
   allowMultipleProjects = false,
+  listDocuments: injectedListDocuments,
+  verifySeed = true,
+  sleep,
 } = {}) {
   const selectedMode = normalizeMode(mode)
   const loaded = loadOracleFacts({ path: factsPath })
@@ -885,6 +980,9 @@ export async function runP3Protocol({
       retain,
       clock,
       allowMultipleProjects,
+      injectedListDocuments,
+      verifySeed,
+      sleep,
     })
     if (typeof outPath === 'string' && outPath.trim() !== '') writeReportFile(outPath, report)
     return report
@@ -906,8 +1004,11 @@ export async function runP3Protocol({
       count: 0,
       documentIds: [],
       skipped: null,
+      verify: null,
+      verified: false,
       error: null,
     }
+    let resolvedTargetUrl = null
 
     if (requested) {
       if (verification.projectIds.length > 1 && allowMultipleProjects !== true) {
@@ -919,6 +1020,7 @@ export async function runP3Protocol({
         const targetUrl = apiUrl === undefined || apiUrl === null || String(apiUrl).trim() === ''
           ? DEFAULT_API_URL
           : String(apiUrl).trim()
+        resolvedTargetUrl = targetUrl
         if (!isLoopbackApiUrl(targetUrl)) {
           seed.ok = false
           seed.error = `apiUrl must be a loopback URL (127.0.0.1/localhost/[::1]); got ${safeUrlForMessage(targetUrl)}`
@@ -949,6 +1051,18 @@ export async function runP3Protocol({
       }
     }
 
+    await applySeedReadBack({
+      seed,
+      dryRunFlag,
+      verifySeedEnabled: verifySeed,
+      injectedListDocuments,
+      targetUrl: resolvedTargetUrl,
+      apiToken,
+      sleep,
+    })
+    const caveats = [...P3_CAVEATS]
+    if (seed.verify !== null && seed.verify.ok !== true) caveats.push('seed-not-verified')
+
     const report = {
       schema: P3_REPORT_SCHEMA,
       generatedAt: nowIso(clock),
@@ -959,7 +1073,7 @@ export async function runP3Protocol({
       raw: null,
       projectIds: [...verification.projectIds],
       seed,
-      caveats: [...P3_CAVEATS],
+      caveats,
     }
     if (typeof outPath === 'string' && outPath.trim() !== '') writeReportFile(outPath, report)
     return report
@@ -1022,13 +1136,30 @@ export function formatP3Report(report) {
         : '  seed: off (pass --seed-bank to publish verified facts)',
     )
   } else if (seed.ok !== true) {
-    lines.push(`  seed: failed · bank ${seed.bankId ?? '?'} · ${seed.error ?? 'unknown error'}`)
+    if (seed.verify !== null && seed.verify !== undefined && seed.verify.ok !== true) {
+      const verify = seed.verify
+      const missingCount = Array.isArray(verify.missing) ? verify.missing.length : 0
+      const listingFailed = Array.isArray(verify.errors)
+        && verify.errors.some((error) => /listing (failed|threw)/i.test(error))
+      lines.push(
+        `  seed: published ${seed.count} document(s) to bank ${seed.bankId} but read-back verification FAILED ` +
+          `(found ${verify.found}/${verify.checked}, missing ${missingCount}${listingFailed ? ', listing error' : ''})`,
+      )
+      lines.push(`  seed error: ${seed.error ?? 'unknown error'}`)
+    } else {
+      lines.push(`  seed: failed · bank ${seed.bankId ?? '?'} · ${seed.error ?? 'unknown error'}`)
+    }
   } else if (seed.dryRun) {
     const ids = Array.isArray(seed.documentIds) ? seed.documentIds : []
     lines.push(`  seed: dry run · bank ${seed.bankId} · would publish ${seed.count} document(s)` +
       `${ids.length > 0 ? ` · ${ids.slice(0, 8).join(', ')}${ids.length > 8 ? `, …+${ids.length - 8}` : ''}` : ''}`)
+  } else if (seed.verify !== null && seed.verify !== undefined && seed.verify.ok === true) {
+    lines.push(
+      `  seed: published ${seed.count} document(s) to bank ${seed.bankId} · ` +
+        `read-back verified ${seed.verify.found}/${seed.verify.checked}`,
+    )
   } else {
-    lines.push(`  seed: published ${seed.count} document(s) to bank ${seed.bankId}`)
+    lines.push(`  seed: published ${seed.count} document(s) to bank ${seed.bankId} (read-back verification skipped)`)
   }
   lines.push(`  caveats: ${Array.isArray(report.caveats) ? report.caveats.join(', ') : ''}`)
   return lines.join('\n')
@@ -1053,13 +1184,18 @@ Options:
   --api-url <url>             loopback Hindsight URL (default ${DEFAULT_API_URL})
   --api-token <token>         API token for the seed request (never logged)
   --dry-run                   plan the seed (zero HTTP) and report document ids
+  --no-verify-seed            skip the post-seed read-back (default: verify every
+                              published document id is listable in the bank)
   --allow-multiple-projects   allow one seed for an oracle spanning >1 projectId
   --help, -h                  show this help
 
-Without --seed-bank there is no HTTP. Exit 0 when a report is produced (even with
-unverified/quarantined facts, warned on stderr); exit 1 for an invalid oracle,
-a non-repository --repo (verified mode), or a seed failure (including a
-non-loopback URL or a multi-project oracle without --allow-multiple-projects).
+Without --seed-bank there is no HTTP. A non-dry seed is read back from the bank
+with a bounded listing (a few pages/attempts) before the report says the bank is
+seeded. Exit 0 when a report is produced and, for a real seed, every published
+document id was read back (unverified/quarantined facts are only warned about);
+exit 1 for an invalid oracle, a non-repository --repo (verified mode), any seed
+publish failure, or a read-back verification failure (missing documents stay
+seed.ok:false with the seed-not-verified caveat).
 
 Raw mode is a synthetic controlled baseline, not real captured sessions: the
 documents carry the oracle claims without verification or provenance anchors.
@@ -1084,6 +1220,7 @@ const VALUE_FLAGS = new Map([
 
 const BOOLEAN_FLAGS = new Map([
   ['--dry-run', 'dryRun'],
+  ['--no-verify-seed', 'noVerifySeed'],
   ['--allow-multiple-projects', 'allowMultipleProjects'],
 ])
 
@@ -1098,6 +1235,7 @@ function parseArgs(argv) {
     apiUrl: null,
     apiToken: null,
     dryRun: false,
+    noVerifySeed: false,
     allowMultipleProjects: false,
   }
   for (let index = 0; index < argv.length; index += 1) {
@@ -1187,6 +1325,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       dryRun: args.dryRun,
       outPath: args.out ?? null,
       allowMultipleProjects: args.allowMultipleProjects,
+      verifySeed: !args.noVerifySeed,
     })
   } catch (error) {
     stderr(`p3: ${errorMessage(error)}\n`)
@@ -1194,6 +1333,12 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   }
 
   stdout(`${formatP3Report(report)}\n`)
+  if (args.noVerifySeed && report.seed && report.seed.requested && report.seed.dryRun !== true) {
+    stderr(
+      'p3: warning: --no-verify-seed: published documents were not read back; ' +
+        'the bank is reported as seeded from the publish response alone\n',
+    )
+  }
   if (report.mode === 'raw') {
     // A raw A5 seed is synthetic and unverified by design; say so on stderr so a
     // transcript cannot mistake it for A4 setup or real session facts.

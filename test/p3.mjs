@@ -18,6 +18,13 @@
  *   retain, dry-run planning with zero HTTP, seed failures surfaced in the
  *   report, multi-project refusal unless explicitly allowed, and loopback-only
  *   api URLs.
+ * - Post-seed read-back (`eval/seed-verify.mjs` + `runP3Protocol`): bounded
+ *   listing across pages, retries with injectable sleep, found/missing counts,
+ *   duplicate/empty expected ids, list failures as values; a seed only reports
+ *   `seed.ok:true` when every published id is listable, otherwise
+ *   `seed.ok:false` + `seed-not-verified` caveat; dry runs and
+ *   `--no-verify-seed` skip verification (`seed.verify:null`); verified and raw
+ *   modes both verify; output stays claim-free.
  * - Raw A5 mode (`--mode raw`): plain-markdown documents from the same oracle
  *   with no `[[fact:` anchors and no fact-seed marker (forged anchors in
  *   claim/URI are defanged), deterministic `rawdoc-<factId>` ids, the fixed
@@ -84,6 +91,10 @@ const {
   verifyOracleFacts,
 } = await import('../eval/p3.mjs')
 const { factIdFor } = await import('../lib/facts/index.js')
+const {
+  SEED_VERIFY_SCHEMA,
+  verifySeededDocuments,
+} = await import('../eval/seed-verify.mjs')
 
 process.on('exit', () => {
   for (const [key, value] of savedEnv) {
@@ -261,6 +272,23 @@ function captureRetain(responses = []) {
     return { ok: true, status: 200, operationId: 'op-test', count: options.items.length }
   }
   return { calls, retain }
+}
+
+/** Inject a bounded listing that pages through `documentIds` deterministically. */
+function listAllDocuments(documentIds, { pageSize = 200 } = {}) {
+  const calls = []
+  const listDocuments = async ({ limit, offset }) => {
+    const effective = Math.min(limit, pageSize)
+    const documents = documentIds.slice(offset, offset + effective).map((id) => ({ id }))
+    calls.push({ limit, offset, returned: documents.length })
+    return { ok: true, documents, total: documentIds.length, error: null }
+  }
+  return { calls, listDocuments }
+}
+
+/** Documents ids of a raw-mode oracle, for verification mock listings. */
+function rawDocumentIds(factsFile) {
+  return buildRawDocuments(loadOracleFacts({ path: factsFile }).facts).map((document) => document.documentId)
 }
 
 function readJson(file) {
@@ -501,6 +529,8 @@ await checkAsync('runP3Protocol without a seed bank performs no HTTP and writes 
     count: 0,
     documentIds: [],
     skipped: null,
+    verify: null,
+    verified: false,
     error: null,
   })
   assert.deepEqual(report.caveats, [...P3_CAVEATS])
@@ -518,6 +548,11 @@ await checkAsync('runP3Protocol seeds only verified facts with the P3 tags and a
     apiToken: 'super-secret-token',
     retain,
     now: 1_700_000_000_000,
+    listDocuments: async ({ limit, offset }) => {
+      const documents = calls[0].items.slice(offset, offset + limit).map((item) => ({ id: item.document_id }))
+      return { ok: true, documents, total: calls[0].items.length, error: null }
+    },
+    sleep: async () => {},
   })
   assert.equal(report.seed.requested, true)
   assert.equal(report.seed.dryRun, false)
@@ -543,6 +578,11 @@ await checkAsync('runP3Protocol seeds only verified facts with the P3 tags and a
     assert.ok(anchors.length >= 1, 'each seeded document carries its fact anchor')
     for (const anchor of anchors) assert.ok(verifiedIds.has(anchor), `${anchor} is a verified fact`)
   }
+  assert.equal(report.seed.verify.ok, true, 'the seeded documents are read back')
+  assert.equal(report.seed.verify.checked, 2)
+  assert.equal(report.seed.verified, true)
+  assert.deepEqual(report.caveats, [...P3_CAVEATS], 'a verified seed adds no failure caveat')
+  assert.match(formatP3Report(report), /seed: published 2 document\(s\) to bank p3-bank · read-back verified 2\/2/)
   assert.equal(JSON.stringify(report).includes('super-secret-token'), false, 'the token never reaches the report')
   assert.equal(JSON.stringify(report).includes('ESM-only'), false, 'the report never carries claim text')
 })
@@ -559,10 +599,15 @@ await checkAsync('runP3Protocol dry run plans document ids with zero HTTP', asyn
       retainCalls += 1
       throw new Error('dry run must not retain')
     },
+    listDocuments: () => {
+      throw new Error('dry run must not list documents')
+    },
   })
   assert.equal(retainCalls, 0)
   assert.equal(report.seed.dryRun, true)
   assert.equal(report.seed.ok, true)
+  assert.equal(report.seed.verify, null, 'a dry run verifies nothing')
+  assert.equal(report.seed.verified, false)
   assert.equal(report.seed.count, 2)
   assert.equal(report.seed.documentIds.length, 2)
   assert.ok(report.seed.documentIds.every((id) => /^factdoc-fact-[0-9a-f]{16}$/.test(id)))
@@ -580,6 +625,9 @@ await checkAsync('runP3Protocol surfaces a seed failure in the report instead of
   assert.equal(report.seed.ok, false)
   assert.match(report.seed.error, /bank unavailable/)
   assert.equal(report.seed.count, 2, 'the planned count is still reported')
+  assert.equal(report.seed.verify, null, 'a publish failure is not followed by a read-back')
+  assert.equal(report.seed.verified, false)
+  assert.equal(report.facts && report.facts.verified, 2)
   assert.deepEqual(report.facts, { total: 5, verified: 2, unverified: 1, quarantined: 1, invalid: 0, duplicate: 1 })
 })
 
@@ -604,8 +652,14 @@ await checkAsync('runP3Protocol refuses a multi-project seed unless explicitly a
     seedBank: 'p3-bank',
     retain,
     allowMultipleProjects: true,
+    listDocuments: async ({ limit, offset }) => {
+      const documents = calls[0].items.slice(offset, offset + limit).map((item) => ({ id: item.document_id }))
+      return { ok: true, documents, total: calls[0].items.length, error: null }
+    },
+    sleep: async () => {},
   })
   assert.equal(allowed.seed.ok, true)
+  assert.equal(allowed.seed.verified, true)
   assert.equal(allowed.seed.count, 2)
   assert.equal(calls.length, 1, 'the explicit bypass seeds both projects')
   assert.equal(calls[0].items.length, 2)
@@ -623,6 +677,7 @@ await checkAsync('runP3Protocol refuses a non-loopback api URL', async () => {
   })
   assert.equal(report.seed.ok, false)
   assert.match(report.seed.error, /loopback/)
+  assert.equal(report.seed.verify, null)
   assert.equal(calls.length, 0)
 })
 
@@ -717,12 +772,15 @@ await checkAsync('runP3Protocol raw dry run plans raw documents with zero HTTP',
 await checkAsync('raw mode seeds one retain batch with the fixed A5 tags and no anchors', async () => {
   const factsFile = writeOracle('raw-seed', rawOracleFacts())
   const { calls, retain } = captureRetain()
+  const listing = listAllDocuments(rawDocumentIds(factsFile))
   const report = await runP3Protocol({
     factsPath: factsFile,
     mode: 'raw',
     seedBank: 'A5-bank',
     apiToken: 'raw-secret-token',
     retain,
+    listDocuments: listing.listDocuments,
+    sleep: async () => {},
   })
   assert.equal(calls.length, 1, 'one batch retain call')
   const call = calls[0]
@@ -739,6 +797,9 @@ await checkAsync('raw mode seeds one retain batch with the fixed A5 tags and no 
   }
   assert.equal(report.seed.ok, true)
   assert.equal(report.seed.count, 3)
+  assert.equal(report.seed.verified, true)
+  assert.equal(report.seed.verify.ok, true)
+  assert.equal(report.seed.verify.found, 3)
   const serialized = JSON.stringify(report)
   assert.equal(serialized.includes('ESM-only'), false)
   assert.equal(serialized.includes(ARCH_PATH), false)
@@ -789,17 +850,194 @@ await checkAsync('raw mode refuses a multi-project seed unless explicitly allowe
   assert.match(refused.seed.error, /2 project scopes/)
   assert.match(refused.seed.error, /allow-multiple-projects/)
   assert.equal(calls.length, 0)
+  const allowedListing = listAllDocuments(rawDocumentIds(factsFile))
   const allowed = await runP3Protocol({
     factsPath: factsFile,
     mode: 'raw',
     seedBank: 'A5-bank',
     retain,
     allowMultipleProjects: true,
+    listDocuments: allowedListing.listDocuments,
+    sleep: async () => {},
   })
   assert.equal(allowed.seed.ok, true)
+  assert.equal(allowed.seed.verified, true)
   assert.equal(allowed.seed.count, 2)
   assert.equal(calls.length, 1)
   assert.equal(calls[0].items.length, 2)
+})
+
+// ---------------------------------------------------------------------------
+// seed read-back
+// ---------------------------------------------------------------------------
+
+await checkAsync('verifySeededDocuments finds every expected id across bounded pages', async () => {
+  const docs = ['doc-a', 'doc-b', 'doc-c']
+  const pagesRead = []
+  const result = await verifySeededDocuments({
+    documentIds: docs,
+    bankId: 'p3-bank',
+    pageLimit: 1,
+    maxPages: 3,
+    listDocuments: async ({ limit, offset }) => {
+      pagesRead.push(offset)
+      return { ok: true, documents: docs.slice(offset, offset + limit).map((id) => ({ id })), total: docs.length }
+    },
+  })
+  assert.equal(result.schema, SEED_VERIFY_SCHEMA)
+  assert.equal(result.ok, true)
+  assert.equal(result.checked, 3)
+  assert.equal(result.found, 3)
+  assert.deepEqual(result.missing, [])
+  assert.equal(result.attempts, 1)
+  assert.equal(result.pages, 3)
+  assert.deepEqual(pagesRead, [0, 1, 2])
+})
+
+await checkAsync('verifySeededDocuments retries a missing id and reports a bounded failure', async () => {
+  const sleeps = []
+  let listings = 0
+  const result = await verifySeededDocuments({
+    documentIds: ['doc-a', 'doc-b'],
+    bankId: 'p3-bank',
+    attempts: 3,
+    sleep: async (ms) => { sleeps.push(ms) },
+    listDocuments: async () => {
+      listings += 1
+      return { ok: true, documents: [{ id: 'doc-a' }], total: 1 }
+    },
+  })
+  assert.equal(result.ok, false)
+  assert.equal(result.attempts, 3)
+  assert.equal(listings, 3, 'each attempt lists once')
+  assert.deepEqual(result.missing, ['doc-b'])
+  assert.deepEqual(sleeps, [300, 300], 'sleeps only between attempts')
+  assert.match(result.errors.at(-1), /verification failed after 3 attempt\(s\): 1\/2/)
+})
+
+await checkAsync('verifySeededDocuments treats listing failures and thrown errors as values', async () => {
+  const failed = await verifySeededDocuments({
+    documentIds: ['doc-a'],
+    attempts: 2,
+    sleep: async () => {},
+    listDocuments: async () => ({ ok: false, documents: [], total: 0, error: 'bank unavailable' }),
+  })
+  assert.equal(failed.ok, false)
+  assert.match(failed.errors.join(' '), /bank unavailable/)
+  assert.match(failed.errors.join(' '), /verification failed/)
+  const thrown = await verifySeededDocuments({
+    documentIds: ['doc-a'],
+    attempts: 1,
+    sleep: async () => {},
+    listDocuments: async () => { throw new Error('socket closed') },
+  })
+  assert.equal(thrown.ok, false)
+  assert.match(thrown.errors.join(' '), /socket closed/)
+  const missingLister = await verifySeededDocuments({ documentIds: ['doc-a'] })
+  assert.equal(missingLister.ok, false)
+  assert.match(missingLister.errors[0], /listDocuments must be a function/)
+})
+
+await checkAsync('verifySeededDocuments validates/dedupes ids and treats an empty set as a no-op', async () => {
+  const empty = await verifySeededDocuments({
+    documentIds: [],
+    listDocuments: async () => { throw new Error('must not list an empty set') },
+  })
+  assert.equal(empty.ok, true)
+  assert.equal(empty.checked, 0)
+  assert.equal(empty.attempts, 0)
+  const invalid = await verifySeededDocuments({
+    documentIds: ['doc-a', '', 'x'.repeat(201), 42],
+    listDocuments: async () => ({ ok: true, documents: [], total: 0 }),
+  })
+  assert.equal(invalid.ok, false)
+  assert.match(invalid.errors[0], /not valid bounded id strings/)
+  let calls = 0
+  const deduped = await verifySeededDocuments({
+    documentIds: ['doc-a', 'doc-a'],
+    listDocuments: async () => {
+      calls += 1
+      return { ok: true, documents: [{ id: 'doc-a' }], total: 1 }
+    },
+  })
+  assert.equal(deduped.ok, true)
+  assert.equal(deduped.checked, 1, 'duplicate ids are checked once')
+  assert.equal(calls, 1)
+})
+
+await checkAsync('verifySeededDocuments never echoes content or ids outside bounds', async () => {
+  const result = await verifySeededDocuments({
+    documentIds: ['doc-a'],
+    attempts: 1,
+    listDocuments: async () => ({
+      ok: true,
+      documents: [{ id: 'doc-a', content: 'SECRET CLAIM', preview: 'SECRET PREVIEW', tags: ['secret'] }],
+      total: 1,
+    }),
+  })
+  assert.equal(result.ok, true)
+  const serialized = JSON.stringify(result)
+  assert.equal(serialized.includes('SECRET'), false)
+  assert.equal(serialized.includes('preview'), false)
+})
+
+await checkAsync('runP3Protocol marks a publish unverified when read-back is missing', async () => {
+  const factsFile = writeOracle('readback-missing', mixedOracleFacts())
+  const { calls, retain } = captureRetain()
+  const report = await runP3Protocol({
+    factsPath: factsFile,
+    repo: repo.dir,
+    seedBank: 'p3-bank',
+    retain,
+    sleep: async () => {},
+    listDocuments: async () => ({ ok: true, documents: [], total: 0 }),
+  })
+  assert.ok(report.seed.checked === undefined || report.seed.checked === null)
+  assert.equal(report.seed.ok, false)
+  assert.equal(report.seed.verified, false)
+  assert.equal(report.seed.verify.ok, false)
+  assert.equal(report.seed.verify.found, 0)
+  assert.equal(report.seed.verify.attempts, 3)
+  assert.match(report.seed.error, /read-back verification failed/)
+  assert.ok(report.caveats.includes('seed-not-verified'))
+  assert.match(formatP3Report(report), /read-back verification FAILED/)
+  assert.equal(JSON.stringify(report).includes('ESM-only'), false)
+  assert.equal(calls.length, 1)
+})
+
+await checkAsync('the CLI --no-verify-seed publishes without a listing and warns', async () => {
+  const factsFile = writeOracle('cli-no-verify', mixedOracleFacts())
+  const outPath = join(scratch, 'reports', 'cli-no-verify.json')
+  const requests = []
+  const server = createServer((request, response) => {
+    requests.push({ method: request.method, url: request.url })
+    response.statusCode = 200
+    response.setHeader('content-type', 'application/json')
+    response.end(JSON.stringify({ operation_id: 'op-no-verify' }))
+  })
+  await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen))
+  const { port } = server.address()
+  try {
+    const result = await runCliAsync([
+      '--facts', factsFile,
+      '--repo', repo.dir,
+      '--seed-bank', 'p3-bank',
+      '--api-url', `http://127.0.0.1:${port}`,
+      '--no-verify-seed',
+      '--out', outPath,
+    ])
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(requests.length, 1, 'only the retain request is made')
+    assert.equal(requests[0].method, 'POST')
+    assert.match(result.stderr, /--no-verify-seed/)
+    const report = readJson(outPath)
+    assert.equal(report.seed.ok, true)
+    assert.equal(report.seed.verify, null)
+    assert.equal(report.seed.verified, false)
+    assert.ok(!report.caveats.includes('seed-not-verified'))
+  } finally {
+    await new Promise((resolveClose) => server.close(resolveClose))
+  }
 })
 
 // ---------------------------------------------------------------------------
@@ -966,10 +1204,18 @@ await checkAsync('the CLI publishes a raw A5 baseline through retainMemories', a
   const factsFile = writeOracle('cli-raw-seed', rawOracleFacts())
   const outPath = join(scratch, 'reports', 'cli-raw-seed.json')
   const requests = []
+  const expectedIds = rawDocumentIds(factsFile)
   const server = createServer((request, response) => {
     requests.push({ method: request.method, url: request.url })
     response.statusCode = 200
     response.setHeader('content-type', 'application/json')
+    if (request.method === 'GET' && /\/documents(?:\?|$)/.test(request.url)) {
+      response.end(JSON.stringify({
+        items: expectedIds.map((id) => ({ id })),
+        total: expectedIds.length,
+      }))
+      return
+    }
     response.end(JSON.stringify({ operation_id: 'op-raw-cli' }))
   })
   await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen))
@@ -988,12 +1234,15 @@ await checkAsync('the CLI publishes a raw A5 baseline through retainMemories', a
       outPath,
     ])
     assert.equal(result.status, 0, result.stderr)
-    assert.equal(requests.length, 1, 'one real retain request')
+    assert.equal(requests.length, 2, 'one retain request plus the read-back listing')
     assert.equal(requests[0].method, 'POST')
     assert.match(requests[0].url, /\/v1\/default\/banks\/A5-bank\/memories$/)
+    assert.equal(requests[1].method, 'GET')
+    assert.match(requests[1].url, /\/documents\?/)
     const report = readJson(outPath)
     assert.equal(report.mode, 'raw')
     assert.equal(report.seed.ok, true)
+    assert.equal(report.seed.verified, true)
     assert.equal(report.seed.count, 3)
     assert.match(result.stderr, /p3: warning: raw mode writes synthetic A5 baseline/)
     assert.equal(JSON.stringify(report).includes('[[fact:'), false)

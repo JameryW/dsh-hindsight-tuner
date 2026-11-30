@@ -626,6 +626,13 @@ fact. It is explicit-only and never runs on a turn:
   local registry/seed-state files only — they are not backend truth, there is
   no automatic pruning, and terminal facts still consume capacity until the
   registry is explicitly cleaned.
+- A P3 seed is now read back before it counts: both verified A4 and raw A5
+  publishes list the bank's document ids (bounded pages/retries) and only report
+  `published … read-back verified N/N` when every document id is listable;
+  otherwise the report sets `seed.ok:false`, adds `seed-not-verified` and the
+  command exits non-zero. `--no-verify-seed` records an explicit unverified
+  publish. Read-back proves metadata existence, not content, embeddings or
+  retrieval quality.
 - The bank is still ordinary memory: seeding is not evidence of benefit. The P3
   A4/A5 protocol in [eval/README.md](eval/README.md) explains how to build the
   oracle fact set, seed the A4 bank (dry-run first), prepare A5 from raw session

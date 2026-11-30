@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.40.0
+
+- **P3 post-seed verification** (`eval/seed-verify.mjs` new, `eval/p3.mjs`,
+  `test/p3.mjs`): the P3 harness reported "published N documents" from the
+  retain response alone, so an A4/A5 bank could be declared seeded while
+  documents were missing, dropped or not yet listable, invalidating an
+  experiment before any model run. v0.40 reads the bank back before a publish
+  counts as seeded:
+  - **Verifier.** `p3-seed-verify@1` lists the target bank through an injected
+    `listDocuments({limit,offset})`, collects ids across ≤5 pages × 200 per
+    attempt and retries ≤3 times with 300 ms backoff; every expected id must be
+    listed. The result carries `checked/found/missing/attempts/totalListed/
+    pages/errors`, sorts/bounds missing ids to 20, clips errors and never
+    throws. Only document ids are read (no content/preview/tags/claims); no
+    writes.
+  - **P3 integration.** After a successful non-dry seed (verified A4 and raw A5)
+    the report gains `seed.verify` (`null` when no seed/dry-run/`--no-verify-
+    seed`), `seed.verified`, and `seed.ok = publishOk && verify.ok`; a failed
+    read-back adds the `seed-not-verified` caveat, distinguishes publish vs
+    read-back errors and makes the CLI exit 1. Success prints
+    `seed: published … · read-back verified N/N`; `--no-verify-seed` records an
+    explicit unverified publish with a stderr warning; dry runs never list.
+    Verification makes read-only HTTP only when a real seed runs.
+  - **Tests/docs.** `test/p3.mjs` grows to 35 checks: all-ids-found paging,
+    missing-after-retries, list failure/thrown errors, duplicate/empty/invalid
+    ids, no-lister, no content echo, verified+raw read-back, protocol
+    publish-without-read-back (`seed-not-verified`), CLI `--no-verify-seed`,
+    and a live raw seed mock that serves both retain and listing. README/
+    eval README P3 docs, ARCHITECTURE §28 + 0.40 roadmap; version 0.40.0.
+  - **Honest limits.** A pass proves the bank's **document listing** returns the
+    reported ids — metadata existence, not content correctness, embeddings,
+    retrieval quality or P3 benefit. Eventual consistency is covered only by the
+    bounded retry window; listing failure or a bank beyond the page cap fails
+    rather than guesses. No writes, model calls or gate changes.
+
 ## 0.39.0
 
 - **Seed bookkeeping integrity** (`lib/facts/reporting.js`, `lib/facts/index.js`,
