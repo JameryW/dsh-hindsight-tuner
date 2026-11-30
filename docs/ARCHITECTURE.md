@@ -324,6 +324,7 @@ changing the memory backend.
 | 0.38 | evidence integrity: `trace-view-audit@1` cross-checks decision traces' `deliveredViewId`/session against governor `memory_view` journal rows; `eval/outcomes.mjs --journal` adds additive `viewIntegrity` coverage | compares two local record-only sources; match is not backend delivery proof; missing can mean journal disabled/rotated/unflushed, not tampering; bounded tail window; no ids/content; no gate change |
 | 0.39 | seed bookkeeping integrity: `summarizeSeedOrphans` reports orphaned/degraded seed-state entries after prune/status drift in tool stats, `facts stats`, `facts seed-status` and `status` | local seed-state observations, not bank truth; prune creates orphans; no automatic cleanup — reconcile tombstones/deletes; bounded IDs; no claims |
 | 0.40 | P3 post-seed verification: `p3-seed-verify@1` bounded read-back listing/retries, `seed.verify`/`seed.verified`, `seed-not-verified` caveat, `--no-verify-seed`; verified A4 and raw A5 seeds | proves document ids are listable (metadata existence), not content/embeddings/retrieval; retries bounded; publish success alone no longer counts as seeded; HTTP only when seeding; no model/gate change |
+| 0.41 | offline eval rehearsal: `eval/rehearsal.mjs` builds a throwaway git fixture + two tasks and runs the real `ab.mjs` pipeline with `eval/agents/mock.mjs`; validates rows/usage/report | proves harness plumbing only (no model/network/Hindsight): injection, traces, outcome joins, gates against a real agent remain untested; mock agent refuses unless explicitly enabled; scratch HOME/DSH_HOME |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1255,6 +1256,37 @@ start against a half-seeded bank and silently measure the wrong thing.
   a very large bank outside the page cap is reported as failure rather than
   guessed. The check adds no writes, no model calls and no gate; a verified
   seed remains a precondition for a clean P3 run, not evidence of benefit.
+
+## 29. v0.41 offline eval rehearsal
+
+Every P1/P2 harness layer could regress while unit tests and `--dry-run` stayed
+green, because a real run needs a model and user-prepared fixtures. v0.41 adds a
+real subprocess rehearsal that proves the plumbing without touching either.
+
+- **Fixture (`eval/rehearsal.mjs`).** Creates a scratch git repository, writes a
+  two-task set (categories `convention`/`no-memory`) whose deterministic check
+  only asks whether the mock agent's file exists, then invokes the real
+  `eval/ab.mjs` with `--no-isolate --repeats 1 --attempts 1 --arms A0
+  --agent-command "['node','eval/agents/mock.mjs']" --report … --json`. It sets
+  scratch `HOME`/`DSH_HOME` and a closed loopback `HINDSIGHT_API_URL`, uses no
+  network, and removes the scratch directory unless `--keep`.
+- **Mock agent (`eval/agents/mock.mjs`).** A deterministic subprocess that writes
+  one designated file (`EVAL_MOCK_FILE`, default `done.txt`) and prints a
+  Claude-shaped JSON result with token usage; it refuses to run unless
+  `EVAL_MOCK_AGENT=1`, so it cannot be picked accidentally in a real
+  experiment. It reads no prompt and executes no shell.
+- **Validation.** The rehearsal parses the generated report and requires exactly
+  the A0 arm, two tasks, two rows, zero failed rows, and captured agent token
+  usage before reporting success; JSON/human output contains counts only. Tests
+  cover default cleanup, `--keep`, CLI JSON/help/unknown options, and the mock
+  agent's refusal/write contract.
+- **Honest limits.** This proves task validation, cwd handling, prompt delivery,
+  agent subprocess spawn, deterministic check execution, token capture, report
+  rows and cleanup. It does **not** exercise Hindsight injection/recall (A0),
+  decision traces, outcome joins, P1/P2 gates against a real agent, rubric
+  scoring, or any memory benefit. A real P1/P2 run still needs prepared fixtures
+  and a real model; a green rehearsal is a harness sanity check, not
+  experimental evidence.
 
 The one-line summary: **Hindsight stores memory, the tuner governs memory,
 Budgeted View improves information per token, and real task A/B runs decide what

@@ -101,6 +101,22 @@ mixed journal (target bank + other banks + `eval-*` sessions/banks) through
 `summarizeTunerJournal({ bank })` and the real `scripts/verify-live.mjs --json`,
 and asserts that nothing resolves to `~/.dsh`.
 
+## Offline rehearsal (no model)
+
+`node eval/rehearsal.mjs [--json] [--keep]` runs the P1/P2 harness end-to-end
+without a model or network: it creates a throwaway git fixture and a two-task
+set, spawns `eval/ab.mjs` with a deterministic mock agent
+(`eval/agents/mock.mjs`), and validates the produced report (all rows passed,
+agent token usage captured, one A0 arm, two tasks). It proves the **plumbing** —
+task validation, cwd/worktree handling, prompt delivery, agent subprocess,
+deterministic check, token capture, report rows, cleanup — not memory benefit.
+Hindsight injection/recall (the rehearsal uses no-memory A0), decision traces,
+outcome joins and P1/P2 gates against a real agent are **not** exercised; those
+still need prepared fixtures and a real model. The mock agent refuses to run
+unless `EVAL_MOCK_AGENT=1`, writes only its designated file, and the rehearsal
+uses a scratch HOME/DSH_HOME and a closed loopback API URL so it cannot touch the
+user profile or a live daemon. `--keep` keeps the scratch report for inspection.
+
 ## Task file
 
 ```json

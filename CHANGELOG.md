@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.41.0
+
+- **Offline eval rehearsal** (`eval/rehearsal.mjs`, `eval/agents/mock.mjs`,
+  `test/rehearsal.mjs`): a real P1/P2 harness run needed a model and
+  user-prepared fixtures, so plumbing regressions (cwd handling, prompt
+  delivery, agent spawn, check execution, token capture, report rows, cleanup)
+  could survive unit tests and `--dry-run`. v0.41 adds a deterministic
+  end-to-end rehearsal:
+  - **Fixture + run.** `node eval/rehearsal.mjs [--json] [--keep]` creates a
+    scratch git repository and a two-task set whose check only asks whether the
+    mock agent's file exists, then runs the real `eval/ab.mjs` with
+    `--no-isolate --repeats 1 --attempts 1 --arms A0` and a mock
+    `--agent-command`. It validates the report (one A0 arm, two tasks, two rows,
+    zero failures, captured agent token usage) and prints counts only; scratch
+    `HOME`/`DSH_HOME` and a closed loopback API URL ensure no user-profile or
+    daemon contact, and the scratch directory is removed unless `--keep`.
+  - **Mock agent.** `eval/agents/mock.mjs` writes one designated file
+    (`EVAL_MOCK_FILE`, default `done.txt`) and prints a Claude-shaped JSON result
+    with usage; it refuses unless `EVAL_MOCK_AGENT=1`, reads no prompt and runs
+    no shell.
+  - **Tests/docs.** `test/rehearsal.mjs` (6 checks: default cleanup and two
+    passing rows, kept report/usage/row shape, CLI JSON exit 0, help/unknown
+    option contract, mock refusal without the env flag, mock write/usage
+    contract) joins npm test/CI. eval README rehearsal section, README eval
+    quick start, ARCHITECTURE §29 + 0.41 roadmap; version 0.41.0.
+  - **Honest limits.** The rehearsal proves harness wiring only. It does not
+    exercise Hindsight injection/recall (A0 no-memory), decision traces, outcome
+    joins, P1/P2 gates against a real agent, rubric scoring, or any memory
+    benefit; a real run still needs prepared fixtures and a model. A green
+    rehearsal is a sanity check, not experimental evidence.
+
 ## 0.40.0
 
 - **P3 post-seed verification** (`eval/seed-verify.mjs` new, `eval/p3.mjs`,

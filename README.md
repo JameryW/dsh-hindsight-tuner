@@ -709,11 +709,18 @@ whether the server separates embedding and operation-validator capabilities.
 A completeness check turns missing rows or overlapping attempts into an explicit
 inclusion warning in the report; a completed experiment exits 0 even when every
 task failed. The harness never calls a model itself — you point it at an agent
-command.
+command. `node eval/rehearsal.mjs` is the offline rehearsal: a throwaway git
+fixture plus a deterministic mock agent run the real `ab.mjs` pipeline and report
+rows, proving the wiring without a model; it does not exercise injection, traces,
+outcome joins or gates against a real agent.
 
 ```sh
 # offline proof that the tooling works (no network, no agents)
 node eval/selftest.mjs
+
+# offline end-to-end harness rehearsal: throwaway git fixture + mock agent,
+# still no network/model/Hindsight; validates rows/checks/report plumbing only
+node eval/rehearsal.mjs [--json] [--keep]
 
 # inspect the plan: tasks, arms, worktrees, bank actions — spawns nothing
 node eval/ab.mjs --tasks eval/tasks.example.json --arms A3,A0 --primary A3:A0 --dry-run
