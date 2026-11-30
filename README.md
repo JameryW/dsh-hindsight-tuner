@@ -7,7 +7,8 @@ It runs **standalone as a single plugin** — no external
 `@vectorize-io/hindsight-coding-agents` bundle is required — and also
 coexists seamlessly as an outer governance and diagnostic layer if that bundle
 is installed and enabled (`memoryLane: auto`, design rationale and evidence gates:
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)):
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); upgrade scope/evidence/limits:
+[docs/UPGRADE.md](docs/UPGRADE.md)):
 
 0. **Built-in standalone Hindsight engine (`memoryLane: auto`).** When
    `@vectorize-io/hindsight-coding-agents` is absent or disabled in the active

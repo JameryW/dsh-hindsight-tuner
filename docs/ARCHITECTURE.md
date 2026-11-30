@@ -1326,6 +1326,15 @@ guessing them.
   IDs are capped at 200 code points while the fact model allows 256. Context
   counts are exact-match aggregates and never include claims.
 
+## 31. Architecture upgrade record
+
+The engineering scope of this upgrade cycle (v0.16 → v0.42) is recorded in
+[docs/UPGRADE.md](UPGRADE.md): the completed layers and their tests, the explicit
+honest boundaries, the completion criteria, and the remaining user/production
+inputs (real P1/P2/P2R/P3 runs and a demand-gated v1.0 provider design). That
+document is the baseline to consult before adding further runtime complexity;
+code capability is not evidence that memory helps.
+
 The one-line summary: **Hindsight stores memory, the tuner governs memory,
 Budgeted View improves information per token, and real task A/B runs decide what
 is built next.**
