@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.46.1
+
+- **Randomized-assignment end-to-end verification** (`test/make-fixtures.mjs`):
+  after generating the sample fixture pack and proving the solver run, the test
+  now writes a `random-assignment@1` manifest for two no-memory arms and runs
+  the real `eval/ab.mjs --assignment`. It asserts five rows (one per task, not
+  one per task×arm), each row's arm matches the manifest, and the report carries
+  `assignment.assignedRuns:5`/`counterfactual:false`. No runtime behavior
+  changed; this closes the gap between the v0.46 planner unit test and a real
+  filtered harness run. Version 0.46.1.
+
 ## 0.46.0
 
 - **Randomized assignment planning (experimental P2R)** (`eval/assignment.mjs`,

@@ -18,13 +18,14 @@
  */
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { FIXTURES_SCHEMA, buildFixtures } from '../eval/make-fixtures.mjs'
 import { readTasks } from '../eval/ab.mjs'
+import { planAssignment } from '../eval/assignment.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const scratch = mkdtempSync(join(tmpdir(), 'dsh-make-fixtures-test-'))
@@ -139,6 +140,57 @@ check('generated fixtures run end-to-end through ab.mjs with a deterministic sol
   assert.equal(report.tasks.length, 5)
   assert.equal(report.rows.length, 5)
   assert.equal(report.rows.every((row) => row.passed === true), true, JSON.stringify(report.rows))
+})
+
+check('a randomized assignment runs exactly one arm per generated task through ab', () => {
+  const taskList = readTasks(join(pack, 'tasks.json'), { env: { DSH_EVAL_FIXTURE_ROOT: pack } })
+  const manifest = planAssignment({ tasks: taskList, arms: ['N1', 'N2'], seed: 5 })
+  const assignmentPath = join(scratch, 'assignment.json')
+  const armsPath = join(scratch, 'arms.json')
+  writeFileSync(assignmentPath, JSON.stringify(manifest) + '\n')
+  writeFileSync(armsPath, JSON.stringify([
+    { name: 'N1', env: { HINDSIGHT_AUTO_INJECT: 'none' } },
+    { name: 'N2', env: { HINDSIGHT_AUTO_INJECT: 'none' } },
+  ]) + '\n')
+  const reportPath = join(scratch, 'assignment-report.json')
+  const solver = join(ROOT, 'eval', 'agents', 'fixture-solver.mjs')
+  const run = spawnSync(process.execPath, [
+    join(ROOT, 'eval', 'ab.mjs'),
+    '--tasks', join(pack, 'tasks.json'),
+    '--arms', armsPath,
+    '--assignment', assignmentPath,
+    '--no-isolate',
+    '--repeats', '1',
+    '--attempts', '1',
+    '--agent-command', JSON.stringify([process.execPath, solver]),
+    '--report', reportPath,
+    '--json',
+  ], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    timeout: 120_000,
+    env: {
+      ...process.env,
+      DSH_EVAL_FIXTURE_ROOT: pack,
+      DSH_HOME: join(scratch, 'assign-dsh-home'),
+      HOME: join(scratch, 'assign-home'),
+      EVAL_FIXTURE_SOLVER: '1',
+      HINDSIGHT_API_URL: 'http://127.0.0.1:9',
+    },
+  })
+  assert.equal(run.status, 0, run.stderr)
+  const report = JSON.parse(readFileSync(reportPath, 'utf8'))
+  assert.equal(report.rows.length, 5)
+  assert.equal(report.runs.length, 5)
+  assert.equal(report.assignment.assignedRuns, 5)
+  assert.equal(report.assignment.counterfactual, false)
+  for (const task of report.tasks) {
+    const rows = report.rows.filter((row) => row.taskId === task.id)
+    assert.equal(rows.length, 1, `${task.id} runs once, not once per arm`)
+    const expected = manifest.assignments.find((entry) => entry.taskId === task.id).arm
+    assert.equal(rows[0].arm, expected)
+  }
+  assert.ok(report.rows.every((row) => row.passed === true))
 })
 
 check('no user-home or extra files are written outside the target', () => {
