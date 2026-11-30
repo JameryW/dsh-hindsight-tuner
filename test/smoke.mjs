@@ -3698,7 +3698,7 @@ try {
 
 // --- package contract -------------------------------------------------------
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-assert.equal(pkg.version, '0.46.1', 'version matches this release')
+assert.equal(pkg.version, '0.48.0', 'version matches this release')
 assert.ok(pkg.engines?.node?.includes('>=22'), 'declares a Node floor the tests can rely on')
 assert.equal(pkg.license, 'MIT')
 assert.ok(pkg.files.includes('docs'), 'docs ship with the bundle')
@@ -3716,6 +3716,8 @@ assert.ok(uiBundle.includes("ctx.slots.inject('main'"), 'browser bundle contribu
 assert.ok(uiBundle.includes("ctx.slots.inject('sidebar.panellist'"), 'browser bundle contributes the left-sidebar navigation row')
 assert.ok(uiBundle.includes("ctx.slots.inject('sidebar.right.pane.tab'"), 'browser bundle contributes the right-sidebar panel')
 assert.ok(uiBundle.includes('记忆系统'), 'browser bundle uses the unified display name')
+assert.ok(uiBundle.includes('记忆库汇总 · 跨会话，不随当前会话变化'), 'left overview is bank-wide summary, not session-bound')
+assert.ok(uiBundle.includes("host === 'left' ? null : h(InjectionCard, data)"), 'session-bound injection card is omitted from the left overview')
 assert.ok(uiBundle.includes('全局偏好库'), 'browser bundle exposes the global preference bank')
 assert.ok(uiBundle.includes('api/hindsight-tuner/page'), 'browser bundle previews page bodies through the read-only route')
 assert.ok(uiBundle.includes('React.useRef'), 'browser bundle guards page preview requests against races')

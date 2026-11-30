@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.48.0
+
+- **Left overview shows bank-wide summary, not session-bound detail**
+  (`lib/ui-client.js`, `test/smoke.mjs`, README): the `记忆系统` left-sidebar
+  overview previously rendered the same full dashboard as the conversation tab
+  and right pane, including the current session's injection-budget/runtime card
+  and composition/entities/memories cards. It now renders a deliberately
+  aggregate view — status, bank, growth, documents, operations, pages and
+  cross-session activity — under the label
+  `记忆库汇总 · 跨会话，不随当前会话变化`. The conversation tab and
+  right-sidebar pane keep the full dashboard (including session injection
+  budget/runtime). Smoke pins the new label and the omission of `InjectionCard`
+  from the left mount. **DSH must reload the page/client bundle to serve the new
+  browser half.** No host/API/record behavior change; no model/gate change.
+
+## 0.47.0
+
+- **Local installation verification** (`scripts/verify-live.mjs`,
+  `test/local-install.mjs`): a `link:` dependency can silently point at another
+  checkout or a stale copy while repo tests stay green. `verify-live.mjs` now
+  reports an `install` check:
+  - **Inspection.** `inspectLocalInstall()` reads the running DSH profile's
+    `package.json`, `node_modules` resolution and `dsh.profile.bundles`, then
+    compares the real path and installed version with this checkout. Divergent
+    links, stale versions and missing bundle entries are FAIL; a missing profile
+    is NOTE (the plugin may run from another profile).
+  - **Coverage.** `test/local-install.mjs` (6 checks: linked profile pass,
+    missing profile note, missing dependency, missing node_modules link,
+    divergent target fail, missing bundle fail, read-only inspection) joins npm
+    test/CI. README restart-verification docs describe the new check.
+  - **Local run-through evidence on this machine:** `verify-live.mjs --ui-url`
+    passes `ui`, `ui-live`, `install`, `config`, `server`, `health`, `bank`,
+    `stale`, `recall` and `tuner`; the plugin manager reports
+    `@jameryw/dsh-hindsight-tuner` 0.47.0 installed/enabled from this checkout;
+    live read-only tools (`hindsight_list_pages`, `hindsight_diagnose`) return
+    the seeded bank's pages/diagnostics.
+  - **Honest limits.** This checks the profile install and the live records, not
+    that a fresh process loaded every byte in memory; a running DSH may still
+    need a reload after a runtime code change. It does not prove memory benefit
+    or run P1/P2/P3.
+
 ## 0.46.1
 
 - **Randomized-assignment end-to-end verification** (`test/make-fixtures.mjs`):

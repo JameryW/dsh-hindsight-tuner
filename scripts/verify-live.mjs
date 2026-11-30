@@ -21,8 +21,9 @@
 // a running web GUI without credentials: 200/401/403/405 proves the host half is
 // loaded, 404 proves it is not.
 
-import { existsSync, readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { homedir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { readConfigFile, tunerState } from '../lib/config-file.js'
@@ -281,6 +282,101 @@ export function parseUiTarget(argv = process.argv.slice(2), env = process.env) {
   return { url: null, source: null }
 }
 
+/**
+ * Inspect whether the running DSH profile actually installs this checkout.
+ *
+ * A link: dependency can silently point at another checkout (or a copied
+ * package) while the repo tests stay green. This pure-ish inspector reads the
+ * profile package.json/node_modules and compares the real path and version with
+ * the checkout. It returns `{status:'pass'|'note'|'fail', detail}`; a missing
+ * profile is a note (the plugin can run from a profile that is not on disk).
+ *
+ * @param {{repoRoot?: string, env?: object}} [options]
+ */
+export function inspectLocalInstall({ repoRoot = REPO_ROOT, env = process.env } = {}) {
+  const home = env.DSH_HOME || join(homedir(), '.dsh')
+  const profileName = env.DSH_PROFILE || 'desktop'
+  const profileDir = env.DSH_PROFILE_DIR || join(home, 'profiles', profileName)
+  const manifestPath = join(profileDir, 'package.json')
+  const pluginName = '@jameryw/dsh-hindsight-tuner'
+  let expectedVersion
+  try {
+    expectedVersion = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')).version
+  } catch (error) {
+    return { status: 'fail', detail: `checkout package.json is not readable at ${repoRoot}: ${error.message}` }
+  }
+  if (!existsSync(manifestPath)) {
+    return {
+      status: 'note',
+      detail: `no DSH profile at ${profileDir} — install the plugin there to verify a local installation`,
+    }
+  }
+  let manifest
+  try {
+    manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  } catch (error) {
+    return { status: 'fail', detail: `${manifestPath} is not valid JSON: ${error.message}` }
+  }
+  const dep = manifest.dependencies && manifest.dependencies[pluginName]
+  if (typeof dep !== 'string' || dep.trim() === '') {
+    // The running profile may intentionally not include this plugin (another
+    // profile/checkout can load it). Only a declared-but-broken install fails.
+    return {
+      status: 'note',
+      detail: `${profileDir} does not declare ${pluginName}; no local installation to verify`,
+    }
+  }
+  const installedDir = join(profileDir, 'node_modules', ...pluginName.split('/'))
+  if (!existsSync(installedDir)) {
+    return { status: 'fail', detail: `${installedDir} is missing; run the profile package install` }
+  }
+  let installedManifest
+  try {
+    installedManifest = JSON.parse(readFileSync(join(installedDir, 'package.json'), 'utf8'))
+  } catch (error) {
+    return { status: 'fail', detail: `${installedDir}/package.json is not readable JSON: ${error.message}` }
+  }
+  let realRepo
+  let realInstalled
+  try {
+    realRepo = realpathSync(repoRoot)
+    realInstalled = realpathSync(installedDir)
+  } catch (error) {
+    return { status: 'fail', detail: `could not resolve install paths: ${error.message}` }
+  }
+  const bundles = Array.isArray(manifest.dsh?.profile?.bundles) ? manifest.dsh.profile.bundles : []
+  const bundled = bundles.includes(pluginName)
+  if (realInstalled !== realRepo) {
+    return {
+      status: 'fail',
+      detail: `${profileDir} resolves ${pluginName} to ${realInstalled}, not this checkout ${realRepo}`,
+    }
+  }
+  if (installedManifest.version !== expectedVersion) {
+    return {
+      status: 'fail',
+      detail: `${pluginName} installed v${installedManifest.version} but this checkout is v${expectedVersion}; reinstall the link`,
+    }
+  }
+  if (!bundled) {
+    return {
+      status: 'fail',
+      detail: `${profileDir} installs ${pluginName} but does not list it in dsh.profile.bundles`,
+    }
+  }
+  return {
+    status: 'pass',
+    detail:
+      `${profileDir} · ${pluginName} ${dep.trim()} -> this checkout · ` +
+      `v${expectedVersion} · listed in dsh.profile.bundles`,
+  }
+}
+
+function verifyLocalInstall() {
+  const result = inspectLocalInstall()
+  check('install', result.status, result.detail)
+}
+
 async function main() {
   const json = process.argv.includes('--json')
   const cwd = process.cwd()
@@ -301,6 +397,8 @@ async function main() {
     if (probe.state === 'registered') pass('ui-live', probe.detail)
     else fail('ui-live', probe.detail)
   }
+
+  verifyLocalInstall()
 
   let config = null
   const read = readConfigFile()

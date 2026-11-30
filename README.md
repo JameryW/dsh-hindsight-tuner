@@ -865,7 +865,12 @@ It resolves the effective server and bank for the current directory, calls
 `/health` and the bank's page tree, reads the integration journal to catch a
 stale process (or a `401` static-guide-only `inject_ok` with no real recall),
 and checks the tuner's own state and journal (`state.json` and `tuner.jsonl`) to
-confirm auto-tuning and `agent/pre-step` governance actually ran. An unseeded
+confirm auto-tuning and `agent/pre-step` governance actually ran. It also
+verifies **local installation**: the DSH profile's `link:`/`node_modules` entry
+must resolve to this checkout, the installed package version must match
+`package.json`, and the plugin must be listed in `dsh.profile.bundles`. A missing
+profile is a NOTE; a divergent link or stale version is a FAIL, because repo
+tests alone cannot notice that DSH is loading another copy. An unseeded
 bank is reported as NOTE rather than FAIL: the first page fetch 404s and the
 integration injects its static guide, which is the expected cold state before a
 session seeds the bank. A bank that answers but holds no pages is a NOTE too —
@@ -968,12 +973,17 @@ the next DSH restart; the profile keeps its own copy of the row config.
 
 - **记忆系统面板.** When DSH Web or the desktop client loads the plugin's
   browser half, it contributes a **记忆系统** conversation tab, a **记忆系统**
-  left-sidebar overview, and a matching right-sidebar panel. The dashboard is
-  read-only: daemon health, bank inventory, pending/failed operations, 24-hour
-  injection budget usage, memory composition, 7-day growth, recent written
-  documents, cross-session coverage, recent memories, entity and tag distribution,
-  operation latency and extracted-fact counts, local LLM/embedding/reranker
-  configuration, page freshness, and the last failure. Clicking a
+  left-sidebar overview, and a matching right-sidebar panel. The left overview
+  is deliberately **bank-wide summary**: daemon/bank health, growth, documents,
+  operations, pages and cross-session activity, with the label
+  `记忆库汇总 · 跨会话，不随当前会话变化`; it does **not** show the current
+  session's injection budget/runtime. The conversation tab and right-sidebar
+  panel keep the full read-only dashboard: daemon health, bank inventory,
+  pending/failed operations, 24-hour injection budget usage, memory composition,
+  7-day growth, recent written documents, cross-session coverage, recent
+  memories, entity and tag distribution, operation latency and extracted-fact
+  counts, local LLM/embedding/reranker configuration, page freshness, and the
+  last failure. Clicking a
   page row reads its current Markdown body inline through
   `/api/hindsight-tuner/page`. The panel refreshes every 15 seconds through the
   same-origin `/api/hindsight-tuner/snapshot` route, so the local daemon does not
