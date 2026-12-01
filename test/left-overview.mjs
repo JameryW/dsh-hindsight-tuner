@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 /**
- * Left-overview render tests (v0.49).
+ * Left-overview render tests (v0.50).
  *
  * The `MEMORY INSIGHTS` page is a dsh-context-style aggregate dashboard. These
  * checks execute the browser bundle in a VM with a tiny React-compatible hook
  * runtime, feed it a synthetic snapshot, and walk the returned element tree:
  *
- *   - the left mount renders the overview title, KPI band, 7-day chart,
- *     composition donut and cross-session cards;
+ *   - the left mount renders the overview title, version chip, KPI band beside
+ *     the 7-day chart, composition donut, ranked entity/tag/operation lists,
+ *     and a searchable session board;
+ *   - growth and document cards receive the snapshot itself, so a non-empty
+ *     series is not rendered as empty;
  *   - it never renders the current session's injection card/runtime;
  *   - the conversation mount still renders the full dashboard with that card.
  *
@@ -38,16 +41,24 @@ const snapshot = {
   },
   pages: { count: 2, folderCount: 1, staleCount: 0, freshCount: 2, rows: [] },
   documents: {
-    rows: [],
-    totals: { sessions: 1, documents: 2 },
-    sessions: [{ id: 'session-aaaaaaaaaaaaaaaaaaaaaaaa', documents: 2, lastAt: new Date().toISOString() }],
+    rows: [{ id: 'doc-1', source: 'chat', label: 'note', updatedAt: '2026-11-25T00:00:00.000Z', textLength: 12, memoryUnits: 1, sessionId: 'session-aaaaaaaaaaaaaaaaaaaaaaaa' }],
+    totals: { sessions: 2, documents: 6 },
+    sessions: [
+      { id: 'session-aaaaaaaaaaaaaaaaaaaaaaaa', documents: 5, lastAt: '2026-11-25T00:00:00.000Z' },
+      { id: 'session-bbbbbbbbbbbbbbbbbbbbbbbb', documents: 1, lastAt: '2026-11-20T00:00:00.000Z' },
+    ],
   },
   growth: { ok: true, rows: [{ at: '2026-11-25T00:00:00Z', total: 1, observation: 0, experience: 1, world: 0 }] },
-  operations: { ok: true, rows: [], averageDurationMs: null, durationSamples: 0 },
+  operations: {
+    ok: true,
+    rows: [{ id: 'op-1', taskType: 'retain', status: 'completed', updatedAt: '2026-11-25T00:00:00.000Z' }],
+    averageDurationMs: null,
+    durationSamples: 0,
+  },
   server: { health: { ok: true, latencyMs: 3 }, mode: 'daemon', apiUrl: 'http://127.0.0.1:9077' },
   memories: { ok: true, total: 0, rows: [] },
-  entities: { rows: [] },
-  tags: { rows: [] },
+  entities: { ok: true, total: 1, rows: [{ id: 'e1', name: 'tuner', mentions: 4, lastSeen: '2026-11-25T00:00:00.000Z' }] },
+  tags: { ok: true, total: 1, rows: [{ tag: 'harness:dsh', count: 3 }] },
   injection: { history: {}, budgetTiers: null, autoInject: 'recall', maxInjectTokens: 2400 },
   runtime: { session: { turns: 2, lastTokens: 10, capped: 0 } },
 }
@@ -161,6 +172,7 @@ function collectText(react, element) {
     if (typeof node === 'string' || typeof node === 'number') { texts.push(String(node)); return }
     if (Array.isArray(node)) { for (const child of node) visit(child); return }
     if (typeof node === 'object' && 'type' in node) {
+      if (typeof node.props?.placeholder === 'string') texts.push(node.props.placeholder)
       if (typeof node.type === 'function') visit(node.type({ ...(node.props ?? {}), children: node.children }))
       else for (const child of node.children ?? []) visit(child)
     }
@@ -179,9 +191,11 @@ async function check(name, body) {
 
 await check('left mount renders the MEMORY INSIGHTS overview', async () => {
   const text = collectText(harness.react, await harness.render(harness.mount('main', 'memory-system')))
-  for (const expected of ['MEMORY INSIGHTS', '记忆系统总览', '记忆节点', '活跃会话', '7 日增长', '记忆构成', '跨会话记忆']) {
+  for (const expected of ['MEMORY INSIGHTS', '记忆系统总览', 'v0.50.0', '记忆节点', '活跃会话', '7 日新增', '记忆构成', '实体', 'tuner', '标签', 'DSH 运行时', '操作类型', '留存', '搜索会话', '最近活跃', '文档数', '跨会话记忆', '会话 · note']) {
     assert.ok(text.includes(expected), `left overview must render ${expected}`)
   }
+  assert.ok(!text.includes('暂无新增记忆'), 'growth chart must receive the snapshot, not a wrapper')
+  assert.ok(text.includes('点击某天，只看当天有写入的会话'), 'left chart can filter the session board')
 })
 
 await check('left mount omits session-bound injection/runtime', async () => {

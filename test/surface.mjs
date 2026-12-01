@@ -106,10 +106,10 @@ const statsBody = {
   last_consolidated_at: '2026-11-01T00:00:00.000Z',
 }
 
-// Twelve distinct sessions inside the document window, while the bank itself
-// reports twenty documents: a card that sums the eight visible session rows
-// cannot pass the totals assertions below.
-const documentItems = Array.from({ length: 12 }, (_, index) => {
+// Thirty distinct sessions inside the document window, while the bank itself
+// reports forty documents. Visible session rows stay capped at 24, so a card
+// that sums those rows still cannot pass as the bank total.
+const documentItems = Array.from({ length: 30 }, (_, index) => {
   const sessionId = `session-${String(index + 1).padStart(2, '0')}`
   return {
     id: `doc:${sessionId}:${index}`,
@@ -122,7 +122,7 @@ const documentItems = Array.from({ length: 12 }, (_, index) => {
 })
 
 const documentsBody = {
-  total: 20,
+  total: 40,
   items: documentItems,
 }
 
@@ -280,9 +280,9 @@ assert.equal(staleRow.lastRefreshFailedAt, '2026-11-02T00:00:00.000Z')
 // --- document/session totals -------------------------------------------------
 assert.equal(snapshot.documents.ok, true)
 assert.equal(snapshot.documents.rows.length, 8, 'document rows stay capped')
-assert.equal(snapshot.documents.sessions.length, 8, 'session rows stay capped')
-assert.equal(snapshot.documents.totals.sessions, 12, 'totals count every session in the window, not the eight rows')
-assert.equal(snapshot.documents.totals.documents, 20, 'totals use the API total, not the truncated rows')
+assert.equal(snapshot.documents.sessions.length, 24, 'session rows stay capped')
+assert.equal(snapshot.documents.totals.sessions, 30, 'totals count every session in the window, not the visible rows')
+assert.equal(snapshot.documents.totals.documents, 40, 'totals use the API total, not the truncated rows')
 const visibleRowSum = snapshot.documents.sessions.reduce((sum, session) => sum + session.documents, 0)
 assert.ok(visibleRowSum < snapshot.documents.totals.documents, 'the truncated row sum can no longer pose as the bank total')
 

@@ -975,11 +975,14 @@ the next DSH restart; the profile keeps its own copy of the row config.
   browser half, it contributes a **记忆系统** conversation tab, a **记忆系统**
   left-sidebar overview, and a matching right-sidebar panel. The left overview
   follows the **Context Insights** page design of `dsh-context`: a `MEMORY
-  INSIGHTS` header, a six-tile bank-wide KPI band (nodes, documents, active
-  sessions, pages, consolidation queue, failed operations), a 7-day growth
-  chart, a composition donut, three compact ledgers (recent documents, pages,
-  operations) and cross-session memory cards. It is deliberately **bank-wide**
-  and does **not** show the current session's injection budget/runtime. The
+  INSIGHTS` header with a `v0.50.0` client chip, a six-tile bank-wide KPI band
+  (nodes, documents, active sessions, pages, consolidation queue, failed
+  operations) beside a 7-day growth chart, a composition donut, ranked entity /
+  tag / operation-type bars, recent documents, clickable pages, and
+  cross-session cards. Clicking a chart day filters those cards to sessions
+  written that local day; the board can also be searched and sorted by recency
+  or document count. It is deliberately **bank-wide** and does **not** show the
+  current session's injection budget/runtime. The
   conversation tab and right-sidebar panel keep the full read-only dashboard:
   daemon health, bank inventory, pending/failed operations, 24-hour injection
   budget usage, memory composition, 7-day growth, recent written documents,

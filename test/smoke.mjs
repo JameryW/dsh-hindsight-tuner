@@ -3698,7 +3698,7 @@ try {
 
 // --- package contract -------------------------------------------------------
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-assert.equal(pkg.version, '0.49.0', 'version matches this release')
+assert.equal(pkg.version, '0.50.0', 'version matches this release')
 assert.ok(pkg.engines?.node?.includes('>=22'), 'declares a Node floor the tests can rely on')
 assert.equal(pkg.license, 'MIT')
 assert.ok(pkg.files.includes('docs'), 'docs ship with the bundle')
@@ -3718,6 +3718,8 @@ assert.ok(uiBundle.includes("ctx.slots.inject('sidebar.right.pane.tab'"), 'brows
 assert.ok(uiBundle.includes('记忆系统'), 'browser bundle uses the unified display name')
 assert.ok(uiBundle.includes('MEMORY INSIGHTS'), 'left overview is a dsh-context-style insights page')
 assert.ok(uiBundle.includes('记忆系统总览'), 'left overview has the explicit overview title')
+assert.ok(uiBundle.includes('搜索会话'), 'left overview can search the session board')
+assert.ok(uiBundle.includes("const UI_VERSION = '0.50.0'"), 'left overview exposes the client version chip')
 const leftStart = uiBundle.indexOf('function LeftOverview')
 const leftEnd = uiBundle.indexOf('function makePanel', leftStart)
 assert.ok(leftStart >= 0 && leftEnd > leftStart, 'left overview component is present')

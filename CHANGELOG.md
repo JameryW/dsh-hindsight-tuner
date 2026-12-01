@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.50.0
+
+- **Left overview matches more of the Context Insights page**
+  (`lib/ui-client.js`, `lib/dashboard.js`, `test/left-overview.mjs`,
+  `test/surface.mjs`, `test/smoke.mjs`, README): the `记忆系统` left page now
+  places the six KPI tiles beside the 7-day chart, and clicking a day filters
+  the session board to sessions written that local day. Entity, tag and
+  operation-type lists use proportional bars. Session cards show a document
+  share ring and can be searched or sorted by recency / document count. The
+  header shows `v0.50.0`, and a re-executed client bundle refreshes its
+  stylesheet instead of keeping the first `<style>` tag. Growth and recent
+  documents now receive the snapshot directly — the previous wrapper hid a
+  non-empty series behind "暂无新增记忆". The session window cap rises from 8
+  to 24; totals are still counted before the slice. The page stays bank-wide
+  and still omits `InjectionCard`. Reload DSH to see the new client bundle.
+
 ## 0.49.0
 
 - **Left overview redesigned after `dsh-context` Context Insights**
