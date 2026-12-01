@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.53.0
+
+- **Left overview explains failed operations**
+  (`lib/dashboard.js`, `lib/ui-client.js`, `test/left-overview.mjs`,
+  `test/surface.mjs`, `test/smoke.mjs`, README): the snapshot also reads
+  `/operations?limit=100&status=failed` and keeps that window separate from the
+  recent operation list. The `记忆系统` page groups those failures by task and
+  stage (for example 心智模型 · 撤回) and shows a short reason such as
+  `超时 300 秒`, without the daemon's raise-the-limit advice. The client chip
+  is `v0.53.0`.
+
 ## 0.52.0
 
 - **Left overview ranks real source and status counts**

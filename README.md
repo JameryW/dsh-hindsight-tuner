@@ -975,11 +975,12 @@ the next DSH restart; the profile keeps its own copy of the row config.
   browser half, it contributes a **记忆系统** conversation tab, a **记忆系统**
   left-sidebar overview, and a matching right-sidebar panel. The left overview
   follows the **Context Insights** page design of `dsh-context`: a `MEMORY
-  INSIGHTS` header with a `v0.52.0` client chip, a six-tile bank-wide KPI band
+  INSIGHTS` header with a `v0.53.0` client chip, a six-tile bank-wide KPI band
   (nodes, documents, active sessions, pages, consolidation queue, failed
   operations) beside a 7-day growth chart, an 8-week activity heatmap, memory
   and link-type donuts, ranked entity / tag / operation-status / document-source
-  bars, recent documents, clickable pages, and cross-session cards that include
+  bars, a grouped failure-reason list, recent documents, clickable pages, and
+  cross-session cards that include
   memory units. Clicking a chart day or
   a heatmap cell filters those cards to sessions written that local day; the
   board can also be searched and sorted by recency or document count. It is
