@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Left-overview render tests (v0.50).
+ * Left-overview render tests (v0.51).
  *
  * The `MEMORY INSIGHTS` page is a dsh-context-style aggregate dashboard. These
  * checks execute the browser bundle in a VM with a tiny React-compatible hook
@@ -37,7 +37,7 @@ const snapshot = {
     pendingConsolidation: 1,
     failedOperations: 0,
     factTypes: { world: 2, experience: 1, observation: 3 },
-    linkTypes: { entity: 2 },
+    linkTypes: { entity: 2, semantic: 4 },
   },
   pages: { count: 2, folderCount: 1, staleCount: 0, freshCount: 2, rows: [] },
   documents: {
@@ -48,7 +48,18 @@ const snapshot = {
       { id: 'session-bbbbbbbbbbbbbbbbbbbbbbbb', documents: 1, lastAt: '2026-11-20T00:00:00.000Z' },
     ],
   },
-  growth: { ok: true, rows: [{ at: '2026-11-25T00:00:00Z', total: 1, observation: 0, experience: 1, world: 0 }] },
+  growth: {
+    ok: true,
+    rows: [{ at: '2026-11-25T00:00:00Z', total: 1, observation: 0, experience: 1, world: 0 }],
+    heatmap: {
+      ok: true,
+      period: '90d',
+      rows: [
+        { at: '2026-11-25T00:00:00Z', total: 1, observation: 0, experience: 1, world: 0 },
+        { at: '2026-11-29T00:00:00Z', total: 4, observation: 1, experience: 2, world: 1 },
+      ],
+    },
+  },
   operations: {
     ok: true,
     rows: [{ id: 'op-1', taskType: 'retain', status: 'completed', updatedAt: '2026-11-25T00:00:00.000Z' }],
@@ -191,7 +202,7 @@ async function check(name, body) {
 
 await check('left mount renders the MEMORY INSIGHTS overview', async () => {
   const text = collectText(harness.react, await harness.render(harness.mount('main', 'memory-system')))
-  for (const expected of ['MEMORY INSIGHTS', '记忆系统总览', 'v0.50.0', '记忆节点', '活跃会话', '7 日新增', '记忆构成', '实体', 'tuner', '标签', 'DSH 运行时', '操作类型', '留存', '搜索会话', '最近活跃', '文档数', '跨会话记忆', '会话 · note']) {
+  for (const expected of ['MEMORY INSIGHTS', '记忆系统总览', 'v0.51.0', '记忆节点', '活跃会话', '7 日新增', '活跃度', '最近 8 周', '周一', '共 5 条', '记忆构成', '链接构成', '语义', '实体', 'tuner', '标签', 'DSH 运行时', '操作类型', '留存', '搜索会话', '最近活跃', '文档数', '跨会话记忆', '会话 · note']) {
     assert.ok(text.includes(expected), `left overview must render ${expected}`)
   }
   assert.ok(!text.includes('暂无新增记忆'), 'growth chart must receive the snapshot, not a wrapper')

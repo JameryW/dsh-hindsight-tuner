@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.51.0
+
+- **Left overview adds an 8-week heatmap and a link donut**
+  (`lib/dashboard.js`, `lib/ui-client.js`, `test/left-overview.mjs`,
+  `test/surface.mjs`, `test/smoke.mjs`, README): the snapshot now also reads
+  `/stats/memories-timeseries?period=90d` and keeps it separate from the 7-day
+  chart. The `记忆系统` page renders the last 8 weeks as a clickable activity
+  grid (same day filter as the chart) and a link-type donut (实体 / 语义 / 时间 /
+  因果). The client chip is `v0.51.0`. Reload DSH to see the new browser half.
+
 ## 0.50.0
 
 - **Left overview matches more of the Context Insights page**

@@ -144,6 +144,14 @@ const growthBody = {
   buckets: [{ time: '2026-11-01T00:00:00.000Z', world: 1, experience: 2, observation: 3 }],
 }
 
+const heatmapBody = {
+  period: '90d',
+  buckets: [
+    { time: '2026-10-01T00:00:00.000Z', world: 1, experience: 0, observation: 0 },
+    { time: '2026-11-01T00:00:00.000Z', world: 0, experience: 2, observation: 0 },
+  ],
+}
+
 const memoriesBody = {
   total: 3,
   items: [
@@ -194,7 +202,7 @@ const mock = createServer((req, res) => {
       json(res, 200, documentsBody)
       return
     case '/stats/memories-timeseries':
-      json(res, 200, growthBody)
+      json(res, 200, url.searchParams.get('period') === '90d' ? heatmapBody : growthBody)
       return
     case '/memories/list':
       json(res, 200, memoriesBody)
@@ -283,6 +291,11 @@ assert.equal(snapshot.documents.rows.length, 8, 'document rows stay capped')
 assert.equal(snapshot.documents.sessions.length, 24, 'session rows stay capped')
 assert.equal(snapshot.documents.totals.sessions, 30, 'totals count every session in the window, not the visible rows')
 assert.equal(snapshot.documents.totals.documents, 40, 'totals use the API total, not the truncated rows')
+assert.equal(snapshot.growth.period, '7d', 'the chart stays on the 7-day series')
+assert.equal(snapshot.growth.rows.length, 1, 'the 7-day series is not replaced by the heatmap')
+assert.equal(snapshot.growth.heatmap.period, '90d', 'the heatmap reads the 90-day series')
+assert.equal(snapshot.growth.heatmap.rows.length, 2, 'heatmap buckets stay separate from the chart')
+assert.equal(snapshot.growth.heatmap.rows[1].total, 2, 'heatmap totals sum the fact types')
 const visibleRowSum = snapshot.documents.sessions.reduce((sum, session) => sum + session.documents, 0)
 assert.ok(visibleRowSum < snapshot.documents.totals.documents, 'the truncated row sum can no longer pose as the bank total')
 
