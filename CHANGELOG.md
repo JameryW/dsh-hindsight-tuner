@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.54.0
+
+- **Left overview opens with a reading**
+  (`lib/ui-client.js`, `test/left-overview.mjs`, `test/smoke.mjs`, README):
+  the `记忆系统` page now leads with up to three sentences drawn from data
+  already on the page: the busiest day in the last 8 weeks, the largest
+  failure group, and the most common document source. The conversation tab
+  does not show this reading. The client chip is `v0.54.0`.
+
 ## 0.53.0
 
 - **Left overview explains failed operations**
