@@ -35,7 +35,8 @@ const snapshot = {
     observations: 3,
     documents: 4,
     pendingConsolidation: 1,
-    failedOperations: 0,
+    failedOperations: 3,
+    operationsByStatus: { completed: 8, failed: 3, cancelled: 1 },
     factTypes: { world: 2, experience: 1, observation: 3 },
     linkTypes: { entity: 2, semantic: 4 },
   },
@@ -43,9 +44,10 @@ const snapshot = {
   documents: {
     rows: [{ id: 'doc-1', source: 'chat', label: 'note', updatedAt: '2026-11-25T00:00:00.000Z', textLength: 12, memoryUnits: 1, sessionId: 'session-aaaaaaaaaaaaaaaaaaaaaaaa' }],
     totals: { sessions: 2, documents: 6 },
+    sources: [{ source: 'chat', count: 5 }, { source: null, count: 2 }],
     sessions: [
-      { id: 'session-aaaaaaaaaaaaaaaaaaaaaaaa', documents: 5, lastAt: '2026-11-25T00:00:00.000Z' },
-      { id: 'session-bbbbbbbbbbbbbbbbbbbbbbbb', documents: 1, lastAt: '2026-11-20T00:00:00.000Z' },
+      { id: 'session-aaaaaaaaaaaaaaaaaaaaaaaa', documents: 5, memoryUnits: 9, lastAt: '2026-11-25T00:00:00.000Z' },
+      { id: 'session-bbbbbbbbbbbbbbbbbbbbbbbb', documents: 1, memoryUnits: 1, lastAt: '2026-11-20T00:00:00.000Z' },
     ],
   },
   growth: {
@@ -202,7 +204,7 @@ async function check(name, body) {
 
 await check('left mount renders the MEMORY INSIGHTS overview', async () => {
   const text = collectText(harness.react, await harness.render(harness.mount('main', 'memory-system')))
-  for (const expected of ['MEMORY INSIGHTS', '记忆系统总览', 'v0.51.0', '记忆节点', '活跃会话', '7 日新增', '活跃度', '最近 8 周', '周一', '共 5 条', '记忆构成', '链接构成', '语义', '实体', 'tuner', '标签', 'DSH 运行时', '操作类型', '留存', '搜索会话', '最近活跃', '文档数', '跨会话记忆', '会话 · note']) {
+  for (const expected of ['MEMORY INSIGHTS', '记忆系统总览', 'v0.52.0', '记忆节点', '活跃会话', '7 日新增', '活跃度', '最近 8 周', '周一', '共 5 条', '记忆构成', '链接构成', '语义', '实体', 'tuner', '标签', 'DSH 运行时', '操作状态', '失败', '已取消', '文档来源', '未标注', '记忆单元', '搜索会话', '最近活跃', '文档数', '跨会话记忆', '会话 · note']) {
     assert.ok(text.includes(expected), `left overview must render ${expected}`)
   }
   assert.ok(!text.includes('暂无新增记忆'), 'growth chart must receive the snapshot, not a wrapper')

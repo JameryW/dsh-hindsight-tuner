@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.52.0
+
+- **Left overview ranks real source and status counts**
+  (`lib/dashboard.js`, `lib/ui-client.js`, `test/left-overview.mjs`,
+  `test/surface.mjs`, `test/smoke.mjs`, README): document sources are counted
+  across the loaded window, not the eight visible rows, and operation status
+  uses the bank totals (已完成 / 失败 / 已取消) instead of the latest task
+  types. Session cards show memory units. Heatmap tooltips include the
+  observation / experience / world split. The client chip is `v0.52.0`.
+
 ## 0.51.0
 
 - **Left overview adds an 8-week heatmap and a link donut**
