@@ -1,0 +1,199 @@
+#!/usr/bin/env node
+/**
+ * Left-overview render tests (v0.49).
+ *
+ * The `MEMORY INSIGHTS` page is a dsh-context-style aggregate dashboard. These
+ * checks execute the browser bundle in a VM with a tiny React-compatible hook
+ * runtime, feed it a synthetic snapshot, and walk the returned element tree:
+ *
+ *   - the left mount renders the overview title, KPI band, 7-day chart,
+ *     composition donut and cross-session cards;
+ *   - it never renders the current session's injection card/runtime;
+ *   - the conversation mount still renders the full dashboard with that card.
+ *
+ * No DOM, network, or real React; run: `node test/left-overview.mjs`.
+ */
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import vm from 'node:vm'
+import { fileURLToPath } from 'node:url'
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+const source = readFileSync(join(ROOT, 'lib', 'ui-client.js'), 'utf8')
+
+const snapshot = {
+  ok: true,
+  generatedAt: new Date().toISOString(),
+  bank: {
+    id: 'test-bank',
+    project: 'p',
+    nodes: 12,
+    observations: 3,
+    documents: 4,
+    pendingConsolidation: 1,
+    failedOperations: 0,
+    factTypes: { world: 2, experience: 1, observation: 3 },
+    linkTypes: { entity: 2 },
+  },
+  pages: { count: 2, folderCount: 1, staleCount: 0, freshCount: 2, rows: [] },
+  documents: {
+    rows: [],
+    totals: { sessions: 1, documents: 2 },
+    sessions: [{ id: 'session-aaaaaaaaaaaaaaaaaaaaaaaa', documents: 2, lastAt: new Date().toISOString() }],
+  },
+  growth: { ok: true, rows: [{ at: '2026-11-25T00:00:00Z', total: 1, observation: 0, experience: 1, world: 0 }] },
+  operations: { ok: true, rows: [], averageDurationMs: null, durationSamples: 0 },
+  server: { health: { ok: true, latencyMs: 3 }, mode: 'daemon', apiUrl: 'http://127.0.0.1:9077' },
+  memories: { ok: true, total: 0, rows: [] },
+  entities: { rows: [] },
+  tags: { rows: [] },
+  injection: { history: {}, budgetTiers: null, autoInject: 'recall', maxInjectTokens: 2400 },
+  runtime: { session: { turns: 2, lastTokens: 10, capped: 0 } },
+}
+
+function createRenderHarness() {
+  let hookIndex = 0
+  let dirty = false
+  const hooks = []
+  let effects = []
+  const sameDeps = (left, right) => Boolean(left && right && left.length === right.length && left.every((value, index) => Object.is(value, right[index])))
+  const react = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? null, children: children.flat() }),
+    memo: (component) => component,
+    Fragment: Symbol.for('react.fragment'),
+    useState(initial) {
+      const index = hookIndex++
+      if (!(index in hooks)) hooks[index] = typeof initial === 'function' ? initial() : initial
+      return [hooks[index], (value) => { hooks[index] = value; dirty = true }]
+    },
+    useRef(initial) {
+      const index = hookIndex++
+      if (!(index in hooks)) hooks[index] = { current: initial ?? null }
+      return hooks[index]
+    },
+    useMemo(factory, deps) {
+      const index = hookIndex++
+      const previous = hooks[index]
+      if (!previous || !sameDeps(previous.deps, deps)) hooks[index] = { deps, value: factory() }
+      return hooks[index].value
+    },
+    useCallback(callback) { hookIndex += 1; return callback },
+    useEffect(fn, deps) {
+      const index = hookIndex++
+      const previous = hooks[index]
+      if (!previous || !sameDeps(previous.deps, deps)) {
+        hooks[index] = { deps, fn }
+        effects.push(fn)
+      }
+    },
+  }
+  const sandbox = {
+    window: { __ModuleLoader__: { load: (entry) => { sandbox.entry = entry } } },
+    document: {
+      getElementById: () => ({ id: 'style' }),
+      createElement: () => ({ id: '' }),
+      head: { appendChild: () => {} },
+      visibilityState: 'visible',
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    fetch: async () => ({ ok: true, status: 200, json: async () => snapshot }),
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    URL,
+    URLSearchParams,
+    console,
+    Date,
+    JSON,
+    Math,
+    Promise,
+  }
+  vm.runInNewContext(source, sandbox, { filename: 'lib/ui-client.js' })
+  const registrations = []
+  const ctx = {
+    slots: {
+      inject(name, factory) { return factory() },
+      register(descriptor, component) {
+        registrations.push({ slot: descriptor.name, key: descriptor.key ?? descriptor.id, component })
+        return () => {}
+      },
+    },
+    effect(factory) { return factory() },
+    inject(deps, factory) { return factory(ctx) },
+    sidebarRightTabs: { register: () => () => {} },
+  }
+  sandbox.entry.factory(() => react).apply(ctx)
+
+  function mount(slot, key) {
+    const entry = registrations.find((item) => item.slot === slot && item.key === key)
+    assert.ok(entry, `${slot}/${key} must be registered`)
+    return entry.component
+  }
+
+  async function render(component, props = {}) {
+    hookIndex = 0
+    effects = []
+    dirty = false
+    let element = component(props)
+    for (const effect of effects) effect()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    hookIndex = 0
+    effects = []
+    element = component(props)
+    for (const effect of effects) effect()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    hookIndex = 0
+    effects = []
+    return component(props)
+  }
+
+  return { mount, render, react }
+}
+
+function collectText(react, element) {
+  const texts = []
+  const visit = (node) => {
+    if (node === null || node === undefined || typeof node === 'boolean') return
+    if (typeof node === 'string' || typeof node === 'number') { texts.push(String(node)); return }
+    if (Array.isArray(node)) { for (const child of node) visit(child); return }
+    if (typeof node === 'object' && 'type' in node) {
+      if (typeof node.type === 'function') visit(node.type({ ...(node.props ?? {}), children: node.children }))
+      else for (const child of node.children ?? []) visit(child)
+    }
+  }
+  visit(element)
+  return texts.join(' | ')
+}
+
+const harness = createRenderHarness()
+const checks = []
+async function check(name, body) {
+  await body()
+  checks.push(name)
+  console.log(`ok   ${name}`)
+}
+
+await check('left mount renders the MEMORY INSIGHTS overview', async () => {
+  const text = collectText(harness.react, await harness.render(harness.mount('main', 'memory-system')))
+  for (const expected of ['MEMORY INSIGHTS', '记忆系统总览', '记忆节点', '活跃会话', '7 日增长', '记忆构成', '跨会话记忆']) {
+    assert.ok(text.includes(expected), `left overview must render ${expected}`)
+  }
+})
+
+await check('left mount omits session-bound injection/runtime', async () => {
+  const text = collectText(harness.react, await harness.render(harness.mount('main', 'memory-system')))
+  assert.ok(!text.includes('当前会话'), 'left overview must not render the current-session block')
+  assert.ok(!text.includes('注入预算'), 'left overview must not render the injection budget card')
+})
+
+await check('conversation mount keeps the full dashboard', async () => {
+  const text = collectText(harness.react, await harness.render(harness.mount('conversation.view', 'hindsight-tuner')))
+  assert.ok(text.includes('注入预算'), 'conversation view must keep the injection budget card')
+  assert.ok(text.includes('当前会话'), 'conversation view must keep the current-session block')
+})
+
+console.log(`\nleft overview: ${checks.length} checks passed`)

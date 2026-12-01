@@ -974,16 +974,18 @@ the next DSH restart; the profile keeps its own copy of the row config.
 - **记忆系统面板.** When DSH Web or the desktop client loads the plugin's
   browser half, it contributes a **记忆系统** conversation tab, a **记忆系统**
   left-sidebar overview, and a matching right-sidebar panel. The left overview
-  is deliberately **bank-wide summary**: daemon/bank health, growth, documents,
-  operations, pages and cross-session activity, with the label
-  `记忆库汇总 · 跨会话，不随当前会话变化`; it does **not** show the current
-  session's injection budget/runtime. The conversation tab and right-sidebar
-  panel keep the full read-only dashboard: daemon health, bank inventory,
-  pending/failed operations, 24-hour injection budget usage, memory composition,
-  7-day growth, recent written documents, cross-session coverage, recent
-  memories, entity and tag distribution, operation latency and extracted-fact
-  counts, local LLM/embedding/reranker configuration, page freshness, and the
-  last failure. Clicking a
+  follows the **Context Insights** page design of `dsh-context`: a `MEMORY
+  INSIGHTS` header, a six-tile bank-wide KPI band (nodes, documents, active
+  sessions, pages, consolidation queue, failed operations), a 7-day growth
+  chart, a composition donut, three compact ledgers (recent documents, pages,
+  operations) and cross-session memory cards. It is deliberately **bank-wide**
+  and does **not** show the current session's injection budget/runtime. The
+  conversation tab and right-sidebar panel keep the full read-only dashboard:
+  daemon health, bank inventory, pending/failed operations, 24-hour injection
+  budget usage, memory composition, 7-day growth, recent written documents,
+  cross-session coverage, recent memories, entity and tag distribution,
+  operation latency and extracted-fact counts, local LLM/embedding/reranker
+  configuration, page freshness, and the last failure. Clicking a
   page row reads its current Markdown body inline through
   `/api/hindsight-tuner/page`. The panel refreshes every 15 seconds through the
   same-origin `/api/hindsight-tuner/snapshot` route, so the local daemon does not

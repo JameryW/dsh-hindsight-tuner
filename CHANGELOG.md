@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.49.0
+
+- **Left overview redesigned after `dsh-context` Context Insights**
+  (`lib/ui-client.js`, `test/smoke.mjs`, README): the `记忆系统` left-sidebar
+  page now has a `MEMORY INSIGHTS` header and `记忆系统总览` title, a six-tile
+  KPI band (记忆节点 / 文档 / 活跃会话 / 管理页面 / 待整理 / 失败操作), a 7-day
+  growth chart, a conic-gradient memory-composition donut, three compact
+  ledgers (recent documents, pages, operations) and cross-session memory cards.
+  It keeps the earlier guarantee: this page is bank-wide and never renders the
+  current session's injection budget/runtime (`InjectionCard`). The conversation
+  tab and right-sidebar pane keep the full dashboard. Smoke pins the
+  `MEMORY INSIGHTS` / `记忆系统总览` markers and asserts `LeftOverview` has no
+  `InjectionCard`. DSH must reload the client bundle (or restart the desktop
+  app) to see the new browser half.
+
 ## 0.48.0
 
 - **Left overview shows bank-wide summary, not session-bound detail**

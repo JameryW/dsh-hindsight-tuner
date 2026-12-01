@@ -70,6 +70,7 @@ jobs:
           node test/make-fixtures.mjs
           node test/assignment.mjs
           node test/local-install.mjs
+          node test/left-overview.mjs
       - name: Eval trace capture and outcome join
         run: |
           node test/trace-capture.mjs
