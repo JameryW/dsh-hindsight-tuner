@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.56.0
+
+- **Left overview fills the panel width**
+  (`lib/ui-client.js`, `test/smoke.mjs`, README): the `记忆系统` page no
+  longer sits in a centered 1180px column. Side padding is removed, the top
+  reading and global-preference cards stretch to the same height, and the
+  8-week heatmap grows with the card instead of staying an 11px grid. The
+  client chip is `v0.56.0`.
+
 ## 0.55.0
 
 - **Left overview can act on the reading and shows global preferences**
