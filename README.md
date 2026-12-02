@@ -975,8 +975,9 @@ the next DSH restart; the profile keeps its own copy of the row config.
   browser half, it contributes a **记忆系统** conversation tab, a **记忆系统**
   left-sidebar overview, and a matching right-sidebar panel. The left overview
   follows the **Context Insights** page design of `dsh-context`: a `MEMORY
-  INSIGHTS` header with a `v0.54.0` client chip, a short reading of the busiest
-  day, the main failure group, and the main document source, then a six-tile bank-wide KPI band
+  INSIGHTS` header with a `v0.55.0` client chip, a short reading of the busiest
+  day (click it to filter sessions to that day), the main failure group, and
+  the main document source, beside a global-preference card, then a six-tile bank-wide KPI band
   (nodes, documents, active sessions, pages, consolidation queue, failed
   operations) beside a 7-day growth chart, an 8-week activity heatmap, memory
   and link-type donuts, ranked entity / tag / operation-status / document-source

@@ -81,6 +81,16 @@ const snapshot = {
   memories: { ok: true, total: 0, rows: [] },
   entities: { ok: true, total: 1, rows: [{ id: 'e1', name: 'tuner', mentions: 4, lastSeen: '2026-11-25T00:00:00.000Z' }] },
   tags: { ok: true, total: 1, rows: [{ tag: 'harness:dsh', count: 3 }] },
+  globalBank: {
+    configured: true,
+    recall: true,
+    sharedWithProject: false,
+    ok: true,
+    nodes: 6,
+    observations: 4,
+    lastMemoryWriteAt: '2026-11-25T00:00:00.000Z',
+    rows: [{ id: 'g1', text: '回答使用中文', updatedAt: '2026-11-25T00:00:00.000Z' }],
+  },
   injection: { history: {}, budgetTiers: null, autoInject: 'recall', maxInjectTokens: 2400 },
   runtime: { session: { turns: 2, lastTokens: 10, capped: 0 } },
 }
@@ -213,7 +223,7 @@ async function check(name, body) {
 
 await check('left mount renders the MEMORY INSIGHTS overview', async () => {
   const text = collectText(harness.react, await harness.render(harness.mount('main', 'memory-system')))
-  for (const expected of ['MEMORY INSIGHTS', '记忆系统总览', 'v0.54.0', '结论', '最近 8 周有 2 天写入', '最多 11/29（4 条）', '失败 3 次里，最多是心智模型 · 撤回（2）', '已加载文档里，会话最多（5 篇）', '记忆节点', '活跃会话', '7 日新增', '活跃度', '最近 8 周', '周一', '共 5 条', '记忆构成', '链接构成', '语义', '实体', 'tuner', '标签', 'DSH 运行时', '操作状态', '失败', '已取消', '失败原因', '心智模型 · 撤回', '超时 300 秒', '心智模型 · 反思', '文档来源', '未标注', '记忆单元', '搜索会话', '最近活跃', '文档数', '跨会话记忆', '会话 · note']) {
+  for (const expected of ['MEMORY INSIGHTS', '记忆系统总览', 'v0.55.0', '结论', '最近 8 周有 2 天写入', '最多 11/29（4 条）', '点击只看当天', '失败 3 次里，最多是心智模型 · 撤回（2）', '已加载文档里，会话最多（5 篇）', '全局偏好', '自动召回', '回答使用中文', '记忆节点', '活跃会话', '7 日新增', '活跃度', '最近 8 周', '周一', '共 5 条', '记忆构成', '链接构成', '语义', '实体', 'tuner', '标签', 'DSH 运行时', '操作状态', '失败', '已取消', '失败原因', '心智模型 · 撤回', '超时 300 秒', '心智模型 · 反思', '文档来源', '未标注', '记忆单元', '搜索会话', '最近活跃', '文档数', '跨会话记忆', '会话 · note']) {
     assert.ok(text.includes(expected), `left overview must render ${expected}`)
   }
   assert.ok(!text.includes('暂无新增记忆'), 'growth chart must receive the snapshot, not a wrapper')

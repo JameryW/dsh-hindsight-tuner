@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.55.0
+
+- **Left overview can act on the reading and shows global preferences**
+  (`lib/ui-client.js`, `test/left-overview.mjs`, `test/smoke.mjs`, README):
+  the busiest-day sentence is now a button. Clicking it filters the session
+  board to that local day, and clicking again clears the filter. Beside the
+  reading, the page shows the global preference bank already in the snapshot:
+  node and observation counts, last write, recall mode, and up to three
+  preference lines. The client chip is `v0.55.0`.
+
 ## 0.54.0
 
 - **Left overview opens with a reading**
