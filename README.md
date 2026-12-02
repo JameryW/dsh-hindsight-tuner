@@ -973,9 +973,11 @@ the next DSH restart; the profile keeps its own copy of the row config.
 
 - **记忆系统面板.** When DSH Web or the desktop client loads the plugin's
   browser half, it contributes a **记忆系统** conversation tab, a **记忆系统**
-  left-sidebar overview, and a matching right-sidebar panel. The left overview
+  left-sidebar overview, and a matching right-sidebar panel. All three fill
+  their pane instead of sitting in a centered column, and each header shows a
+  `v0.57.0` client chip. The left overview
   follows the **Context Insights** page design of `dsh-context`: a `MEMORY
-  INSIGHTS` header with a `v0.56.0` client chip, full panel width, a short reading of the busiest
+  INSIGHTS` header with full panel width, a short reading of the busiest
   day (click it to filter sessions to that day), the main failure group, and
   the main document source, beside a global-preference card, then a six-tile bank-wide KPI band
   (nodes, documents, active sessions, pages, consolidation queue, failed

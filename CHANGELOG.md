@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.57.0
+
+- **Conversation tab and right sidebar fill their panes**
+  (`lib/ui-client.js`, `test/left-overview.mjs`, `test/smoke.mjs`, README):
+  the shared shell no longer caps the conversation tab at 1120px, and the
+  right sidebar drops its side padding. Both surfaces show the same
+  `v0.57.0` client chip as the left overview.
+
 ## 0.56.0
 
 - **Left overview fills the panel width**
