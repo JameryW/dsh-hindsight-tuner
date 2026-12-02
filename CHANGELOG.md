@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.58.0
+
+- **Page inset follows dsh-context**
+  (`lib/ui-client.js`, `test/smoke.mjs`, README): the conversation tab, left
+  overview, and right sidebar keep the full width, but no longer sit flush
+  against the pane. The inset is `dsh-context`'s page gap: 7px in the dark
+  theme and 9px in the light theme. The client chip is `v0.58.0`.
+
 ## 0.57.0
 
 - **Conversation tab and right sidebar fill their panes**
