@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.61.0
+
+- **Flat cards and stat tiles**
+  (`lib/ui-client.js`, `test/smoke.mjs`, README): cards and summary tiles
+  drop the accent wash and the hover lift. They use a solid layer background,
+  and only the light theme keeps the small card shadow that `dsh-context`
+  uses. The client chip is `v0.61.0`.
+
 ## 0.60.0
 
 - **Flat page header, matching dsh-context**

@@ -3698,7 +3698,7 @@ try {
 
 // --- package contract -------------------------------------------------------
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-assert.equal(pkg.version, '0.60.0', 'version matches this release')
+assert.equal(pkg.version, '0.61.0', 'version matches this release')
 assert.ok(pkg.engines?.node?.includes('>=22'), 'declares a Node floor the tests can rely on')
 assert.equal(pkg.license, 'MIT')
 assert.ok(pkg.files.includes('docs'), 'docs ship with the bundle')
@@ -3719,7 +3719,9 @@ assert.ok(uiBundle.includes('记忆系统'), 'browser bundle uses the unified di
 assert.ok(uiBundle.includes('MEMORY INSIGHTS'), 'left overview is a dsh-context-style insights page')
 assert.ok(uiBundle.includes('记忆系统总览'), 'left overview has the explicit overview title')
 assert.ok(uiBundle.includes('搜索会话'), 'left overview can search the session board')
-assert.ok(uiBundle.includes("const UI_VERSION = '0.60.0'"), 'left overview exposes the client version chip')
+assert.ok(uiBundle.includes("const UI_VERSION = '0.61.0'"), 'left overview exposes the client version chip')
+assert.ok(uiBundle.includes('.ht-card { min-width: 0; height: 100%; padding: 10px 12px; border: 1px solid var(--ht-border); border-radius: 12px; background: var(--ht-card); box-shadow: none;'), 'cards are flat like dsh-context')
+assert.ok(!uiBundle.includes('translateY(-1px)'), 'stat tiles no longer lift on hover')
 assert.ok(uiBundle.includes('.ht-hero { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 2px 4px; border: 0; background: none; box-shadow: none; }'), 'header is a flat title row')
 assert.ok(!uiBundle.includes('width: 240px; height: 240px'), 'header no longer paints a decorative glow')
 assert.ok(uiBundle.includes('最近 8 周'), 'left overview renders the 8-week activity heatmap')
