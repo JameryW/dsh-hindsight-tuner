@@ -3698,7 +3698,7 @@ try {
 
 // --- package contract -------------------------------------------------------
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-assert.equal(pkg.version, '0.65.0', 'version matches this release')
+assert.equal(pkg.version, '0.66.0', 'version matches this release')
 assert.ok(pkg.engines?.node?.includes('>=22'), 'declares a Node floor the tests can rely on')
 assert.equal(pkg.license, 'MIT')
 assert.ok(pkg.files.includes('docs'), 'docs ship with the bundle')
@@ -3716,10 +3716,11 @@ assert.ok(uiBundle.includes("ctx.slots.inject('main'"), 'browser bundle contribu
 assert.ok(uiBundle.includes("ctx.slots.inject('sidebar.panellist'"), 'browser bundle contributes the left-sidebar navigation row')
 assert.ok(uiBundle.includes("ctx.slots.inject('sidebar.right.pane.tab'"), 'browser bundle contributes the right-sidebar panel')
 assert.ok(uiBundle.includes('记忆系统'), 'browser bundle uses the unified display name')
-assert.ok(uiBundle.includes('MEMORY INSIGHTS'), 'left overview is a dsh-context-style insights page')
+assert.ok(!uiBundle.includes('MEMORY INSIGHTS'), 'the header has no English kicker')
+assert.ok(!uiBundle.includes('ht-eyebrow'), 'the header is a single title row')
 assert.ok(uiBundle.includes('记忆系统总览'), 'left overview has the explicit overview title')
 assert.ok(uiBundle.includes('搜索会话'), 'left overview can search the session board')
-assert.ok(uiBundle.includes("const UI_VERSION = '0.65.0'"), 'left overview exposes the client version chip')
+assert.ok(uiBundle.includes("const UI_VERSION = '0.66.0'"), 'left overview exposes the client version chip')
 assert.ok(uiBundle.includes('.ht-session-share { display: block; width: 100%; height: 3px;'), 'session cards use a full-width share bar')
 assert.ok(!uiBundle.includes('ht-share'), 'session cards no longer use a mini donut')
 assert.ok(uiBundle.includes('max-width: none; height: 84px;'), 'growth bars fill their day column')

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.66.0
+
+- **One-line page title**
+  (`lib/ui-client.js`, `test/smoke.mjs`, `test/left-overview.mjs`, README):
+  the English `MEMORY INSIGHTS` kicker and the `本地记忆系统` eyebrow are gone.
+  The title and the bank line sit on one row, matching the Context Insights
+  page head. The client chip is `v0.66.0`.
+
 ## 0.65.0
 
 - **Session cards and growth bars fill their cell**
