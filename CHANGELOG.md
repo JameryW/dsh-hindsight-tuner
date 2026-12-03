@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.63.0
+
+- **Rank bars fill the card**
+  (`lib/ui-client.js`, `test/smoke.mjs`, README): entity, tag, status,
+  failure, and source rows no longer keep a 64px bar beside an empty label.
+  The bar grows with the card. Cards and stat tiles also use the stronger
+  `dsh-context` border. The client chip is `v0.63.0`.
+
 ## 0.62.0
 
 - **Text-only card titles and stat tiles**
