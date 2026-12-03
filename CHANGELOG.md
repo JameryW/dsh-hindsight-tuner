@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.62.0
+
+- **Text-only card titles and stat tiles**
+  (`lib/ui-client.js`, `test/smoke.mjs`, README): cards and summary tiles drop
+  the colored icon chips. Titles are 12px / 600, matching the Context Insights
+  card heading, and each stat is just its label, number, and note. The client
+  chip is `v0.62.0`.
+
 ## 0.61.0
 
 - **Flat cards and stat tiles**
