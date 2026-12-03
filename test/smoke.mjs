@@ -3698,7 +3698,7 @@ try {
 
 // --- package contract -------------------------------------------------------
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-assert.equal(pkg.version, '0.58.0', 'version matches this release')
+assert.equal(pkg.version, '0.59.0', 'version matches this release')
 assert.ok(pkg.engines?.node?.includes('>=22'), 'declares a Node floor the tests can rely on')
 assert.equal(pkg.license, 'MIT')
 assert.ok(pkg.files.includes('docs'), 'docs ship with the bundle')
@@ -3719,7 +3719,7 @@ assert.ok(uiBundle.includes('记忆系统'), 'browser bundle uses the unified di
 assert.ok(uiBundle.includes('MEMORY INSIGHTS'), 'left overview is a dsh-context-style insights page')
 assert.ok(uiBundle.includes('记忆系统总览'), 'left overview has the explicit overview title')
 assert.ok(uiBundle.includes('搜索会话'), 'left overview can search the session board')
-assert.ok(uiBundle.includes("const UI_VERSION = '0.58.0'"), 'left overview exposes the client version chip')
+assert.ok(uiBundle.includes("const UI_VERSION = '0.59.0'"), 'left overview exposes the client version chip')
 assert.ok(uiBundle.includes('最近 8 周'), 'left overview renders the 8-week activity heatmap')
 assert.ok(uiBundle.includes('链接构成'), 'left overview renders the link-type donut')
 assert.ok(uiBundle.includes('文档来源'), 'left overview ranks document sources from the loaded window')
@@ -3729,7 +3729,9 @@ assert.ok(uiBundle.includes('最近 8 周有'), 'left overview opens with a read
 assert.ok(uiBundle.includes('点击只看当天'), 'the busiest-day reading can filter sessions')
 assert.ok(uiBundle.includes('全局偏好'), 'left overview shows the global preference bank')
 assert.ok(uiBundle.includes('.ht-left .ht-shell { max-width: none;'), 'left overview fills the panel instead of a centered column')
-assert.ok(uiBundle.includes('.ht-shell { display: flex; flex-direction: column; gap: 14px; min-width: 0; max-width: none; width: 100%; }'), 'conversation shell fills its pane')
+assert.ok(uiBundle.includes('.ht-shell { display: flex; flex-direction: column; gap: 10px; min-width: 0; max-width: none; width: 100%; }'), 'conversation shell fills its pane')
+assert.ok(uiBundle.includes('.ht-left-lists { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));'), 'left ledger cards fill like the dsh-context overview grid')
+assert.ok(uiBundle.includes('.ht-card { min-width: 0; height: 100%; padding: 10px 12px;'), 'cards use the dsh-context overview padding')
 assert.ok(uiBundle.includes('--ht-page-pad: 7px'), 'page inset matches the dsh-context dark gap')
 assert.ok(uiBundle.includes('body:not([data-ds-dark-theme]) .ht-root { --ht-page-pad: 9px; }'), 'page inset matches the dsh-context light gap')
 assert.ok(!uiBundle.includes('padding: 14px 0'), 'pages keep a side inset instead of sitting flush')

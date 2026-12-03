@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.59.0
+
+- **Denser overview, matching dsh-context cards**
+  (`lib/ui-client.js`, `test/smoke.mjs`, README): headers shrink to a 20px
+  title with 10px 12px padding, and cards use the same 10px 12px inset and
+  12px radius as the Context Insights page. Entity, tag, status, failure,
+  source, document, and page cards share one auto-fill grid, so the failure
+  list no longer stretches across an otherwise empty row. The client chip is
+  `v0.59.0`.
+
 ## 0.58.0
 
 - **Page inset follows dsh-context**
