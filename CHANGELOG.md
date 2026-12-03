@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.60.0
+
+- **Flat page header, matching dsh-context**
+  (`lib/ui-client.js`, `test/smoke.mjs`, README): the conversation tab, left
+  overview, and right sidebar drop the gradient header card and the corner
+  glow. The title is a 20px / 500 page heading, and the bank id shares one
+  line with the last refresh time. The client chip is `v0.60.0`.
+
 ## 0.59.0
 
 - **Denser overview, matching dsh-context cards**
