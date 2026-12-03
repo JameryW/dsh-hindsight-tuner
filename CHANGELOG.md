@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.67.0
+
+- **Cards hug their content**
+  (`lib/ui-client.js`, `test/smoke.mjs`, README): overview, conversation, and
+  sidebar grids no longer stretch a short card to the tallest one in the row.
+  Stat tiles also stop growing to fill the growth chart. The client chip is
+  `v0.67.0`.
+
 ## 0.66.0
 
 - **One-line page title**
