@@ -3698,7 +3698,7 @@ try {
 
 // --- package contract -------------------------------------------------------
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-assert.equal(pkg.version, '0.63.0', 'version matches this release')
+assert.equal(pkg.version, '0.64.0', 'version matches this release')
 assert.ok(pkg.engines?.node?.includes('>=22'), 'declares a Node floor the tests can rely on')
 assert.equal(pkg.license, 'MIT')
 assert.ok(pkg.files.includes('docs'), 'docs ship with the bundle')
@@ -3719,7 +3719,9 @@ assert.ok(uiBundle.includes('记忆系统'), 'browser bundle uses the unified di
 assert.ok(uiBundle.includes('MEMORY INSIGHTS'), 'left overview is a dsh-context-style insights page')
 assert.ok(uiBundle.includes('记忆系统总览'), 'left overview has the explicit overview title')
 assert.ok(uiBundle.includes('搜索会话'), 'left overview can search the session board')
-assert.ok(uiBundle.includes("const UI_VERSION = '0.63.0'"), 'left overview exposes the client version chip')
+assert.ok(uiBundle.includes("const UI_VERSION = '0.64.0'"), 'left overview exposes the client version chip')
+assert.ok(uiBundle.includes('.ht-legend-track { display: block; width: 100%; height: 3px;'), 'composition legends fill the row')
+assert.ok(!uiBundle.includes('min-height: 155px'), 'donut cards no longer reserve a fixed empty height')
 assert.ok(!uiBundle.includes('ht-card-icon'), 'card titles are text, without icon chips')
 assert.ok(!uiBundle.includes('ht-stat-icon'), 'stat tiles are text, without icon chips')
 assert.ok(uiBundle.includes('.ht-card { min-width: 0; height: 100%; padding: 10px 12px; border: 1px solid var(--ht-border-strong); border-radius: 12px; background: var(--ht-card); box-shadow: none;'), 'cards use the dsh-context border')

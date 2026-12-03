@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.64.0
+
+- **Share bars in composition legends**
+  (`lib/ui-client.js`, `test/smoke.mjs`, README): memory and link legends
+  draw a bar between the name and the count, so a wide card is not an empty
+  gap. Donut cards no longer reserve a fixed 155px height. The client chip
+  is `v0.64.0`.
+
 ## 0.63.0
 
 - **Rank bars fill the card**
