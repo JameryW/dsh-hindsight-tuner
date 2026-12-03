@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.65.0
+
+- **Session cards and growth bars fill their cell**
+  (`lib/ui-client.js`, `test/smoke.mjs`, README): each session card drops the
+  36px donut and draws a full-width share bar. The three counts spread across
+  the card. Daily growth bars use the whole day column instead of a 26px cap.
+  The client chip is `v0.65.0`.
+
 ## 0.64.0
 
 - **Share bars in composition legends**
