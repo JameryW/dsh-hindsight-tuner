@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.68.0
+
+- **Stop leaving holes beside tall cards**
+  (`lib/ui-client.js`, `test/smoke.mjs`, README): the heatmap keeps the wide
+  column and the two composition cards stack beside it. Conclusions and
+  preferences each take a full row. Recent documents sit with pages, away
+  from the short rank cards. Conversation and sidebar cards pack in columns
+  so a short card no longer opens a gap under its row. The client chip is
+  `v0.68.0`.
+
 ## 0.67.0
 
 - **Cards hug their content**
