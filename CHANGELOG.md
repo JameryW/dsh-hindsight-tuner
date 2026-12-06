@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.71.0
+
+- **Fill the space under the activity heatmap**
+  (`lib/ui-client.js`, `test/smoke.mjs`, README): the activity card stretches
+  to the composition cards beside it. Day cells stay 26px wide and grow
+  taller to fill that height, instead of leaving a gap under the grid. The
+  client chip is `v0.71.0`.
+
 ## 0.70.0
 
 - **Make the activity cells readable**
