@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.70.0
+
+- **Make the activity cells readable**
+  (`lib/ui-client.js`, `test/smoke.mjs`, README): each day is 26px instead of
+  13px. The card still hugs the grid, so it does not stretch across the row.
+  The client chip is `v0.70.0`.
+
 ## 0.69.0
 
 - **Shrink the activity heatmap**
