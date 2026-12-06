@@ -3698,7 +3698,7 @@ try {
 
 // --- package contract -------------------------------------------------------
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-assert.equal(pkg.version, '0.68.0', 'version matches this release')
+assert.equal(pkg.version, '0.69.0', 'version matches this release')
 assert.ok(pkg.engines?.node?.includes('>=22'), 'declares a Node floor the tests can rely on')
 assert.equal(pkg.license, 'MIT')
 assert.ok(pkg.files.includes('docs'), 'docs ship with the bundle')
@@ -3720,7 +3720,10 @@ assert.ok(!uiBundle.includes('MEMORY INSIGHTS'), 'the header has no English kick
 assert.ok(!uiBundle.includes('ht-eyebrow'), 'the header is a single title row')
 assert.ok(uiBundle.includes('记忆系统总览'), 'left overview has the explicit overview title')
 assert.ok(uiBundle.includes('搜索会话'), 'left overview can search the session board')
-assert.ok(uiBundle.includes("const UI_VERSION = '0.68.0'"), 'left overview exposes the client version chip')
+assert.ok(uiBundle.includes("const UI_VERSION = '0.69.0'"), 'left overview exposes the client version chip')
+assert.ok(uiBundle.includes('.ht-heat-board .ht-heat-cell { width: 13px; height: 13px; }'), 'the activity heatmap uses fixed cells')
+assert.ok(uiBundle.includes('repeat(${columns.length}, 13px)'), 'activity cells do not grow with the page width')
+assert.ok(uiBundle.includes('.ht-left-heat > :first-child { width: max-content; max-width: 100%; justify-self: start; }'), 'the activity card hugs the heatmap')
 assert.ok(uiBundle.includes('.ht-grid { column-width: 300px; column-gap: 10px; }'), 'conversation cards pack in columns instead of leaving row gaps')
 assert.ok(uiBundle.includes('.ht-left-heat-side { display: grid; gap: 10px; align-content: start; }'), 'composition cards stack beside the heatmap')
 assert.ok(uiBundle.includes('.ht-left-lists { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; align-items: start;'), 'ledger cards hug their content')

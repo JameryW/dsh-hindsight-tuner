@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.69.0
+
+- **Shrink the activity heatmap**
+  (`lib/ui-client.js`, `test/smoke.mjs`, README): each day is a fixed 13px
+  cell, and the card sizes to that grid instead of stretching across the row.
+  Month labels can spill into the next empty column. The client chip is
+  `v0.69.0`.
+
 ## 0.68.0
 
 - **Stop leaving holes beside tall cards**
