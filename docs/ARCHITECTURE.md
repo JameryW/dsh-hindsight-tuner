@@ -1160,7 +1160,10 @@ level.
   rows with bounded errors, strictly validates `session`/UUID `viewId`/`mode`
   (`full|delta|reentry`)/non-negative `tokens`/hex `hash`/`sequence`/ISO `ts`,
   and returns normalized rows. It never copies content-like keys, never writes
-  and never throws; a missing/unreadable journal is an actionable `ok:false`.
+  and never throws; a missing, unreadable or non-regular journal (a directory,
+  device or socket) is an actionable `ok:false` — the stat check comes first
+  because a Windows directory reports size 0 and would otherwise tail-read as
+  an empty success.
 - **Cross-check (`trace-view-audit@1`).** `auditTracesAgainstViews()` classifies
   every loaded trace: no `deliveredViewId`/invalid id → `unverifiable`; exact
   `viewId`+`sessionId` → `matched` (extra identical rows flag

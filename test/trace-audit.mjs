@@ -117,6 +117,7 @@ check('a missing journal is ok:false with an actionable error and never throws',
   assert.equal(directoryResult.ok, false)
   assert.equal(directoryResult.rows.length, 0)
   assert.equal(directoryResult.errors.length, 1)
+  assert.match(directoryResult.errors[0], /not a regular file/)
 })
 
 // --- 2. reader: filtering and counting ------------------------------------

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.71.1
+
+- **A directory is no longer read as an empty journal** (`lib/observability/trace-audit.js`,
+  `test/smoke.mjs`): `readMemoryViewRows({ path })` promised `ok:false` for an
+  unreadable path, but on Windows `statSync(dir).size` is 0, so the tail reader
+  returned `''` before it ever opened the handle and the audit reported a
+  successful, empty journal. The path is now stat-ed first and a non-regular
+  path (directory, device or socket) fails with "journal path is not a regular
+  file". Linux was already failing through `EISDIR` at the read, so the
+  cross-platform contract is now identical. No change for regular files.
+
 ## 0.71.0
 
 - **Fill the space under the activity heatmap**
