@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.130.0
+
+- **The capture tool says when the page body arrives** (`lib/memory-lane.js`):
+  `hindsight_capture_initiative` either creates a page the bank generates from
+  `source_query`, or only records an update marker for an existing page. In both
+  cases `read_page` can still return "No content yet" immediately afterwards,
+  which reads like a failed capture. The response now says the body is written
+  by Hindsight when it processes the capture. The client chip is `v0.130.0`.
+
 ## 0.129.0
 
 - **The gate names the arms it did not judge** (`eval/gates.mjs`,
