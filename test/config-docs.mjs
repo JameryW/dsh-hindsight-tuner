@@ -304,6 +304,24 @@ withTempRepo((dir) => {
   ok('--write regenerates only the marked block and the following --check passes; --json parses')
 })
 
+// A release is only documented if all three files agree. 0.121 shipped a
+// changelog entry and a roadmap row but the audit that caught it was manual, so
+// it is a check now: the shipped version must appear in both places.
+{
+  const pkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'))
+  const changelog = readFileSync(join(repoRoot, 'CHANGELOG.md'), 'utf8')
+  const architecture = readFileSync(join(repoRoot, 'docs', 'ARCHITECTURE.md'), 'utf8')
+  assert.ok(
+    changelog.includes(`\n## ${pkg.version}\n`),
+    `CHANGELOG.md has a section for ${pkg.version}`,
+  )
+  assert.ok(
+    new RegExp(`^\\| ${pkg.version.split('.').slice(0, 2).join('\\.')} \\|`, 'm').test(architecture),
+    `docs/ARCHITECTURE.md has a roadmap row for ${pkg.version}`,
+  )
+  ok('the shipped version is in CHANGELOG.md and the ARCHITECTURE roadmap')
+}
+
 // The committed README passes the CLI unchanged, and bad arguments are a usage
 // error (exit 2) rather than a confusing drift report.
 const realCli = runCli(['--root', repoRoot])

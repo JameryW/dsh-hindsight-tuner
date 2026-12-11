@@ -165,7 +165,7 @@ export const CONFIG_REFERENCE = Object.freeze([
   {
     field: 'retrievalPolicy',
     group: 'injection',
-    meaning: '`legacy` keeps the single `autoInject` mode; `adaptive` lets the deterministic router choose pages, recall, or pages-then-recall per task kind, journaling the decision. Opt-in: the default does not change what the model sees.',
+    meaning: '`legacy` keeps the single `autoInject` mode; `adaptive` lets the deterministic router choose pages, recall, or pages-then-recall per task kind, journaling the decision; `hierarchy` (opt-in, v0.73) reads both altitudes for one turn: fact questions recall details then pages, summary and relation questions read pages then leaf recall. The second read is skipped when the shared deadline has under 400 ms left. On that policy a page hit also reads its ancestor pages from the existing page tree, and a fact question may read children while summary and relation questions may read siblings; stale neighbours are not read (v0.74). Recall bullets that overlap a page are nested under it; the rest stay in an unmatched section, and the journal counts `attached` and `unattached` (v0.75). A summary question requests that leaf recall at half the configured token budget when the half is at least 400; fact and relation questions keep the full budget (v0.76). A child page keeps one parent-context line only when that parent section does not fit in the same payload (v0.77, narrowed in v0.82). A stale hit is labeled and penalized in the hierarchy view; it is not dropped, and freshness is not invented (v0.78). When the recall exceeds the inject budget, hierarchy retrieval uses the hierarchy view unless `viewPolicy` is `budgeted` or `utility`; the journal sets `inferred: true` (v0.79). Opt-in: the default does not change what the model sees.',
   },
   {
     field: 'unifiedDeadline',
@@ -219,12 +219,12 @@ export const CONFIG_REFERENCE = Object.freeze([
   {
     field: 'viewPolicy',
     group: 'view',
-    meaning: '`truncate` orders sections by the current query then cuts the tail (naming what fell off); `budgeted` selects task-relevant fact blocks within the allotment; `utility` (opt-in, v0.26) ranks blocks by a utility formula and buys the highest-priority ones.',
+    meaning: '`truncate` orders sections by the current query then cuts the tail (naming what fell off); `budgeted` selects task-relevant fact blocks within the allotment; `utility` (opt-in, v0.26) ranks blocks by a utility formula and buys the highest-priority ones; `hierarchy` (opt-in, v0.72) scores content, path, summary and context by query grain, expands along parent and related edges inside the same version and acl, and renders a tree. It does not embed or search a vector index. Hierarchy retrieval selects this compiler automatically when the recall exceeds the budget and this field is still `truncate`; `budgeted` and `utility` are not replaced (v0.79).',
   },
   {
     field: 'viewContextMessages',
     group: 'view',
-    meaning: 'Recent non-memory messages used as task context by the `budgeted` and `utility` views (1..40).',
+    meaning: 'Recent non-memory messages used as task context by the `budgeted`, `utility` and `hierarchy` views (1..40).',
   },
   {
     field: 'utilityAlpha',

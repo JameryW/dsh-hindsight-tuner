@@ -2752,6 +2752,47 @@ async function abChecks(repoDir, tempRoot) {
     equal(resolveArms(null).source.kind, 'default', 'null keeps the default arms')
   })
 
+  check('the example arms keep A3-H a candidate, not a promoted primary', () => {
+    const file = join(HERE, 'arms.example.json')
+    const parsed = JSON.parse(readFileSync(file, 'utf8'))
+    const p2 = parsed.gates.find((gate) => gate.id === 'P2')
+    equal(p2.primary, 'A3-V:A3-T', 'the preregistered primary is unchanged')
+    equal(p2.arms.includes('A3-H'), true, 'A3-H is measured next to the pinned arms')
+    const resolved = resolveArms(file)
+    const arm = resolved.arms.find((entry) => entry.name === 'A3-H')
+    if (!arm) throw new Error('A3-H is missing from the example arms')
+    equal(arm.env.HINDSIGHT_TUNER_RETRIEVAL_POLICY, 'hierarchy', 'A3-H selects hierarchy retrieval')
+    equal(arm.env.HINDSIGHT_TUNER_VIEW_POLICY, 'truncate', 'A3-H does not pin the hierarchy view')
+    equal(arm.env.HINDSIGHT_TUNER_MAX_INJECT_TOKENS, '2400', 'A3-H shares the A3-T ceiling')
+    equal(arm.tunerSettings['raw.retrievalPolicy'], 'hierarchy', 'the tuner settings mirror the env')
+    equal(arm.tunerSettings['raw.viewPolicy'], 'truncate', 'the stored view policy stays truncate')
+    equal(arm.gate, 'P2', 'A3-H belongs to the P2 gate')
+
+    // Every arm carries the same settings twice: `env` is what the harness
+    // applies, `tunerSettings` is what an operator pins in the profile. They
+    // must not drift apart, or a run silently uses a different configuration
+    // from the one the matrix documents.
+    const byEnvName = new Map(Object.entries(TUNER_ENV_KEYS).map(([key, envName]) => [envName, key]))
+    for (const entry of resolved.arms) {
+      const settings = entry.tunerSettings ?? {}
+      for (const [envName, value] of Object.entries(entry.env ?? {})) {
+        const key = byEnvName.get(envName)
+        if (!key) continue
+        if (!Object.prototype.hasOwnProperty.call(settings, `raw.${key}`)) continue
+        // Structured settings (budget tiers) are objects in the profile and a
+        // CSV in the environment; their agreement is covered by the
+        // `parseTierEnv` checks instead of a string compare here.
+        const rawValue = settings[`raw.${key}`]
+        if (rawValue !== null && typeof rawValue === 'object') continue
+        equal(
+          String(settings[`raw.${key}`]),
+          String(value),
+          `${entry.name}: raw.${key} matches ${envName}`,
+        )
+      }
+    }
+  })
+
   check('readPrices normalizes a price file', () => {
     const pricesFile = join(tempRoot, 'prices.json')
     writeFileSync(pricesFile, JSON.stringify({ inputPerMTok: 3, outputPerMTok: 15 }), 'utf8')

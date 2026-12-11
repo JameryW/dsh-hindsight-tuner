@@ -76,6 +76,27 @@ export const P1_PRIMARY = `${GATE_ARMS.pages}:${GATE_ARMS.baseline}`
 export const P2_PRIMARY = `${GATE_ARMS.view}:${GATE_ARMS.truncate}`
 export const P2_SECONDARY = `${GATE_ARMS.view}:${GATE_ARMS.pages}`
 
+/**
+ * Arm names in a report that the gate matrix does not judge.
+ *
+ * `A3-U`, `A3-R` and `A3-H` are exploratory: they run beside the pinned arms and
+ * are reported, not gated. Naming them in the output keeps an operator from
+ * reading a missing gate as a passing one.
+ *
+ * @param {object|null} report
+ * @returns {string[]}
+ */
+export function ungatedArms(report) {
+  if (!report || typeof report !== 'object') return []
+  const gated = new Set(Object.values(GATE_ARMS))
+  const names = []
+  for (const arm of Array.isArray(report.arms) ? report.arms : []) {
+    const name = typeof arm?.arm === 'string' ? arm.arm : null
+    if (name && !gated.has(name) && !names.includes(name)) names.push(name)
+  }
+  return names
+}
+
 const CHECK_ALPHA = 0.05
 const PRICE_KEYS = Object.freeze(['inputPerMTok', 'outputPerMTok', 'cacheReadPerMTok', 'cacheWritePerMTok'])
 
@@ -1249,11 +1270,20 @@ export function main(argv = process.argv.slice(2)) {
   let options
   let p1 = null
   let p2 = null
+  let exploratory = []
   try {
     options = normalizeGateOptions(args.options, 'gate options')
-    if (args.p1) p1 = evaluateP1(readReportFile(args.p1, '--p1'), options)
+    if (args.p1) {
+      const report = readReportFile(args.p1, '--p1')
+      exploratory = [...new Set([...exploratory, ...ungatedArms(report)])]
+      p1 = evaluateP1(report, options)
+    }
     const baselineReport = args.baselineReport ? readReportFile(args.baselineReport, '--baseline-report') : null
-    if (args.p2) p2 = evaluateP2(readReportFile(args.p2, '--p2'), options, { baselineReport })
+    if (args.p2) {
+      const report = readReportFile(args.p2, '--p2')
+      exploratory = [...new Set([...exploratory, ...ungatedArms(report)])]
+      p2 = evaluateP2(report, options, { baselineReport })
+    }
   } catch (error) {
     process.stderr.write(`gates: ${errorMessage(error)}\n`)
     return 2
@@ -1261,10 +1291,15 @@ export function main(argv = process.argv.slice(2)) {
   const bundle = decide({ p1, p2 })
   if (args.json) {
     process.stdout.write(
-      `${JSON.stringify({ options, p1, p2, decision: bundle.decision, reasons: bundle.reasons }, null, 2)}\n`,
+      `${JSON.stringify({ options, p1, p2, decision: bundle.decision, reasons: bundle.reasons, exploratoryArms: exploratory }, null, 2)}\n`,
     )
   } else {
     process.stdout.write(`${formatGates(bundle)}\n`)
+    if (exploratory.length > 0) {
+      process.stdout.write(
+        `exploratory arms outside the gate matrix: ${exploratory.join(', ')} (reported, not gated)\n`,
+      )
+    }
   }
   const providedPassed = (!p1 || p1.verdict === 'pass') && (!p2 || p2.decision === 'promote')
   if (!args.json && (p1 === null || p2 === null)) {

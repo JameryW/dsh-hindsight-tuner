@@ -24,7 +24,7 @@
 | 层 | 关键能力 | 主要验证 |
 | --- | --- | --- |
 | 传输/生命周期 | 本地 Hindsight 直连、daemon 唤醒、自包含 lane / external lane、配置分层与共享配置、全局偏好上限与溯源、contract snapshots、面板/状态诊断 | `test/smoke.mjs`、`test/contracts.mjs`、`test/integration.mjs`、`test/status-*` |
-| 注入/预算 | budgeted view、scenario tiers、repeat/delta、compaction re-injection、utility view（opt-in）、adaptive retrieval router、统一 deadline | `test/smoke.mjs`、`test/governance.mjs`、`test/utility-view.mjs`、`test/retrieval.mjs` |
+| 注入/预算 | budgeted view、scenario tiers、repeat/delta、compaction re-injection、utility view（opt-in）、hierarchy view（opt-in，v0.72）、adaptive retrieval router、统一 deadline | `test/smoke.mjs`、`test/governance.mjs`、`test/utility-view.mjs`、`test/hierarchy-view.mjs`、`test/retrieval.mjs` |
 | 可靠性/快照 | durable retain outbox、strict content snapshot、worktree/isolation、bank fingerprint、成本/utility 统计、ancestry leak check | `test/reliability.mjs`、`test/snapshot.mjs`、`test/isolation.mjs`、`test/eval-selftest` |
 | 事实治理 | Fact Registry（CAS/rev/500 上限）、Validator Registry（Git/File/Test/Human/Artifact）、按类型 promotion、版本/分支失效、scope 解析与显式 opt-in 应用、stats/prune/孤儿、seed/reconcile、claim-bound artifact recorder | `test/facts.mjs`、`test/validators.mjs`、`test/artifact-*.mjs`、`test/fact-*.mjs` |
 | 评测/证据 | P1/P2 harness、冻结任务模板、gate/统计、P3 oracle + raw A5 + seed 回读、decision trace、outcomes join、trace↔view audit、offline rehearsal、sample model-runnable fixture pack + end-to-end solver proof、experimental randomized-assignment planner、local installation verification | `test/p3.mjs`、`test/outcomes.mjs`、`test/trace-audit.mjs`、`test/rehearsal.mjs`、`eval/selftest.mjs` |

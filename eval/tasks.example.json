@@ -3,7 +3,7 @@
     {
       "id": "fix-failing-test",
       "prompt": "The test suite in this repository fails. Find the cause and make `node --test` pass without weakening the assertions.",
-      "cwd": "C:/scratch/memory-eval/fix-failing-test",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/fix-failing-test",
       "check": "node --test",
       "asOf": "2026-11-01T00:00:00Z",
       "set": "screening",
@@ -12,7 +12,7 @@
     {
       "id": "implement-export",
       "prompt": "Implement the `toCsv(rows)` export described in README.md and make `node --test` pass.",
-      "cwd": "C:/scratch/memory-eval/implement-export",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/implement-export",
       "check": "node --test",
       "asOf": "2026-11-01T00:00:00Z",
       "set": "confirmation"
@@ -20,7 +20,7 @@
     {
       "id": "review-search-design",
       "prompt": "Review the design of the `search` module in this repository. Write your review to `review.md`: list the concrete risks with file/line evidence, order them by severity, and propose one specific change per finding.",
-      "cwd": "C:/scratch/memory-eval/review-search-design",
+      "cwd": "${DSH_EVAL_FIXTURE_ROOT}/review-search-design",
       "check": ["node", "-e", "const fs=require('fs'); process.exit(fs.existsSync('review.md') && fs.readFileSync('review.md','utf8').trim().length > 200 ? 0 : 1)"],
       "asOf": "2026-11-01T00:00:00Z",
       "set": "screening",

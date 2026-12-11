@@ -1,0 +1,1512 @@
+/**
+ * Tests for the v0.72 hierarchy-aware context compiler.
+ *
+ * Pins the parts a later ablation has to be able to trust:
+ *   - query grain selects the documented component weights;
+ *   - a parent contributes decayed semantic, nearer ancestors more;
+ *   - several hot children promote their parent;
+ *   - expansion and ancestor mounting stay inside the seed's version and acl;
+ *   - the rendered context is a tree, not a flat chunk list;
+ *   - the default view policy is still truncate, and budgeted/utility output
+ *     is not relabelled.
+ *
+ * Scratch DSH_HOME only. No daemon, no network, no embeddings.
+ */
+import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+const scratch = mkdtempSync(join(tmpdir(), 'dsh-hindsight-hierarchy-'))
+process.env.DSH_HOME = scratch
+process.env.HINDSIGHT_CONFIG = join(scratch, 'coding-agent.json')
+delete process.env.HINDSIGHT_TUNER_VIEW_POLICY
+
+const {
+  CHILD_SUPPORT_MIN_SEMANTIC,
+  DEFAULT_COMPONENT_WEIGHTS,
+  DEFAULT_JOINT_WEIGHTS,
+  DEFAULT_MAX_ANCESTOR_DEPTH,
+  DEFAULT_PARENT_DECAY,
+  HIT_SEMANTIC_FLOOR,
+  MAX_EXPANSION_NODES,
+  STALE_PENALTY,
+  HIERARCHY_RETRIEVAL_VERSION,
+  HIERARCHY_VIEW_VERSION,
+  QUERY_GRAINS,
+  classifyQueryGrain,
+  componentWeightsFor,
+  annotateParentContext,
+  composeHierarchySections,
+  expandPageHits,
+  fuseHierarchyChannels,
+  parentContextLine,
+  hierarchyView,
+  indexPageTree,
+  planHierarchyRetrieval,
+  planRelatedReads,
+  retainExpandedPages,
+  stripFrontmatter,
+  nodesFromMarkdown,
+  normalizeHierarchyNodes,
+  sameConstraint,
+  scoreHierarchyNodes,
+} = await import('../lib/retrieval/hierarchy.js')
+const { estimateTokens } = await import('../lib/tokens.js')
+const { flushJournal } = await import('../lib/log.js')
+const { createGovernor } = await import('../lib/governor.js')
+const { normalizeConfig } = await import('../index.js')
+
+process.on('exit', () => {
+  try { flushJournal() } catch { /* diagnostics only */ }
+  rmSync(scratch, { recursive: true, force: true })
+})
+
+function check(name, body) {
+  try {
+    body()
+    console.log(`ok   ${name}`)
+  } catch (error) {
+    console.error(`FAIL ${name}`)
+    throw error
+  }
+}
+
+async function checkAsync(name, body) {
+  try {
+    await body()
+    console.log(`ok   ${name}`)
+  } catch (error) {
+    console.error(`FAIL ${name}`)
+    throw error
+  }
+}
+
+const ZERO_JOINT = {
+  semantic: 1,
+  hierarchy: 0,
+  parent: 0,
+  graph: 0,
+  evidence: 0,
+  freshness: 0,
+  redundancy: 0,
+  support: 0,
+}
+
+function unitScores(content, rest = {}) {
+  return { content, path: 0, summary: 0, context: 0, ...rest }
+}
+
+check('grain and component weights follow the query, not the document', () => {
+  assert.deepEqual(QUERY_GRAINS, ['fact', 'summary', 'relation'])
+  assert.equal(classifyQueryGrain('KV Cache 迁移需要传输哪些数据？'), 'fact')
+  assert.equal(classifyQueryGrain('概括推理优化的整体技术方向'), 'summary')
+  assert.equal(classifyQueryGrain('KV Cache Migration 和 P/D 分离的关系'), 'relation')
+  assert.equal(classifyQueryGrain('概括一下需要哪些参数'), 'fact', 'a concrete fact cue beats a summary cue')
+  assert.deepEqual(componentWeightsFor('fact'), { ...DEFAULT_COMPONENT_WEIGHTS.fact })
+  assert.deepEqual(componentWeightsFor('summary'), { content: 0.25, path: 0.25, summary: 0.4, context: 0.1 })
+  assert.deepEqual(componentWeightsFor('relation'), { content: 0.35, path: 0.15, summary: 0.15, context: 0.35 })
+  assert.equal(DEFAULT_PARENT_DECAY, 0.6)
+  assert.equal(DEFAULT_JOINT_WEIGHTS.freshness, 0, 'freshness is reserved, not invented')
+  assert.equal(HIERARCHY_VIEW_VERSION, 'dsh-hindsight-tuner/hierarchy-view@1')
+  assert.equal(normalizeConfig({}, {}).viewPolicy, 'truncate', 'hierarchy does not change the default')
+})
+
+check('parent score decays with hop distance', () => {
+  const nodes = normalizeHierarchyNodes([
+    { nodeId: 'root', title: 'Inference', text: 'root', scores: unitScores(1) },
+    { nodeId: 'mid', parentId: 'root', title: 'KV Cache', text: 'mid', scores: unitScores(0.5) },
+    { nodeId: 'leaf', parentId: 'mid', title: 'Migration', text: 'leaf', scores: unitScores(0) },
+  ])
+  const scored = scoreHierarchyNodes({
+    nodes,
+    contextText: 'unused because scores are supplied',
+    grain: 'fact',
+    componentWeights: { content: 1, path: 0, summary: 0, context: 0 },
+    jointWeights: ZERO_JOINT,
+    parentDecay: 0.5,
+  })
+  const leaf = scored.find((node) => node.nodeId === 'leaf')
+  const mid = scored.find((node) => node.nodeId === 'mid')
+  // (0.5^1 * 0.5 + 0.5^2 * 1) / (0.5 + 0.25) = 0.5 / 0.75
+  assert.ok(Math.abs(leaf.parentScore - (0.5 / 0.75)) < 1e-9, `leaf parentScore ${leaf.parentScore}`)
+  assert.ok(Math.abs(mid.parentScore - 1) < 1e-9, 'the nearest ancestor is the whole parent term')
+  assert.ok(leaf.parentScore < mid.parentScore, 'a farther ancestor contributes less')
+})
+
+check('hierarchy retrieval plans both altitudes and does not override an opt-out', () => {
+  const fact = planHierarchyRetrieval({ promptText: 'KV Cache 迁移需要传输哪些数据', mode: 'pages', recallMaxTokens: 1500, deadlineMs: 7000 })
+  assert.equal(fact.action, 'hierarchy')
+  assert.equal(fact.grain, 'fact')
+  assert.deepEqual(fact.channels, ['recall', 'pages'])
+  assert.equal(fact.policyVersion, HIERARCHY_RETRIEVAL_VERSION)
+  assert.equal(fact.budgetTokens, 1500)
+  assert.equal(fact.recallBudget, 1500, 'a fact question keeps the full recall budget')
+  assert.equal(planHierarchyRetrieval({ promptText: '概括一下', recallMaxTokens: 600 }).recallBudget, 600, 'a small recall budget is not raised to 400')
+  const summary = planHierarchyRetrieval({ promptText: '概括推理优化的整体技术方向' })
+  assert.equal(summary.grain, 'summary')
+  assert.equal(summary.recallBudget, 1000, 'a summary question halves a large recall budget')
+  assert.deepEqual(summary.channels, ['pages', 'recall'])
+  const relation = planHierarchyRetrieval({ promptText: 'KV Cache Migration 和 P/D 分离的关系' })
+  assert.equal(relation.grain, 'relation')
+  assert.equal(relation.recallBudget, 2000, 'a relation question keeps the full recall budget')
+  assert.deepEqual(relation.channels, ['pages', 'recall'])
+  assert.equal(planHierarchyRetrieval({ promptText: 'Debug this', mode: 'none' }).action, 'none')
+  assert.equal(planHierarchyRetrieval({ promptText: '概括一下', mode: 'reflect' }).action, 'reflect')
+  assert.deepEqual(fact, planHierarchyRetrieval({ promptText: 'KV Cache 迁移需要传输哪些数据', mode: 'pages', recallMaxTokens: 1500, deadlineMs: 7000 }))
+})
+
+check('page-tree expansion mounts ancestors and refuses a stale neighbour', () => {
+  const pages = indexPageTree([
+    {
+      id: 'folder',
+      name: 'AI Infra',
+      kind: 'folder',
+      children: [
+        {
+          id: 'inference',
+          name: 'Inference',
+          kind: 'page',
+          children: [
+            {
+              id: 'kv',
+              name: 'KV Cache',
+              kind: 'page',
+              children: [
+                { id: 'migration', name: 'Migration', kind: 'page' },
+                { id: 'old', name: 'Old Migration', kind: 'page', is_stale: true },
+              ],
+            },
+            { id: 'scheduling', name: 'Scheduling', kind: 'page' },
+          ],
+        },
+      ],
+    },
+  ])
+  const migration = pages.find((page) => page.id === 'migration')
+  assert.equal(migration.parentId, 'kv')
+  assert.equal(migration.path, 'AI Infra/Inference/KV Cache/Migration')
+  assert.equal(pages.some((page) => page.id === 'folder'), false, 'a folder is a path segment, not a page')
+
+  const fact = expandPageHits({ pages, hitIds: ['migration'], grain: 'fact' })
+  assert.deepEqual(fact.seeds, ['migration'])
+  assert.deepEqual(fact.expanded, ['kv', 'inference'])
+  assert.equal(fact.expanded.includes('old'), false)
+  assert.equal(fact.expanded.includes('scheduling'), false, 'a fact question does not pull siblings')
+
+  const summary = expandPageHits({ pages, hitIds: ['kv'], grain: 'summary' })
+  assert.deepEqual(summary.expanded, ['inference', 'scheduling'])
+  assert.equal(summary.expanded.includes('old'), false, 'a stale child is not a sibling expansion')
+  assert.equal(summary.expanded.includes('migration'), false, 'summary expansion does not pull children')
+})
+
+check('a hydrated parent supplies one context line and nothing else is copied', () => {
+  const long = `推理页面统管缓存。${'缓存'.repeat(200)}`
+  assert.equal(parentContextLine(`路径：Inference\n\n${long}`, 24).length, 24)
+  assert.equal(parentContextLine('路径：Inference\n# 标题'), '')
+  assert.equal(
+    parentContextLine('version: 1\nacl: team\n关联：别的页\n父页：推理页面统管缓存。'),
+    '父页：推理页面统管缓存。',
+  )
+  assert.equal(parentContextLine('version: 1\nacl: team'), '')
+  // A real Hindsight page opens with YAML frontmatter. Its `---` fence is not
+  // a sentence, and its fields are bookkeeping rather than memory.
+  const page = [
+    '---',
+    'id: "kp-1"',
+    'type: "page"',
+    'title: "Key Decisions"',
+    'description: "Trade-offs recorded for this repo."',
+    '---',
+    '',
+    '父页：推理页面统管缓存。',
+  ].join('\n')
+  assert.equal(parentContextLine(page), '父页：推理页面统管缓存。')
+  assert.equal(stripFrontmatter(page).startsWith('父页：'), true)
+  assert.equal(stripFrontmatter('没有 frontmatter 的正文。'), '没有 frontmatter 的正文。')
+  assert.equal(stripFrontmatter('---\nid: "x"\n没闭合'), '---\nid: "x"\n没闭合', 'an unterminated block is left alone')
+  const section = composeHierarchySections([{ id: 'kp-1', title: 'Key Decisions', body: page }], 1_000_000)[0]
+  assert.equal(section.includes('type: "page"'), false, 'frontmatter is not injected as content')
+  assert.match(section, /父页：推理页面统管缓存/)
+  const items = annotateParentContext([
+    { id: 'inference', body: '父页：推理页面统管缓存。' },
+    { id: 'kv', body: '子页：迁移需要传输块表。' },
+    { id: 'orphan', body: '没有父页。' },
+  ], new Map([['kv', 'inference'], ['orphan', 'missing']]))
+  assert.equal(items[1].parentSummary, '父页：推理页面统管缓存。')
+  assert.equal(items[0].parentSummary, undefined, 'a root page does not invent a parent')
+  assert.equal(items[2].parentSummary, undefined)
+  const child = {
+    id: 'kv',
+    title: 'KV Cache',
+    path: 'Inference/KV Cache',
+    body: '子页：迁移需要传输块表。',
+    parentId: 'inference',
+    parentSummary: '父页：推理页面统管缓存。',
+  }
+  const parent = { id: 'inference', title: 'Inference', path: 'Inference', body: '父页：推理页面统管缓存。' }
+  const both = composeHierarchySections([child, parent], 1_000_000).join('\n\n')
+  const childAt = both.indexOf('## KV Cache')
+  const parentAt = both.indexOf('## Inference')
+  assert.ok(childAt >= 0 && parentAt > childAt)
+  assert.equal(both.slice(childAt, parentAt).includes('上级：'), false, 'the parent section makes the copied line redundant')
+  const childAlone = composeHierarchySections([child], 1_000_000)[0]
+  const tight = composeHierarchySections([child, parent], childAlone.length + 1).join('\n\n')
+  assert.match(tight, /上级：父页：推理页面统管缓存/)
+  assert.equal(tight.includes('## Inference'), false, 'a dropped parent stays available as one line on the child')
+})
+
+check('one oversized page does not hide a later page that still fits', () => {
+  const child = {
+    id: 'kv',
+    title: 'KV Cache',
+    body: '迁移需要传输块表。',
+    parentId: 'inference',
+    parentSummary: '推理页面统管缓存。',
+  }
+  const huge = { id: 'inference', title: 'Inference', body: '父页。'.repeat(80) }
+  const later = {
+    id: 'blocks',
+    title: 'Blocks',
+    body: '块表属于这一版。',
+    parentId: 'inference',
+    parentSummary: '推理页面统管缓存。',
+  }
+  const childSection = composeHierarchySections([child], 1_000_000)[0]
+  const laterSection = composeHierarchySections([later], 1_000_000)[0]
+  const text = composeHierarchySections(
+    [child, huge, later],
+    childSection.length + laterSection.length + 8,
+  ).join('\n\n')
+  assert.match(text, /迁移需要传输块表/)
+  assert.match(text, /块表属于这一版/)
+  assert.equal(text.includes('父页。父页'), false, 'the oversized page is skipped')
+  assert.match(text, /上级：推理页面统管缓存/)
+  assert.equal(composeHierarchySections([huge], 10).length, 1, 'the first page is kept even when it alone exceeds the ceiling')
+})
+
+check('a parent line does not crowd out a parent section that fits', () => {
+  const child = {
+    id: 'kv',
+    title: 'KV Cache',
+    path: 'Inference/KV Cache',
+    body: '子页：迁移需要传输块表。',
+    parentId: 'inference',
+    parentSummary: '父页：推理页面统管缓存。',
+  }
+  const parent = {
+    id: 'inference',
+    title: 'Inference',
+    path: 'Inference',
+    body: '父页：推理页面统管缓存。',
+  }
+  const bareChild = composeHierarchySections([{ ...child, parentSummary: '' }], 1_000_000)[0]
+  const parentSection = composeHierarchySections([parent], 1_000_000)[0]
+  const text = composeHierarchySections(
+    [child, parent],
+    bareChild.length + parentSection.length + 4,
+  ).join('\n\n')
+  assert.match(text, /## KV Cache/)
+  assert.match(text, /## Inference/)
+  assert.equal(text.includes('上级：'), false, 'the parent section is in the payload, so the stand-in line is not reserved')
+})
+
+check('an explicit grain beats an older relation cue in the context', () => {
+  const context = '概括 KV Cache Migration 和 P/D 分离的关系\nKV Cache 迁移需要传输哪些数据'
+  const text = [
+    '## KV Cache',
+    '',
+    '迁移需要传输块表。',
+    '',
+    '## Scheduling',
+    '',
+    '调度器和迁移无关。',
+  ].join('\n')
+  const mixed = hierarchyView({ text, contextText: context, budget: 220, count: estimateTokens })
+  const current = hierarchyView({ text, contextText: context, grain: 'fact', budget: 220, count: estimateTokens })
+  assert.match(mixed.text, /grain relation/)
+  assert.match(current.text, /grain fact/)
+  assert.match(current.text, /content 0\.7/)
+})
+
+check('a stale page keeps its text and loses a fixed joint penalty', () => {
+  const query = '迁移需要传输哪些数据'
+  const fresh = scoreHierarchyNodes({
+    nodes: nodesFromMarkdown('## KV Cache\n\n迁移需要传输块表。'),
+    contextText: query,
+  })
+  const stale = scoreHierarchyNodes({
+    nodes: nodesFromMarkdown('## KV Cache\n\n过期：是\n\n迁移需要传输块表。'),
+    contextText: query,
+  })
+  const freshBody = fresh[fresh.length - 1]
+  const staleBody = stale[stale.length - 1]
+  assert.equal(freshBody.freshness, 0)
+  assert.equal(staleBody.freshness, 0, 'a stale flag is not a measured age')
+  assert.ok(staleBody.joint < freshBody.joint)
+  assert.ok(Math.abs((freshBody.joint - staleBody.joint) - 0.35) < 1e-9)
+  const view = hierarchyView({
+    text: [
+      '## KV Cache',
+      '',
+      '路径：Inference/KV Cache',
+      '',
+      '过期：是',
+      '',
+      '上级：推理页面统管缓存。',
+      '',
+      '证据：块表在传输清单里。',
+      '',
+      '迁移需要传输块表。',
+      '',
+      '## Scheduling',
+      '',
+      '调度器与此无关。',
+    ].join('\n'),
+    contextText: query,
+    budget: 400,
+    count: estimateTokens,
+  })
+  assert.ok(view, 'a stale page still renders')
+  assert.match(view.text, /路径：Inference\/KV Cache/)
+  assert.match(view.text, /过期：是/)
+  assert.match(view.text, /上级：推理页面统管缓存/)
+  assert.match(view.text, /证据：块表在传输清单里/)
+  assert.match(view.text, /迁移需要传输块表/)
+  assert.equal(view.text.includes('调度器与此无关'), false)
+  const body = nodesFromMarkdown([
+    '## KV Cache',
+    '',
+    '路径：Inference/KV Cache',
+    '',
+    '迁移需要传输块表。',
+  ].join('\n')).find((node) => String(node.body).includes('迁移需要传输块表'))
+  assert.equal(body.path, 'Inference/KV Cache', 'a paragraph keeps its heading path instead of appending itself')
+  const heading = nodesFromMarkdown([
+    '## KV Cache',
+    '',
+    '路径：Inference/KV Cache',
+    '',
+    '迁移需要传输块表。',
+  ].join('\n')).find((node) => node.heading)
+  assert.equal(heading.path, 'Inference/KV Cache', 'the page keeps the path it named')
+})
+
+check('a paragraph is content, not a title or a path segment', () => {
+  const paragraph = 'The recorded decisions for this repo cluster around three trade-offs and were settled after a long discussion that named each one in turn.'.repeat(2)
+  const nodes = nodesFromMarkdown([
+    '## Key Decisions',
+    '',
+    paragraph,
+  ].join('\n'))
+  const body = nodes.find((node) => String(node.body).includes('cluster around three trade-offs'))
+  assert.ok(body.title.length <= 60, `a body title stays short, got ${body.title.length}`)
+  assert.match(body.title, /…$/, 'a long label is cut, not pasted whole')
+  assert.equal(body.path, 'Key Decisions', 'the path is the heading, not the sentence')
+  assert.equal(String(body.body).length > 200, true, 'the full text is still there to read')
+})
+
+check('a body heading that repeats the section title is not a second root', () => {
+  const page = [
+    '---',
+    'id: "kp-1"',
+    'title: "Key Decisions"',
+    '---',
+    '',
+    '# Key Decisions — dsh-hindsight-tuner',
+    '',
+    '正文第一段。',
+  ].join('\n')
+  const section = composeHierarchySections([{ id: 'kp-1', title: 'Key Decisions', path: 'Key Decisions', body: page }], 1_000_000)[0]
+  assert.equal(/^#\s+Key Decisions/m.test(section), false, 'the duplicate H1 is dropped')
+  const nodes = nodesFromMarkdown(section)
+  assert.equal(nodes.filter((node) => node.heading).length, 1, 'one heading, one root')
+  assert.match(nodes[0].title, /\(pageId: kp-1\)/, 'the section heading keeps the page id')
+  assert.match(section, /正文第一段/)
+})
+
+check('a long evidence line does not push the matching fact out of the budget', () => {
+  const text = [
+    '## KV Cache',
+    '',
+    `证据：${'无关证据'.repeat(80)}`,
+    '',
+    '迁移需要传输块表。',
+    '',
+    '## Scheduling',
+    '',
+    '调度器与此无关。',
+  ].join('\n')
+  const view = hierarchyView({
+    text,
+    contextText: '迁移需要传输哪些数据',
+    budget: 120,
+    count: estimateTokens,
+  })
+  assert.ok(view, 'the fact still renders')
+  assert.match(view.text, /迁移需要传输块表/)
+  assert.equal(view.text.includes('无关证据'), false, 'evidence that does not fit is dropped before the fact')
+})
+
+check('one long evidence bullet does not hide a later short one', () => {
+  const text = [
+    '## KV Cache',
+    '',
+    '证据：',
+    `- ${'无关证据'.repeat(40)}`,
+    '- 块表在传输清单里。',
+    '',
+    '迁移需要传输块表。',
+    '',
+    '## Scheduling',
+    '',
+    '调度器与此无关。',
+  ].join('\n')
+  const view = hierarchyView({
+    text,
+    contextText: '迁移需要传输哪些数据',
+    budget: 160,
+    count: estimateTokens,
+  })
+  assert.ok(view, 'the fact still renders')
+  assert.match(view.text, /迁移需要传输块表/)
+  assert.match(view.text, /证据：块表在传输清单里/)
+  assert.equal(view.text.includes('无关证据'), false)
+})
+
+check('a tight budget keeps the evidence bullet that matches the question', () => {
+  const text = [
+    '## KV Cache',
+    '',
+    '证据：',
+    '- 调度器今天没有变化。',
+    '- 迁移清单还提到块表。',
+    '',
+    '迁移需要传输块表。',
+    '',
+    '## Scheduling',
+    '',
+    '调度器与此无关，这段只是占位。'.repeat(8),
+  ].join('\n')
+  const tight = hierarchyView({
+    text,
+    contextText: '迁移需要传输哪些数据',
+    budget: 105,
+    count: estimateTokens,
+  })
+  assert.ok(tight, 'the page still renders')
+  assert.match(tight.text, /迁移需要传输块表/)
+  assert.match(tight.text, /证据：迁移清单还提到块表/)
+  assert.equal(tight.text.includes('调度器今天没有变化'), false, 'the unrelated bullet loses when only one fits')
+  const loose = hierarchyView({
+    text,
+    contextText: '迁移需要传输哪些数据',
+    budget: 400,
+    count: estimateTokens,
+  })
+  assert.match(loose.text, /证据：迁移清单还提到块表/)
+  assert.match(loose.text, /证据：调度器今天没有变化/, 'both bullets stay when the budget holds them')
+})
+
+check('an expanded page stays only when it shares the seed version and acl', () => {
+  const items = [
+    { id: 'kv', body: 'version: 1\nacl: team\n迁移需要传输块表。' },
+    { id: 'inference', expanded: true, body: 'version: 9\nacl: team\n父页不该出现。' },
+    { id: 'blocks', expanded: true, body: 'version: 1\nacl: team\n块表属于这一版。' },
+    { id: 'secret', expanded: true, body: 'version: 1\nacl: other\n别的权限不该出现。' },
+  ]
+  const parentIds = new Map([
+    ['kv', 'inference'],
+    ['blocks', 'kv'],
+    ['secret', 'kv'],
+    ['inference', null],
+  ])
+  const kept = retainExpandedPages(items, parentIds)
+  assert.deepEqual(kept.map((item) => item.id), ['kv', 'blocks'])
+})
+
+check('a related page is read only when the tree has it and the seed constraint matches', () => {
+  const pages = [
+    { id: 'kv', name: 'KV Cache', path: 'Inference/KV Cache', stale: false },
+    { id: 'schedule', name: 'Scheduling', path: 'Inference/Scheduling', stale: false },
+    { id: 'old', name: 'Old', path: 'Inference/Old', stale: true },
+    { id: 'secret', name: 'Secret', path: 'Inference/Secret', stale: false },
+  ]
+  const items = [
+    { id: 'kv', body: 'version: 1\n关联：Scheduling, Old, Secret, missing\n迁移需要传输块表。' },
+  ]
+  const planned = planRelatedReads({ pages, items, limit: 2 })
+  assert.deepEqual(planned.map((item) => item.id), ['schedule', 'secret'])
+  const kept = retainExpandedPages([
+    ...items,
+    { id: 'schedule', expanded: true, relatedFrom: 'kv', body: 'version: 1\n调度页。' },
+    { id: 'secret', expanded: true, relatedFrom: 'kv', body: 'version: 9\n不该出现。' },
+  ], new Map())
+  assert.deepEqual(kept.map((item) => item.id), ['kv', 'schedule'])
+})
+
+check('a multi-line body keeps every line under its node', () => {
+  const text = [
+    '## Key Decisions (pageId: kp-1)',
+    '',
+    '### Auto-tune',
+    '',
+    '结论一。',
+    '结论二。',
+  ].join('\n')
+  const view = hierarchyView({ text, contextText: '自动调参的结论', budget: 400, count: estimateTokens })
+  assert.ok(view)
+  const lines = view.text.split('\n')
+  const first = lines.findIndex((line) => line.includes('结论一。'))
+  const second = lines.findIndex((line) => line.includes('结论二。'))
+  assert.ok(first >= 0 && second === first + 1, 'the second line follows the first')
+  assert.equal(/^\S/.test(lines[second]), false, 'a continuation line is never at column zero')
+  assert.equal(
+    lines[second].match(/^ */)[0].length,
+    lines[first].match(/^ */)[0].length,
+    'both lines share the same indent',
+  )
+})
+
+check('a body section stays inside the page it came from', () => {
+  const body = ['## Standing decision', '', '这条决定保留。', '', '```sh', '# 注释不是标题', '```'].join('\n')
+  const section = composeHierarchySections([{ id: 'kp-1', title: 'Key Decisions', path: 'Key Decisions', body }], 1_000_000)[0]
+  const nodes = nodesFromMarkdown(section)
+  const roots = nodes.filter((node) => !node.parentId)
+  assert.equal(roots.length, 1, 'one page is one root')
+  assert.match(roots[0].title, /\(pageId: kp-1\)/)
+  const inner = nodes.find((node) => node.heading && node.title === 'Standing decision')
+  assert.equal(inner.parentId, roots[0].nodeId, 'the body section hangs under its page')
+  assert.equal(inner.path, 'Key Decisions/Standing decision')
+  assert.match(section, /# 注释不是标题/, 'a comment inside a fence is not demoted')
+})
+
+check('the footer reports the payload it actually rendered', () => {
+  const text = [
+    '## KV Cache',
+    '',
+    '证据：',
+    '- 块表在传输清单里。',
+    '- 迁移还需要索引。',
+    '',
+    '迁移需要传输块表。',
+  ].join('\n')
+  const view = hierarchyView({ text, contextText: '迁移需要传输哪些数据', budget: 400, count: estimateTokens })
+  assert.ok(view)
+  assert.match(view.text, /证据：块表在传输清单里/)
+  const shown = Number(/\(~(\d+) of ~\d+ tokens/.exec(view.text)[1])
+  const body = view.text.slice(0, view.text.indexOf('\n\n…[dsh-hindsight-tuner:'))
+  assert.equal(shown, estimateTokens(body), 'the reported number is the rendered body, evidence included')
+})
+
+check('page evidence sits under the page, not under its last subsection', () => {
+  const pages = [
+    '## Key Decisions (pageId: kp-1)',
+    '',
+    '路径：Key Decisions',
+    '',
+    '测量方法在这里定。',
+    '',
+    '## Measurement decision',
+    '',
+    '测量方法的补充说明。',
+  ].join('\n')
+  const recall = ['## Hindsight recalled memories', '- [fact] 测量方法在这里定，这条是页面级证据。'].join('\n')
+  const fused = fuseHierarchyChannels({ pagesText: pages, recallText: recall })
+  assert.equal(fused.attached, 1)
+  const view = hierarchyView({ text: fused.text, contextText: '测量方法在哪里定的', budget: 400, count: estimateTokens })
+  assert.ok(view)
+  const lines = view.text.split('\n')
+  const pageAt = lines.findIndex((line) => line.startsWith('主题：Key Decisions'))
+  const evidenceAt = lines.findIndex((line) => /证据：.*测量方法在这里定/.test(line))
+  assert.ok(pageAt >= 0 && evidenceAt > pageAt, 'the evidence is under the page')
+  assert.equal(lines[evidenceAt].match(/^ */)[0].length, 2, 'it sits one level under the page')
+  const subAt = lines.findIndex((line) => line.startsWith('主题：Measurement decision'))
+  assert.ok(subAt === -1 || subAt > evidenceAt, 'a later subsection does not take the page evidence')
+  assert.match(view.text, /kept \d+ of \d+ nodes \(~\d+ of ~\d+ tokens/, 'the total is never smaller than the part kept')
+  const [, keptTokens, totalTokens] = /\(~(\d+) of ~(\d+) tokens/.exec(view.text)
+  assert.ok(Number(totalTokens) >= Number(keptTokens))
+})
+
+check('a bullet block is not labelled 摘要', () => {
+  const text = [
+    '## Key Decisions (pageId: kp-1)',
+    '',
+    '- [experience] 一条经验事实。',
+    '- [observation] 另一条观察。',
+  ].join('\n')
+  const view = hierarchyView({ text, contextText: '经验事实', budget: 400, count: estimateTokens })
+  assert.ok(view)
+  assert.equal(view.text.includes('摘要：- [experience]'), false)
+  assert.match(view.text, /- \[experience\] 一条经验事实。/)
+})
+
+check('evidence from a page that did not fit is not lost', () => {
+  const huge = '无关的长页面内容。'.repeat(300)
+  const text = [
+    '## Small (pageId: p1)',
+    '',
+    '迁移需要传输块表。',
+    '',
+    '## Huge (pageId: p2)',
+    '',
+    `路径：${'很长的路径段/'.repeat(60)}`,
+    '',
+    '证据：',
+    '- 迁移清单还提到块表要一起传。',
+    '',
+    huge,
+  ].join('\n')
+  const view = hierarchyView({ text, contextText: '迁移需要传输哪些数据', budget: 200, count: estimateTokens })
+  assert.ok(view)
+  assert.match(view.text, /迁移清单还提到块表要一起传/, 'the fact survives its page')
+  assert.match(view.text, /未挂接证据/)
+  assert.equal(view.text.includes('无关的长页面内容'), false, 'the oversized page itself is still dropped')
+  assert.equal(view.reasons.unattached, 1)
+  assert.equal(view.evidence.kept, 1, 'the rescued line is counted as delivered')
+  assert.equal(view.evidence.rescued, 1, 'and as rescued rather than attached to its page')
+  const [, kept, total] = /kept (\d+) of (\d+) nodes/.exec(view.text)
+  assert.equal(Number(kept) <= Number(total), true, 'the rescued section is counted in the total')
+})
+
+check('a page bought for its evidence is dropped when no line of it fits', () => {
+  const text = [
+    '## Small (pageId: p1)',
+    '',
+    '迁移需要传输块表。',
+    '',
+    '## Huge (pageId: p2)',
+    '',
+    '证据：',
+    `- ${'无关的长证据。'.repeat(400)}`,
+    '',
+    '正文。',
+  ].join('\n')
+  const view = hierarchyView({ text, contextText: '迁移需要传输哪些数据', budget: 120, count: estimateTokens })
+  assert.ok(view)
+  assert.match(view.text, /迁移需要传输块表/)
+  assert.equal(view.text.includes('## Huge'), false, 'no title with nothing under it')
+  assert.equal(view.text.includes('无关的长证据'), false)
+})
+
+check('a page the bank returned survives a question that shares no word with it', () => {
+  const text = [
+    '## Architecture (pageId: p1)',
+    '',
+    '命中：是',
+    '',
+    'The retrieval pipeline keeps a parent chain and a decayed score.',
+    '',
+    '## Gardening (pageId: p2)',
+    '',
+    'tomatoes and soil are unrelated.',
+  ].join('\n')
+  const view = hierarchyView({
+    text,
+    contextText: '父页衰减是怎么算的',
+    budget: 400,
+    count: estimateTokens,
+  })
+  assert.ok(view, 'the hit page is a seed even with no lexical overlap')
+  assert.match(view.text, /retrieval pipeline keeps a parent chain/)
+  assert.equal(view.text.includes('命中：是'), false, 'the marker never reaches the model')
+  assert.equal(view.text.includes('tomatoes'), false)
+  assert.equal(view.hits, 2, 'the hit page heading and its block carry the bank prior')
+  const withoutMarker = hierarchyView({
+    text: text.replace('命中：是\n\n', ''),
+    contextText: '父页衰减是怎么算的',
+    budget: 400,
+    count: estimateTokens,
+  })
+  assert.equal(withoutMarker, null, 'without the marker the same page has no signal and the view declines')
+})
+
+check('a page that owns matching evidence is a candidate on its own', () => {
+  // The heading is bare, so it is normally scaffolding and never a seed. When
+  // it owns evidence that overlaps the turn, the page and its facts are worth a
+  // slot even though its prose does not match.
+  const text = [
+    '## Records (pageId: p1)',
+    '',
+    '证据：',
+    '- 迁移清单还提到块表。',
+    '',
+    'The page body talks about something else entirely.',
+  ].join('\n')
+  const view = hierarchyView({ text, contextText: '迁移需要传输哪些数据', budget: 300, count: estimateTokens })
+  assert.ok(view, 'the page is kept for its evidence')
+  assert.match(view.text, /证据：迁移清单还提到块表/)
+  assert.equal(view.evidence.kept, 1)
+})
+
+check('a heading is printed once, not again as a body line', () => {
+  const text = [
+    '## 全局偏好（跨项目）[global-pref]',
+    '- [world] 用户偏好：只用本地服务。',
+    '- [observation] 回答用中文。',
+    '',
+    '## Gardening',
+    '',
+    'tomatoes and soil are unrelated.',
+  ].join('\n')
+  const view = hierarchyView({ text, contextText: '用户偏好是什么', budget: 400, count: estimateTokens })
+  assert.ok(view)
+  const headingLines = view.text.split('\n').filter((line) => /^#+\s/.test(line.trim()))
+  assert.equal(headingLines.length, 0, 'no raw heading line survives next to its label')
+  assert.equal(view.text.split('全局偏好（跨项目）[global-pref]').length - 1, 1, 'the title appears once')
+  assert.match(view.text, /用户偏好：只用本地服务/)
+  assert.match(view.text, /回答用中文/)
+})
+
+check('the rendered tree is byte-stable for a fixed payload', () => {
+  // Five separate rendering bugs were found on real data: a heading printed
+  // twice, a wrapped body at column zero, a path built from a paragraph, a
+  // section outside its page, and a bullet labelled `摘要`. This pins the whole
+  // shape so the next one fails here instead of in a transcript.
+  const text = [
+    '## Inference (pageId: p1)',
+    '',
+    '路径：Inference',
+    '',
+    '推理页面统管缓存。',
+    '',
+    '## KV Cache (pageId: p2)',
+    '',
+    '路径：Inference/KV Cache',
+    '',
+    '过期：是',
+    '',
+    '证据：',
+    '- 块表在传输清单里。',
+    '',
+    '迁移需要传输块表。',
+  ].join('\n')
+  const view = hierarchyView({ text, contextText: '迁移需要传输哪些数据', budget: 800, count: estimateTokens })
+  assert.ok(view)
+  const cut = view.text.indexOf('\n\n…[dsh-hindsight-tuner:')
+  assert.ok(cut > 0, 'the footer is present')
+  assert.equal(view.text.slice(0, cut), [
+    '主题：KV Cache (pageId: p2)',
+    '  路径：Inference/KV Cache',
+    '  过期：是',
+    '  证据：块表在传输清单里。',
+    '  摘要：迁移需要传输块表。',
+  ].join('\n'))
+  assert.match(
+    view.text.slice(cut),
+    /hierarchy view kept 2 of 4 nodes \(~\d+ of ~\d+ tokens; grain fact; weights content 0\.7, path 0\.1, summary 0\.1, context 0\.1; dsh-hindsight-tuner\/hierarchy-view@1\)\./,
+  )
+})
+
+check('a page bought for its evidence reports the lines that did not fit', () => {
+  const text = [
+    '## Page (pageId: p1)',
+    '',
+    '证据：',
+    '- 迁移清单还提到块表。',
+    `- ${'无关的长证据。'.repeat(30)}`,
+    '',
+    '迁移需要传输块表。',
+  ].join('\n')
+  const view = hierarchyView({ text, contextText: '迁移需要传输哪些数据', budget: 150, count: estimateTokens })
+  assert.ok(view)
+  assert.equal(view.evidence.kept, 1, 'the short line fits')
+  assert.equal(view.evidence.dropped, 1, 'the long line is reported as left out, not silently missing')
+  assert.equal(view.text.includes('无关的长证据'), false)
+})
+
+check('one merged recall line yields several facts', () => {
+  // Hindsight joins several memories into one bullet as `(2026-… …)` groups.
+  // Treating the whole line as one admission unit loses all of them when the
+  // ceiling cannot hold a 200-token line.
+  const text = [
+    '## Records (pageId: p1)',
+    '',
+    '证据：',
+    '- [observation] 迁移需要传输块表。 (2026-11-29 09:26: 第一段补充说明。) (2026-11-29 05:40: 第二段补充说明。)',
+    '',
+    '迁移需要传输索引。',
+  ].join('\n')
+  const view = hierarchyView({ text, contextText: '迁移需要传输哪些数据', budget: 200, count: estimateTokens })
+  assert.ok(view)
+  assert.equal(view.evidence.kept, 3, 'the main line and both joined memories are separate facts')
+  assert.match(view.text, /证据：\[observation\] 迁移需要传输块表。/)
+  assert.match(view.text, /证据：2026-11-29 09:26: 第一段补充说明。/)
+  assert.match(view.text, /证据：2026-11-29 05:40: 第二段补充说明。/)
+  // A line with no such group is not split.
+  const plain = hierarchyView({
+    text: ['## Records (pageId: p1)', '', '证据：', '- 迁移需要传输块表。', '', '迁移需要传输索引。'].join('\n'),
+    contextText: '迁移需要传输哪些数据',
+    budget: 200,
+    count: estimateTokens,
+  })
+  assert.equal(plain.evidence.kept, 1)
+})
+
+check('a tight ceiling spends the source pointer on a fact instead', () => {
+  // The Sources: line is this compiler's own annotation. When the payload is a
+  // few tokens short of carrying a fact, the fact is worth more than the pointer.
+  const text = [
+    '## Records (pageId: p1)',
+    '',
+    '证据：',
+    '- 迁移清单还提到块表。',
+    '',
+    '见 lib/governor.js:120 的实现。',
+  ].join('\n')
+  const tight = hierarchyView({ text, contextText: '迁移需要传输哪些数据', budget: 95, count: estimateTokens })
+  assert.ok(tight)
+  assert.equal(tight.evidence.kept, 1, 'the fact is delivered')
+  assert.match(tight.text, /证据：迁移清单还提到块表/)
+  assert.equal(tight.text.includes('Sources:'), false, 'the pointer gave way')
+  const roomy = hierarchyView({ text, contextText: '迁移需要传输哪些数据', budget: 140, count: estimateTokens })
+  assert.equal(roomy.evidence.kept, 1)
+  assert.match(roomy.text, /Sources:/, 'with room to spare the pointer stays')
+})
+
+check('the numbers the README states are the numbers the code uses', () => {
+  // These values are written out in README and docs/ARCHITECTURE. Nothing else
+  // would notice if one moved and the prose did not, so pin both sides here.
+  assert.equal(DEFAULT_PARENT_DECAY, 0.6, 'hop decay rho')
+  assert.equal(DEFAULT_MAX_ANCESTOR_DEPTH, 4, 'ancestor depth cap')
+  assert.equal(STALE_PENALTY, 0.35, 'stale joint penalty')
+  assert.equal(MAX_EXPANSION_NODES, 6, 'expansion cap')
+  assert.equal(HIT_SEMANTIC_FLOOR, 0.2, 'bank search prior')
+  assert.equal(CHILD_SUPPORT_MIN_SEMANTIC, 0.5, 'child support threshold')
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
+  for (const phrase of ['ρ = 0.6', 'depth ≤ 4', 'subtracts 0.35', 'prior (`0.2`)']) {
+    assert.equal(readme.includes(phrase), true, `the README still states "${phrase}"`)
+  }
+})
+
+check('a merged line survives parentheses inside its groups', () => {
+  const line = '- 主事实 (2026-11-29 09:26: a(b)c) 尾巴 (2026-11-29 05:40: 末段（带括号）。)'
+  const text = ['## P (pageId: p1)', '', '证据：', line, '', '主事实正文。'].join('\n')
+  const view = hierarchyView({ text, contextText: '主事实在哪里', budget: 400, count: estimateTokens })
+  assert.ok(view)
+  const evidence = view.text.split('\n').filter((row) => row.includes('证据：')).map((row) => row.trim())
+  assert.deepEqual(evidence, [
+    '证据：主事实',
+    '证据：2026-11-29 09:26: a(b)c 尾巴',
+    '证据：2026-11-29 05:40: 末段（带括号）。',
+  ])
+  for (const row of evidence) {
+    const opens = (row.match(/\(/g) ?? []).length
+    const closes = (row.match(/\)/g) ?? []).length
+    assert.equal(opens, closes, `the row keeps its parentheses balanced: ${row}`)
+  }
+})
+
+check('unattached evidence survives a hierarchy view that drops an unrelated page', () => {
+  const filler = '另一段足够长的无关内容，用来占满预算。'.repeat(6)
+  const text = [
+    '## KV Cache (pageId: kv)',
+    '',
+    '迁移需要传输块表。',
+    '',
+    '## Scheduling (pageId: sched)',
+    '',
+    filler,
+    '',
+    '## 未挂接证据',
+    '',
+    '- [fact] 这条事实没有挂到任何页面。',
+  ].join('\n')
+  const view = hierarchyView({
+    text,
+    contextText: '迁移需要传输哪些数据',
+    budget: 160,
+    count: estimateTokens,
+  })
+  assert.ok(view, 'a matching page still renders')
+  assert.match(view.text, /迁移需要传输块表/)
+  assert.match(view.text, /未挂接证据/)
+  assert.match(view.text, /这条事实没有挂到任何页面/)
+  assert.equal(view.text.includes('无关内容'), false, 'an unrelated page is still dropped')
+})
+
+check('a tight budget keeps the unmatched bullet that matches the question', () => {
+  const text = [
+    '## KV Cache (pageId: kv)',
+    '',
+    '迁移需要传输块表。',
+    '',
+    '## Scheduling (pageId: sched)',
+    '',
+    '调度器与此无关，这段只是占位。'.repeat(8),
+    '',
+    '## 未挂接证据',
+    '',
+    '- 调度器今天没有变化。',
+    '- 迁移清单还提到块表。',
+  ].join('\n')
+  const tight = hierarchyView({
+    text,
+    contextText: '迁移需要传输哪些数据',
+    budget: 120,
+    count: estimateTokens,
+  })
+  assert.ok(tight, 'a matching page still renders')
+  assert.match(tight.text, /迁移需要传输块表/)
+  assert.match(tight.text, /证据：迁移清单还提到块表/)
+  assert.equal(tight.text.includes('调度器今天没有变化'), false)
+  const loose = hierarchyView({
+    text,
+    contextText: '迁移需要传输哪些数据',
+    budget: 400,
+    count: estimateTokens,
+  })
+  assert.match(loose.text, /证据：迁移清单还提到块表/)
+  assert.match(loose.text, /证据：调度器今天没有变化/, 'both unmatched bullets stay when the budget holds them')
+})
+
+check('recall bullets hang on the overlapping page and nowhere else', () => {
+  const pages = [
+    '## Inference (pageId: inference)',
+    '',
+    '路径：Inference',
+    '',
+    '推理页面统管缓存。',
+    '',
+    '## KV Cache (pageId: kv)',
+    '',
+    '路径：Inference/KV Cache',
+    '',
+    '迁移需要传输块表。',
+  ].join('\n')
+  const recall = [
+    '## Hindsight recalled memories',
+    '- [fact] KV Cache 迁移还要带上索引。',
+    '- [fact] 番茄和园艺无关。',
+  ].join('\n')
+  const fused = fuseHierarchyChannels({ pagesText: pages, recallText: recall })
+  assert.equal(fused.attached, 1)
+  assert.equal(fused.unattached, 1)
+  const kvAt = fused.text.indexOf('## KV Cache')
+  const evidenceAt = fused.text.indexOf('证据：')
+  const looseAt = fused.text.indexOf('## 未挂接证据')
+  assert.ok(kvAt >= 0 && evidenceAt > kvAt && looseAt > evidenceAt)
+  assert.match(fused.text.slice(kvAt, looseAt), /KV Cache 迁移还要带上索引/)
+  assert.match(fused.text.slice(looseAt), /番茄和园艺无关/)
+  assert.doesNotMatch(fused.text, /Hindsight recalled memories/)
+  assert.equal(fuseHierarchyChannels({ pagesText: pages, recallText: '' }).text, pages)
+  assert.equal(fuseHierarchyChannels({ pagesText: '', recallText: recall }).text, recall)
+})
+
+check('a recall bullet the page already says is not paid for twice', () => {
+  const pages = '## KV Cache (pageId: kv)\n\n路径：Inference/KV Cache\n\n迁移需要传输块表。'
+  const recall = ['## Hindsight recalled memories', '- [fact] 迁移需要传输块表。'].join('\n')
+  const fused = fuseHierarchyChannels({ pagesText: pages, recallText: recall })
+  assert.equal(fused.deduped, 1, 'the repeated sentence is counted as covered')
+  assert.equal(fused.attached, 1)
+  assert.equal(fused.unattached, 0)
+  assert.equal(fused.text.includes('证据：'), false, 'nothing is repeated under the page')
+  assert.equal(fused.text.split('迁移需要传输块表。').length - 1, 1, 'the sentence appears exactly once')
+  // A bullet the page does not already say is still shown as evidence.
+  const other = fuseHierarchyChannels({
+    pagesText: pages,
+    recallText: ['## Hindsight recalled memories', '- [fact] 块表记录在迁移清单里。'].join('\n'),
+  })
+  assert.equal(other.deduped, 0)
+  assert.match(other.text, /证据：/)
+})
+
+check('sameConstraint refuses a missing tag and a different version', () => {
+  assert.equal(sameConstraint({ version: 12, acl: 'team' }, { version: 12, acl: 'team' }), true)
+  assert.equal(sameConstraint({ version: 12, acl: 'team' }, { version: 11, acl: 'team' }), false)
+  assert.equal(sameConstraint({ version: 12, acl: 'team' }, { version: 12, acl: null }), false)
+  assert.equal(sameConstraint({ version: null, acl: null }, { version: null, acl: null }), true)
+})
+
+check('hot children promote their parent above an unrelated node', () => {
+  const nodes = normalizeHierarchyNodes([
+    { nodeId: 'parent', title: 'KV Cache', text: '父级几乎不匹配查询', scores: unitScores(0.05) },
+    { nodeId: 'a', parentId: 'parent', title: 'Migration', text: '迁移缓存 A', scores: unitScores(0.9) },
+    { nodeId: 'b', parentId: 'parent', title: 'Transfer', text: '迁移缓存 B', scores: unitScores(0.9) },
+    { nodeId: 'other', title: 'Gardening', text: '无关但有一点分', scores: unitScores(0.4) },
+  ])
+  const scored = scoreHierarchyNodes({
+    nodes,
+    grain: 'fact',
+    componentWeights: { content: 1, path: 0, summary: 0, context: 0 },
+    jointWeights: { ...ZERO_JOINT, support: 0.6 },
+    contextText: '迁移',
+  })
+  const parent = scored.find((node) => node.nodeId === 'parent')
+  const other = scored.find((node) => node.nodeId === 'other')
+  assert.equal(parent.support, 1)
+  assert.ok(parent.joint > other.joint, `parent ${parent.joint} should beat unrelated ${other.joint}`)
+})
+
+check('a hierarchy view renders a tree and keeps the budget', () => {
+  const markdown = [
+    '# LLM Inference',
+    '',
+    '推理优化的整体技术方向，覆盖预填充和解码。',
+    '',
+    '## KV Cache Migration',
+    '',
+    '将缓存从 Prefill 节点迁移到 Decode 节点，可以避免重新计算前缀。',
+    '关联：P/D Disaggregation',
+    '',
+    '## P/D Disaggregation',
+    '',
+    'Prefill 与 Decode 分离部署，通过缓存传输实现计算阶段解耦。',
+    '',
+    '## Gardening',
+    '',
+    'tomatoes and soil are unrelated to this query and should lose.',
+  ].join('\n')
+  const query = 'KV Cache 迁移需要传输哪些数据'
+  const view = hierarchyView({ text: markdown, contextText: query, budget: 800, count: estimateTokens })
+  assert.ok(view, 'a multi-block recall produces a view')
+  assert.equal(view.grain, 'fact')
+  assert.deepEqual(view.componentWeights, { ...DEFAULT_COMPONENT_WEIGHTS.fact })
+  assert.equal(view.policyVersion, HIERARCHY_VIEW_VERSION)
+  assert.ok(view.text.includes('主题：'), 'the model sees a topic, not a flat chunk')
+  assert.ok(view.text.includes('子主题：KV Cache Migration') || view.text.includes('KV Cache Migration'), view.text)
+  assert.ok(view.text.includes('路径：'), 'the path is visible without opening another store')
+  assert.equal(view.text.includes('tomatoes'), false, 'an unrelated section is not dragged in')
+  assert.ok(view.tokens <= 800, 'the rendered tree, footer included, stays inside the budget')
+  assert.match(view.text, /hierarchy view kept \d+ of \d+ nodes/)
+  const again = hierarchyView({ text: markdown, contextText: query, budget: 800, count: estimateTokens })
+  assert.equal(again.text, view.text, 'the same recall and query render the same tree')
+})
+
+check('relation expansion crosses an explicit edge and stops at version and acl', () => {
+  const nodes = [
+    {
+      nodeId: 'stale-parent',
+      title: 'Old KV',
+      text: '旧父节点不该挂上',
+      version: 9,
+      acl: 'team',
+      scores: unitScores(0),
+    },
+    {
+      nodeId: 'parent',
+      parentId: 'stale-parent',
+      title: 'KV Cache',
+      text: '同版本父节点：缓存传输',
+      version: 12,
+      acl: 'team',
+      scores: unitScores(0.2),
+    },
+    {
+      nodeId: 'migration',
+      parentId: 'parent',
+      title: 'KV Cache Migration',
+      text: '将缓存从 Prefill 节点迁移到 Decode 节点。',
+      version: 12,
+      acl: 'team',
+      relatedIds: ['pd', 'stale-pd', 'other-acl'],
+      scores: unitScores(1),
+    },
+    {
+      nodeId: 'pd',
+      title: 'P/D Disaggregation',
+      text: 'Prefill 与 Decode 分离部署。',
+      version: 12,
+      acl: 'team',
+      scores: unitScores(0),
+    },
+    {
+      nodeId: 'stale-pd',
+      title: 'Old P/D',
+      text: '旧版本关联不该出现',
+      version: 11,
+      acl: 'team',
+      scores: unitScores(0),
+    },
+    {
+      nodeId: 'other-acl',
+      title: 'Secret sibling',
+      text: '其他权限不该出现',
+      version: 12,
+      acl: 'other',
+      scores: unitScores(0),
+    },
+  ]
+  const view = hierarchyView({
+    nodes,
+    contextText: 'KV Cache Migration 和 P/D 分离的关系',
+    budget: 4000,
+    count: (value) => String(value ?? '').length,
+    componentWeights: { content: 1, path: 0, summary: 0, context: 0 },
+    jointWeights: ZERO_JOINT,
+  })
+  assert.ok(view, 'relation query returns a view')
+  assert.equal(view.grain, 'relation')
+  assert.ok(view.text.includes('同版本父节点'), view.text)
+  assert.ok(view.text.includes('关联：P/D Disaggregation'), view.text)
+  assert.equal(view.text.includes('旧父节点不该挂上'), false, view.text)
+  assert.equal(view.text.includes('旧版本关联不该出现'), false, view.text)
+  assert.equal(view.text.includes('其他权限不该出现'), false, 'a different acl is not a seed and not an expansion')
+  const reasons = Object.fromEntries(view.selected.map((node) => [node.nodeId, node.reason]))
+  assert.equal(reasons.pd, 'related')
+  assert.equal(reasons.parent, 'ancestor')
+  assert.equal(view.reasons.related, 1, 'the view counts a section kept by a named edge')
+  assert.equal(view.reasons.ancestor, 1, 'and one kept as a parent')
+})
+
+check('a fact question keeps a related page whose own text does not match', () => {
+  const text = [
+    '## KV Cache',
+    '',
+    'version: 1',
+    '迁移需要传输块表。',
+    '关联：Scheduling',
+    '',
+    '## Scheduling',
+    '',
+    'version: 1',
+    '这块只记录值班表。',
+    '',
+    '## Secret',
+    '',
+    'version: 9',
+    '别的版本不该出现。',
+    '关联：KV Cache',
+  ].join('\n')
+  const view = hierarchyView({
+    text,
+    contextText: '迁移需要传输哪些数据',
+    budget: 800,
+    count: estimateTokens,
+  })
+  assert.ok(view)
+  assert.equal(view.grain, 'fact')
+  assert.match(view.text, /迁移需要传输块表/)
+  assert.match(view.text, /这块只记录值班表/)
+  assert.equal(view.text.includes('别的版本不该出现'), false)
+})
+
+check('summary grain prefers the shallow node over a deeper fact', () => {
+  const nodes = normalizeHierarchyNodes([
+    { nodeId: 'topic', title: 'Inference', text: '推理优化的整体技术方向', level: 1, scores: unitScores(0, { summary: 1 }) },
+    { nodeId: 'detail', parentId: 'topic', title: 'Migration', text: '具体传输字段列表', level: 3, scores: unitScores(0, { summary: 0.2 }) },
+  ])
+  const scored = scoreHierarchyNodes({
+    nodes,
+    grain: 'summary',
+    contextText: '概括推理优化的整体技术方向',
+    componentWeights: { content: 0, path: 0, summary: 1, context: 0 },
+    jointWeights: { ...ZERO_JOINT, hierarchy: 1 },
+  })
+  const topic = scored.find((node) => node.nodeId === 'topic')
+  const detail = scored.find((node) => node.nodeId === 'detail')
+  assert.ok(topic.hierarchy > detail.hierarchy, 'summary questions prefer the shallower node')
+  assert.ok(topic.joint > detail.joint)
+})
+
+check('nothing relevant returns null so the governor can truncate', () => {
+  const view = hierarchyView({
+    text: '## Alpha\n\nalpha tomatoes\n\n## Beta\n\nbeta soil',
+    contextText: 'lib/governor.js token budget',
+    budget: 500,
+  })
+  assert.equal(view, null)
+})
+
+const RECALL = [
+  '# LLM Inference',
+  '',
+  '推理优化的整体技术方向，覆盖预填充和解码阶段的资源调度。',
+  '',
+  '## KV Cache Migration',
+  '',
+  '将缓存从 Prefill 节点迁移到 Decode 节点，可以避免重新计算前缀。lib/governor.js 记录了这次 token budget 的约束。',
+  '',
+  '## Gardening',
+  '',
+  'tomatoes and soil are unrelated to this question.',
+  '',
+  '## Scheduling',
+  '',
+  '另一段足够长的无关内容，用来把召回撑过本轮上限，这样层级视图才会被调用。'.repeat(12),
+].join('\n')
+const PROMPT = 'KV Cache 迁移需要传输哪些数据，同时看 lib/governor.js 的 token budget'
+const METER = { mode: 'fast', measure: estimateTokens, count: estimateTokens, fastCount: estimateTokens }
+const JOURNAL_FILE = join(scratch, 'storages', 'dsh-hindsight-tuner', 'tuner.jsonl')
+
+function makeStats() {
+  return {
+    sources: {},
+    stackTurns: 0,
+    preSteps: 0,
+    prestepErrors: 0,
+    totalChars: 0,
+    totalTokens: 0,
+    turns: 0,
+    seen: 0,
+    lastTurnTokens: 0,
+    maxTurnTokens: 0,
+    scenarios: {},
+    tiers: {},
+    capped: 0,
+    dropped: 0,
+    trimmedTokens: 0,
+    viewTurns: 0,
+    viewKept: 0,
+    viewOmitted: 0,
+    reentered: 0,
+    deltas: 0,
+    deltaSaved: 0,
+    repeatSkips: 0,
+    savedTokens: 0,
+    lastRepeat: 0,
+  }
+}
+
+async function governOnce(settings, sessionId, history = [], recallText = RECALL) {
+  const stats = makeStats()
+  const governor = createGovernor({
+    maxInjectTokens: 260,
+    budgetPolicy: 'off',
+    repeatPolicy: 'inject',
+    repeatThreshold: 0.9,
+    verifyReminder: false,
+    viewContextMessages: 8,
+    sourceKind: 'plugin:hindsight',
+    decisionTrace: false,
+    ...settings,
+  }, stats, METER, {})
+  const decision = await governor.onPreStep(
+    { agent: { session: { header: { id: sessionId, cwd: scratch } } } },
+    async () => ({
+      kind: 'enter',
+      messages: [
+        ...history,
+        { id: `${sessionId}-h`, role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: PROMPT }] },
+        {
+          id: `${sessionId}-r`,
+          role: 'user',
+          source: { kind: 'plugin:hindsight', form: 'recall' },
+          content: [{ type: 'text', text: recallText }],
+        },
+      ],
+    }),
+  )
+  const message = decision?.messages?.find((entry) => entry?.source?.kind === 'plugin:hindsight')
+  const text = Array.isArray(message?.content)
+    ? (message.content.find((block) => block?.type === 'text')?.text ?? '')
+    : String(message?.content ?? '')
+  return { stats, governor, text }
+}
+
+function journalEvents(sessionId) {
+  flushJournal()
+  if (!existsSync(JOURNAL_FILE)) return []
+  return readFileSync(JOURNAL_FILE, 'utf8')
+    .split('\n')
+    .filter((line) => line.trim())
+    .map((line) => {
+      try { return JSON.parse(line) } catch { return null }
+    })
+    .filter((entry) => entry?.session === sessionId)
+}
+
+await checkAsync('the internal hit marker never reaches the model', async () => {
+  const recall = [
+    '## Architecture (pageId: p1)',
+    '',
+    '命中：是',
+    '',
+    '迁移需要传输块表。',
+  ].join('\n')
+  // The payload fits, so no view runs: this is the path where a marker could
+  // slip through, because the compiler never sees the text.
+  const fits = await governOnce({ viewPolicy: 'hierarchy', maxInjectTokens: 4000 }, 'marker-fit-gov', [], recall)
+  try {
+    assert.match(fits.text, /迁移需要传输块表/)
+    assert.equal(fits.text.includes('命中'), false, 'a delivered payload carries no internal marker')
+    assert.equal(fits.stats.viewTurns, 0, 'the payload fit, so no view ran')
+  } finally {
+    fits.governor.dispose()
+  }
+})
+
+await checkAsync('a hierarchy view keeps the envelope framing intact', async () => {
+  const { GLOBAL_PREF_OPEN, GLOBAL_PREF_CLOSE, MEMORY_ENVELOPE_CLOSE, VERIFY_REMINDER } = await import('../lib/envelope.js')
+  const recall = [
+    `${VERIFY_REMINDER}${GLOBAL_PREF_OPEN}`,
+    '- [world] 用户偏好：只访问本地服务。',
+    '- [observation] 回答用中文。',
+    GLOBAL_PREF_CLOSE,
+    '',
+    '## Page (pageId: p1)',
+    '',
+    '迁移需要传输块表。',
+    '',
+    '## Filler (pageId: p2)',
+    '',
+    '无关内容。'.repeat(200),
+  ].join('\n') + MEMORY_ENVELOPE_CLOSE
+  const stats = makeStats()
+  const governor = createGovernor({
+    maxInjectTokens: 300,
+    budgetPolicy: 'off',
+    repeatPolicy: 'inject',
+    repeatThreshold: 0.9,
+    verifyReminder: true,
+    viewPolicy: 'hierarchy',
+    viewContextMessages: 8,
+    sourceKind: 'plugin:hindsight',
+    decisionTrace: false,
+  }, stats, METER, {})
+  try {
+    const decision = await governor.onPreStep(
+      { agent: { session: { header: { id: 'env-gov', cwd: scratch } } } },
+      async () => ({
+        kind: 'enter',
+        messages: [
+          { id: 'env-h', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '迁移需要传输哪些数据' }] },
+          { id: 'env-r', role: 'user', source: { kind: 'plugin:hindsight', form: 'recall' }, content: [{ type: 'text', text: recall }] },
+        ],
+      }),
+    )
+    const message = decision.messages.find((entry) => entry?.source?.kind === 'plugin:hindsight')
+    const text = Array.isArray(message?.content)
+      ? (message.content.find((block) => block?.type === 'text')?.text ?? '')
+      : String(message?.content ?? '')
+    assert.ok(estimateTokens(text) <= 300, `the framed payload stays inside the ceiling (got ${estimateTokens(text)})`)
+    assert.equal(stats.viewTurns, 1, 'the hierarchy view ran under the envelope')
+    assert.equal(text.includes(VERIFY_REMINDER.split('\n')[0]), true, 'the unverified-memory prefix survives')
+    assert.equal(text.includes(GLOBAL_PREF_OPEN), true, 'the global-pref heading survives')
+    assert.equal(text.includes(GLOBAL_PREF_CLOSE), true, 'the global-pref footer survives')
+    assert.equal(text.trimEnd().endsWith(MEMORY_ENVELOPE_CLOSE.trim()), true, 'the envelope still closes')
+    assert.match(text, /主题：|子主题：/, 'the tree is inside the envelope')
+    assert.equal(text.includes('迁移需要传输块表'), true)
+  } finally {
+    governor.dispose()
+  }
+})
+
+await checkAsync('a realistic oversized payload still lands inside the ceiling', async () => {
+  // The other governor checks use a payload of a few hundred tokens. A bank
+  // payload is tens of thousands, which is where the trim has to hold and where
+  // the marker used to leak.
+  const blocks = []
+  for (let page = 0; page < 12; page += 1) {
+    blocks.push(`## Page ${page} (pageId: p${page})`, '', `路径：Root/Page ${page}`, '')
+    for (let line = 0; line < 90; line += 1) {
+      blocks.push(`迁移需要传输块表，第 ${page}-${line} 段说明，附带足够长的填充文字让载荷变大。`, '')
+    }
+  }
+  const recall = blocks.join('\n')
+  const stats = makeStats()
+  const governor = createGovernor({
+    maxInjectTokens: 2400,
+    budgetPolicy: 'off',
+    repeatPolicy: 'inject',
+    repeatThreshold: 0.9,
+    verifyReminder: false,
+    viewPolicy: 'hierarchy',
+    viewContextMessages: 8,
+    sourceKind: 'plugin:hindsight',
+    decisionTrace: false,
+  }, stats, METER, {})
+  try {
+    const before = estimateTokens(recall)
+    assert.ok(before > 2400 * 4, `the fixture has to be far over the ceiling (got ${before})`)
+    const decision = await governor.onPreStep(
+      { agent: { session: { header: { id: 'big-gov', cwd: scratch } } } },
+      async () => ({
+        kind: 'enter',
+        messages: [
+          { id: 'big-h', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: PROMPT }] },
+          { id: 'big-r', role: 'user', source: { kind: 'plugin:hindsight', form: 'recall' }, content: [{ type: 'text', text: recall }] },
+        ],
+      }),
+    )
+    const message = decision.messages.find((entry) => entry?.source?.kind === 'plugin:hindsight')
+    const text = Array.isArray(message?.content)
+      ? (message.content.find((block) => block?.type === 'text')?.text ?? '')
+      : String(message?.content ?? '')
+    assert.ok(estimateTokens(text) <= 2400, `the delivered payload stays inside the ceiling (got ${estimateTokens(text)})`)
+    assert.equal(stats.viewTurns, 1, 'the view ran instead of plain truncation')
+    assert.ok(stats.viewOmitted > 0, 'the view reports what it dropped')
+    assert.equal(text.includes('命中'), false)
+    assert.match(text, /^(主题|子主题)：/m)
+    assert.match(text, /hierarchy view kept/)
+  } finally {
+    governor.dispose()
+  }
+})
+
+await checkAsync('the governor delivers a hierarchy view only when opted in', async () => {
+  const hierarchy = await governOnce({ viewPolicy: 'hierarchy' }, 'hierarchy-gov')
+  try {
+    assert.match(hierarchy.text, /hierarchy view kept/)
+    assert.match(hierarchy.text, /主题：/)
+    assert.equal(estimateTokens(hierarchy.text) <= 260, true)
+    assert.equal(hierarchy.text.includes('tomatoes'), false)
+    assert.equal(hierarchy.text.includes('另一段足够长'), false)
+    assert.equal(hierarchy.stats.viewTurns, 1)
+    const row = journalEvents('hierarchy-gov').find((entry) => entry.event === 'inject_view')
+    assert.ok(row, 'hierarchy selection is journaled')
+    assert.equal(row.policy, 'hierarchy')
+    assert.equal(row.grain, 'fact')
+    assert.equal(row.policyVersion, HIERARCHY_VIEW_VERSION)
+    assert.deepEqual(row.componentWeights, { ...DEFAULT_COMPONENT_WEIGHTS.fact })
+    assert.ok(row.reasons && row.reasons.seed >= 1, 'the journal says why a section was kept')
+    assert.equal(
+      Object.values(row.reasons).reduce((sum, value) => sum + value, 0),
+      row.kept,
+      'every kept section is attributed to one reason',
+    )
+    assert.equal(typeof row.evidence?.kept, 'number', 'the journal says how much evidence reached the model')
+    assert.equal(typeof row.evidence?.rescued, 'number')
+    assert.equal(typeof row.hits, 'number', 'the journal says how much of the tree came from the bank search')
+  } finally {
+    hierarchy.governor.dispose()
+  }
+
+  const truncate = await governOnce({ viewPolicy: 'truncate' }, 'truncate-gov')
+  try {
+    assert.equal(truncate.text.includes('hierarchy view'), false)
+    assert.equal(truncate.stats.viewTurns, 0)
+  } finally {
+    truncate.governor.dispose()
+  }
+
+  const budgeted = await governOnce({ viewPolicy: 'budgeted' }, 'budgeted-gov')
+  try {
+    assert.match(budgeted.text, /budgeted view kept/)
+    assert.equal(budgeted.text.includes('hierarchy view'), false)
+  } finally {
+    budgeted.governor.dispose()
+  }
+
+  const inferred = await governOnce({ retrievalPolicy: 'hierarchy' }, 'inferred-gov')
+  try {
+    assert.match(inferred.text, /hierarchy view kept/)
+    assert.match(inferred.text, /主题：/)
+    const row = journalEvents('inferred-gov').find((entry) => entry.event === 'inject_view')
+    assert.equal(row?.policy, 'hierarchy')
+    assert.equal(row?.inferred, true, 'default truncate follows hierarchy retrieval')
+  } finally {
+    inferred.governor.dispose()
+  }
+
+  const currentQuestion = await governOnce({ viewPolicy: 'hierarchy' }, 'current-grain-gov', [
+    { id: 'older', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '概括 KV Cache Migration 和 P/D 分离的关系' }] },
+  ])
+  try {
+    const row = journalEvents('current-grain-gov').find((entry) => entry.event === 'inject_view')
+    assert.equal(row?.grain, 'fact', 'the newest question sets the weights, not the older relation turn')
+    assert.deepEqual(row?.componentWeights, { ...DEFAULT_COMPONENT_WEIGHTS.fact })
+  } finally {
+    currentQuestion.governor.dispose()
+  }
+
+  const keptBudgeted = await governOnce({ retrievalPolicy: 'hierarchy', viewPolicy: 'budgeted' }, 'kept-budgeted-gov')
+  try {
+    assert.match(keptBudgeted.text, /budgeted view kept/)
+    assert.equal(keptBudgeted.text.includes('hierarchy view'), false, 'an explicit budgeted view is not replaced')
+  } finally {
+    keptBudgeted.governor.dispose()
+  }
+})
+
+console.log('hierarchy-view: all checks passed')

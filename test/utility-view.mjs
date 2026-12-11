@@ -147,7 +147,7 @@ check('utility view constants are pinned and frozen', () => {
   assert.deepEqual({ ...UTILITY_LIMITS.weights }, { min: 0, max: 5 })
   assert.deepEqual({ ...UTILITY_LIMITS.alpha }, { min: 0.1, max: 2 })
   assert.deepEqual({ ...UTILITY_LIMITS.minPriority }, { min: 0, max: 1 })
-  assert.deepEqual([...VIEW_POLICY_VALUES], ['truncate', 'budgeted', 'utility'])
+  assert.deepEqual([...VIEW_POLICY_VALUES], ['truncate', 'budgeted', 'utility', 'hierarchy'])
   assert.equal(Object.isFrozen(DEFAULT_UTILITY_WEIGHTS), true)
   assert.equal(Object.isFrozen(UTILITY_WEIGHT_KEYS), true)
 })
@@ -481,13 +481,13 @@ check('invalid utility weights and alpha are reported by validateSettings', () =
 })
 
 check('viewPolicy accepts utility while truncate and budgeted remain valid', () => {
-  for (const policy of ['truncate', 'budgeted', 'utility']) {
+  for (const policy of ['truncate', 'budgeted', 'utility', 'hierarchy']) {
     const issues = validateSettings(normalizeConfig({ viewPolicy: policy }, {})).issues
     assert.deepEqual(issues, [], `${policy} is a valid view policy`)
   }
   const invalid = validateSettings(normalizeConfig({ viewPolicy: 'magic' }, {})).issues
   assert.deepEqual(invalid.map((issue) => issue.field), ['viewPolicy'])
-  assert.match(invalid[0].message, /truncate, budgeted or utility/)
+  assert.match(invalid[0].message, /truncate, budgeted, utility or hierarchy/)
 })
 
 // ---------------------------------------------------------------------------

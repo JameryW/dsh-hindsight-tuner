@@ -718,6 +718,220 @@ await check('adaptive lane: an edit prompt reads pages (recall is not consulted)
   assert.equal(eventRow(rows, 'retrieval_policy').action, 'pages')
 })
 
+await check('hierarchy lane: a fact question reads recall first, then pages', async () => {
+  writeConfig({ autoInject: 'pages' })
+  invalidatePagesCache()
+  requests.length = 0
+  setHandler((entry, send) => {
+    if (entry.method === 'POST' && entry.path === bankPath('/memories/recall')) return send(200, { results: FACT_RESULTS })
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/search')) {
+      return send(200, { results: [{ id: 'p1', name: 'KV Cache', path: 'inference/kv', content: 'Parent page: cache lives above the chunk.' }] })
+    }
+    send(404, { detail: 'Not Found' })
+  })
+  const { result: text, rows } = await withJournal(() => runLane(
+    settingsFor({}, { HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'hierarchy' }),
+    { promptText: 'KV Cache 迁移需要传输哪些数据' },
+  ))
+  assert.match(text, /## 未挂接证据/)
+  assert.match(text, /Pitfall: a per-request timeout does not bound the whole read/)
+  assert.match(text, /Parent page: cache lives above the chunk/)
+  const order = requestPaths()
+  const recallAt = order.findIndex((path) => path.includes('/memories/recall'))
+  const pagesAt = order.findIndex((path) => path.includes('/pages/search'))
+  assert.ok(recallAt >= 0 && pagesAt > recallAt, `recall must precede pages, got ${order.join(' | ')}`)
+  const policy = eventRow(rows, 'retrieval_policy')
+  assert.equal(policy.action, 'hierarchy')
+  assert.equal(policy.grain, 'fact')
+  assert.deepEqual(policy.channels, ['recall', 'pages'])
+  assert.equal(policy.policyVersion, 'dsh-hindsight-tuner/hierarchy-retrieval@1')
+  assert.equal(policy.attached, 0)
+  assert.equal(policy.unattached, 2)
+  assert.equal(policy.recallBudget, 2000)
+  const factRecall = requests.find((entry) => entry.path.includes('/memories/recall'))
+  assert.equal(factRecall.body.max_tokens, 2000)
+})
+
+await check('hierarchy lane: a summary question reads pages first and still keeps leaf recall', async () => {
+  writeConfig({ autoInject: 'recall' })
+  invalidatePagesCache()
+  requests.length = 0
+  setHandler((entry, send) => {
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/search')) {
+      return send(200, { results: [{ id: 'p1', name: 'Inference', content: '整体技术方向写在页面上。' }] })
+    }
+    if (entry.method === 'POST' && entry.path === bankPath('/memories/recall')) return send(200, { results: FACT_RESULTS })
+    send(404, { detail: 'Not Found' })
+  })
+  const { result: text, rows } = await withJournal(() => runLane(
+    settingsFor({}, { HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'hierarchy' }),
+    { promptText: '概括推理优化的整体技术方向' },
+  ))
+  assert.match(text, /整体技术方向写在页面上/)
+  assert.match(text, /## 未挂接证据/)
+  assert.match(text, /The lane must share one absolute deadline per turn/)
+  const order = requestPaths()
+  const recallAt = order.findIndex((path) => path.includes('/memories/recall'))
+  const pagesAt = order.findIndex((path) => path.includes('/pages/search'))
+  assert.ok(pagesAt >= 0 && recallAt > pagesAt, `pages must precede recall, got ${order.join(' | ')}`)
+  assert.equal(eventRow(rows, 'retrieval_policy').grain, 'summary')
+  assert.deepEqual(eventRow(rows, 'retrieval_policy').channels, ['pages', 'recall'])
+  assert.equal(eventRow(rows, 'retrieval_policy').recallBudget, 1000)
+  const summaryRecall = requests.find((entry) => entry.path.includes('/memories/recall'))
+  assert.equal(summaryRecall.body.max_tokens, 1000, 'summary recall is the safety net, not a second full read')
+})
+
+await check('hierarchy lane: a page hit also reads its ancestor from the page tree', async () => {
+  writeConfig({ autoInject: 'pages' })
+  invalidatePagesCache()
+  requests.length = 0
+  const tree = {
+    roots: [
+      {
+        id: 'inference',
+        name: 'Inference',
+        kind: 'page',
+        children: [
+          { id: 'kv', name: 'KV Cache', kind: 'page', is_stale: true },
+          { id: 'old', name: 'Old Cache', kind: 'page', is_stale: true },
+        ],
+      },
+    ],
+  }
+  setHandler((entry, send) => {
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/search')) {
+      return send(200, { results: [{ id: 'kv', name: 'KV Cache', content: '' }] })
+    }
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/tree')) return send(200, tree)
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/kv')) {
+      return send(200, { id: 'kv', name: 'KV Cache', content: '子页：迁移需要传输块表。' })
+    }
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/inference')) {
+      return send(200, { id: 'inference', name: 'Inference', content: '父页：推理页面统管缓存。' })
+    }
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/old')) {
+      return send(500, { detail: 'a stale neighbour must not be read' })
+    }
+    if (entry.method === 'POST' && entry.path === bankPath('/memories/recall')) return send(200, { results: FACT_RESULTS })
+    send(404, { detail: 'Not Found' })
+  })
+  const { result: text, rows } = await withJournal(() => runLane(
+    settingsFor({}, { HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'hierarchy' }),
+    { promptText: 'KV Cache 迁移需要传输哪些数据' },
+  ))
+  assert.match(text, /子页：迁移需要传输块表/)
+  assert.match(text, /父页：推理页面统管缓存/)
+  assert.match(text, /路径：Inference\/KV Cache/)
+  assert.match(text, /过期：是/)
+  assert.ok(text.indexOf('过期：是') < text.indexOf('## Inference'), 'only the stale hit is marked')
+  const childAt = text.indexOf('## KV Cache')
+  const parentAt = text.indexOf('## Inference')
+  assert.ok(childAt >= 0 && parentAt > childAt, 'the hit stays ahead of its expanded parent')
+  assert.equal(text.slice(childAt, parentAt).includes('上级：'), false, 'the parent section is already in this payload')
+  assert.doesNotMatch(text.slice(parentAt >= 0 ? parentAt : 0, parentAt >= 0 ? parentAt + 180 : 0), /上级：/, 'a root page does not get a parent line')
+  assert.equal(countRequests('GET', '/pages/old'), 0, 'stale neighbours are not hydrated')
+  const pagesRow = rows.find((row) => row.event === 'builtin_pages_ok')
+  assert.equal(pagesRow?.expanded, 1)
+})
+
+await check('hierarchy lane: an expanded page with another version is not injected', async () => {
+  writeConfig({ autoInject: 'pages' })
+  invalidatePagesCache()
+  requests.length = 0
+  const tree = {
+    roots: [
+      {
+        id: 'inference',
+        name: 'Inference',
+        kind: 'page',
+        children: [
+          {
+            id: 'kv',
+            name: 'KV Cache',
+            kind: 'page',
+            children: [
+              { id: 'blocks', name: 'Blocks', kind: 'page' },
+              { id: 'secret', name: 'Secret', kind: 'page' },
+            ],
+          },
+        ],
+      },
+    ],
+  }
+  setHandler((entry, send) => {
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/search')) {
+      return send(200, { results: [{ id: 'kv', name: 'KV Cache', content: '' }] })
+    }
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/tree')) return send(200, tree)
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/kv')) {
+      return send(200, { id: 'kv', name: 'KV Cache', content: 'version: 1\nacl: team\n子页：迁移需要传输块表。' })
+    }
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/inference')) {
+      return send(200, { id: 'inference', name: 'Inference', content: 'version: 9\nacl: team\n父页不该出现。' })
+    }
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/blocks')) {
+      return send(200, { id: 'blocks', name: 'Blocks', content: 'version: 1\nacl: team\n块表属于这一版。' })
+    }
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/secret')) {
+      return send(200, { id: 'secret', name: 'Secret', content: 'version: 1\nacl: other\n别的权限不该出现。' })
+    }
+    if (entry.method === 'POST' && entry.path === bankPath('/memories/recall')) return send(200, { results: [] })
+    send(404, { detail: 'Not Found' })
+  })
+  const { result: text, rows } = await withJournal(() => runLane(
+    settingsFor({}, { HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'hierarchy' }),
+    { promptText: 'KV Cache 迁移需要传输哪些数据' },
+  ))
+  assert.match(text, /子页：迁移需要传输块表/)
+  assert.match(text, /块表属于这一版/)
+  assert.equal(text.includes('父页不该出现'), false)
+  assert.equal(text.includes('别的权限不该出现'), false)
+  const pagesRow = rows.find((row) => row.event === 'builtin_pages_ok')
+  assert.equal(pagesRow?.expanded, 1, 'only the matching child counts as expansion')
+})
+
+await check('hierarchy lane: a page named by 关联 is read when it is in the tree', async () => {
+  writeConfig({ autoInject: 'pages' })
+  invalidatePagesCache()
+  requests.length = 0
+  const tree = {
+    roots: [
+      { id: 'kv', name: 'KV Cache', kind: 'page' },
+      { id: 'schedule', name: 'Scheduling', kind: 'page' },
+      { id: 'old', name: 'Old', kind: 'page', is_stale: true },
+      { id: 'secret', name: 'Secret', kind: 'page' },
+    ],
+  }
+  setHandler((entry, send) => {
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/search')) {
+      return send(200, { results: [{ id: 'kv', name: 'KV Cache', content: '' }] })
+    }
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/tree')) return send(200, tree)
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/kv')) {
+      return send(200, { id: 'kv', name: 'KV Cache', content: 'version: 1\n关联：Scheduling, Old, Secret\n子页：迁移需要传输块表。' })
+    }
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/schedule')) {
+      return send(200, { id: 'schedule', name: 'Scheduling', content: 'version: 1\n调度页写着块表也要传输。' })
+    }
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/secret')) {
+      return send(200, { id: 'secret', name: 'Secret', content: 'version: 9\n别的版本不该出现。' })
+    }
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/old')) {
+      return send(500, { detail: 'a stale related page must not be read' })
+    }
+    if (entry.method === 'POST' && entry.path === bankPath('/memories/recall')) return send(200, { results: [] })
+    send(404, { detail: 'Not Found' })
+  })
+  const { result: text } = await withJournal(() => runLane(
+    settingsFor({}, { HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'hierarchy' }),
+    { promptText: 'KV Cache 迁移需要传输哪些数据' },
+  ))
+  assert.match(text, /子页：迁移需要传输块表/)
+  assert.match(text, /调度页写着块表也要传输/)
+  assert.equal(text.includes('别的版本不该出现'), false)
+  assert.equal(countRequests('GET', '/pages/old'), 0, 'a stale related page is not read')
+})
+
 await check('bounded lane: a slow server cannot overrun the absolute inject budget', async () => {
   writeConfig({ autoInject: 'pages', injectTimeoutMs: 600 })
   invalidatePagesCache()
@@ -816,6 +1030,26 @@ await check('legacy lane: unifiedDeadline: false keeps the old per-request timeo
   const failure = eventRow(rows, 'builtin_failed')
   assert.match(failure.error, /timed out after 500ms/, 'the per-request timeout wording is preserved')
   assert.ok(outcome.elapsed <= 500 + 1200)
+})
+
+await check('the explicit opt-out wins over every retrieval policy', async () => {
+  // `autoInject: none` is the kill switch, and the eval's no-memory baseline
+  // depends on it. A retrieval policy that reads both altitudes must not
+  // resurrect injection, and it must not spend a bank request either.
+  for (const policy of ['legacy', 'adaptive', 'hierarchy']) {
+    writeConfig({ autoInject: 'none' })
+    invalidatePagesCache()
+    requests.length = 0
+    setHandler((entry, send) => {
+      send(500, { detail: `the opt-out must not reach the bank (${entry.path})` })
+    })
+    const { result } = await withJournal(() => runLane(
+      settingsFor({}, policy === 'legacy' ? {} : { HINDSIGHT_TUNER_RETRIEVAL_POLICY: policy }),
+      { promptText: 'KV Cache 迁移需要传输哪些数据' },
+    ))
+    assert.equal(result, null, `${policy}: the opt-out injects nothing`)
+    assert.equal(requests.length, 0, `${policy}: the opt-out makes no bank request`)
+  }
 })
 
 await check('legacy lane: the default policy is legacy and keeps the single autoInject mode', async () => {

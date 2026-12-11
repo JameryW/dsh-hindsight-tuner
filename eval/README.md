@@ -305,7 +305,7 @@ that file, a custom arms JSON file, or an inline JSON array. Default arms are
 | --- | --- | --- | --- |
 | P0 | Failure-feedback protocol: does structured failure information reduce attempts? | R0 no hint, R1 raw error, R2 structured pitfall | `R2:R0` |
 | P1 | Memory source: do Hindsight Pages beat no memory and handwritten conventions? | A0 no memory, A1 handwritten conventions, A2 reflect, A3 pages. A3-C is a later ablation, not the primary | `A3:A1` (A3-C vs A3 only after the screening preflight) |
-| P2 | Injection view/budget: truncation vs Budgeted View at equal memory and equal pinned budget | A3 unbounded native pages, A3-T tuner truncation, A3-V Budgeted View; A3-U (utility compile) and A3-R (adaptive router) are exploratory candidates | `A3-V:A3-T` (secondary `A3-V:A3`; A3-U/A3-R are reported next to A3-T/A3-V, no gate yet) |
+| P2 | Injection view/budget: truncation vs Budgeted View at equal memory and equal pinned budget | A3 unbounded native pages, A3-T tuner truncation, A3-V Budgeted View; A3-U (utility compile), A3-R (adaptive router) and A3-H (hierarchy retrieval) are exploratory candidates | `A3-V:A3-T` (secondary `A3-V:A3`; A3-U/A3-R/A3-H are reported next to A3-T/A3-V, no gate yet) |
 | P3 | Fact provenance: oracle-promoted facts vs raw session facts | A4 oracle-promoted facts, A5 raw session facts | `A4:A5` |
 
 `--primary TREATMENT:BASELINE` is preregistration: the report always shows the
@@ -354,6 +354,29 @@ unlocks); a plan lists every arm's `hint`/`requires`.
     latency as well as success/MIDR, and do not promote it because injected
     tokens fell alone. The journal carries one `retrieval_policy` row per turn
     (action, reason, policyVersion) so a result can be attributed to the router.
+  - `A3-H` = everything A3-T pins, plus
+    `HINDSIGHT_TUNER_RETRIEVAL_POLICY=hierarchy` and the shipped unified
+    deadline. `viewPolicy` stays `truncate`: an over-budget recall uses the
+    hierarchy compiler only because retrieval selected it (`inferred: true`).
+    Fact questions recall then read pages; summary and relation questions read
+    pages then a smaller leaf recall. It is a **candidate**, not a
+    preregistered primary. Compare it with A3-T on success, MIDR,
+    `costPerAssigned` and latency. Do not promote it because the prompt got
+    shorter. The weights are uncalibrated and the component scores are lexical,
+    not embeddings.
+    Three rows let a run be attributed without re-reading the code: the
+    per-turn `retrieval_policy` row carries `grain`, `channels`,
+    `recallBudget`, `attached`, `unattached` and (when it happens) `deduped`;
+    the `inject_view` row carries `reasons`, which counts the kept sections by
+    `seed` / `ancestor` / `child` / `sibling` / `merge` / `related` /
+    `unattached`, plus `evidence.kept` and `evidence.rescued`, which separate
+    the fused evidence that reached the model from the part that had to move to
+    `未挂接证据` because its page did not fit, plus `hits`, the kept sections
+    that carry the bank search prior; and `status` prints one
+    `hierarchy` line with the turn count,
+    grain mix and attached/unattached totals. `attached` near zero on a bank
+    with pages means the recall bullets and the page text are not meeting, not
+    that the tree is empty.
 - **Memory views / decision traces:** every governed turn also writes one
   `memory_view` row (delivery mode, block-id counts, content-hash prefix) and
   one `memory_decision` row plus a line in
@@ -445,6 +468,11 @@ Two preregistered causal questions decide whether the memory governor ships:
   degrading tasks?** `A3-V` (budgeted view) versus `A3-T` (truncate) at the same
   pinned ceiling, with `A3` (unbounded) as the upper bound. Primary
   `A3-V:A3-T`, secondary `A3-V:A3`.
+
+**A3-H is a candidate, not a primary.** It keeps the A3-T governance and turns on
+hierarchy retrieval. Run it beside A3-T. A win has to show up in success and
+cost on a frozen set; a shorter injected prompt is not enough, and the arm
+must not become the shipped default on its own.
 
 **A3-R is a candidate, not a third primary.** It keeps the A3-T governance but
 lets the deterministic retrieval router choose pages/recall/hybrid per prompt

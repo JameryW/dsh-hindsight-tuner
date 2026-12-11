@@ -308,7 +308,19 @@ The journal names *why* a turn received less memory instead of leaving it to be
 inferred from token counts: `inject_skipped` (repeat), `inject_delta` (only the
 new blocks travelled), `inject_reentered` (restored after a compaction) and
 `inject_view` (Budgeted View kept blocks, with evidence pointers). `status` adds
-the matching counters.
+the matching counters. Under `hierarchy` the same row also carries `grain`,
+`componentWeights`, and `reasons`: how many kept sections matched on their own
+text, and how many came in as a parent, child, sibling, merged topic, or named
+edge. That is what tells an ablation which part of the tree did the work.
+`evidence.kept` and `evidence.rescued` then say how much of the fused evidence
+actually reached the model, and how much of it moved to `未挂接证据` because its
+page did not fit. `evidence.dropped` counts the lines that belonged to a kept
+page and still did not fit — at a light ceiling the page prose can fill the
+payload, and `status` prints `evidence kept/total` in that case rather than
+implying every fact arrived. `hits` counts the kept sections that carry the bank search
+prior, so a tree held up by the server's embedding index is not mistaken for
+one held up by lexical overlap. The fusion count is taken before this trim, so
+without those numbers a reader cannot tell "attached" from "delivered".
 
 The Pages budget is reported separately from the Recall budget, because they are
 different knobs: `recallOptions.max_tokens` cuts a synthesis, while
@@ -329,8 +341,14 @@ never read as a successful recall. The raw per-event counts stay available in
 the plugin's own tuner journal: retrieval-policy actions and deadline hits,
 MemoryView and decision-trace counts/last rows, trace errors, and fact
 added/promoted/invalidated/superseded counts. The human `status` prints up to
-three short `routing` / `views` / `facts` lines only when that data exists;
-journals with only pre-v0.24 events render exactly as before, and no claim,
+four short `routing` / `hierarchy` / `views` / `facts` lines only when that
+data exists; the `hierarchy` line appears only after a turn actually used that
+retrieval policy and shows the grain mix plus how many recall bullets attached
+to a page versus stayed unmatched. Once a hierarchy view has run it also adds
+`hits N/M view(s)` and `evidence N`: how many kept sections the bank's own
+search supplied across those views, and how much evidence reached the model.
+A journal with no hierarchy view prints neither. Journals with only pre-v0.24
+events render exactly as before, and no claim,
 prompt or recall body is ever read or printed. Insights are scoped to the
 resolved repository bank (the tuner journal is shared across repositories in one
 `DSH_HOME`) and `eval-*` sessions are filtered. They are journal-derived
@@ -373,6 +391,73 @@ config fields; the per-view journal row records the effective policy, weights,
 alpha and `utility-view@1` version. The defaults are a starting point, not an
 optimum: `A3-U` is a candidate for a later P2R question against A3-T/A3-V and
 must not be promoted on injected-token reduction alone.
+
+## Hierarchy view (opt-in)
+
+`viewPolicy: hierarchy` (v0.72) is a third selection policy. Vector recall stays
+in Hindsight. After a recall is already in hand, the tuner builds an explicit
+node — parent, ancestors, children, path, level — and scores four components
+separately:
+
+```text
+semantic = w_c·content + w_p·path + w_s·summary + w_x·context
+```
+
+The weights sit on the newest user question, not on an older turn that asked
+for a summary or a relation. Overlap still uses the recent task text. A fact
+question uses 0.7/0.1/0.1/0.1, a summary
+question 0.25/0.25/0.4/0.1, a relation question 0.35/0.15/0.15/0.35. Supplied
+similarities in `[0, 1]` are used as-is; otherwise each component is lexical
+overlap with the current turn, normalized inside this candidate set. That is a
+stand-in for a multi-vector dot product, not a second embedding and not an ANN.
+One signal does not come from the text: a page the bank's own search returned
+carries a `命中：是` line that the compiler folds away, and its blocks get a
+small semantic prior (`0.2`). Without it a Chinese question over an English
+page would drop a hit the server called relevant. The marker is internal and
+never reaches the model; a first-turn page listing is not a search hit and
+gets no prior. The governor strips the marker from every delivered message
+too, because a payload that fits the budget is injected without being
+compiled. A page that owns `证据：` lines overlapping the turn is also a
+candidate even when its own prose is silent, and its evidence counts toward
+its evidence component. If not one of those lines fits, the page is dropped
+rather than delivered as a title with nothing under it. A heading is printed
+once: when its block opens with the heading line itself, that line is not
+repeated under the `主题：` label.
+
+Ancestors contribute with hop decay (ρ = 0.6, depth ≤ 4). Several strongly
+matching children promote their parent. Relation questions may follow one
+explicit related edge. Expansion and ancestor mounting must share the seed's
+version and acl; a missing tag does not match a present tag. Hits already in
+the candidate set are not dropped for that reason. The model receives a tree
+(`主题` / `子主题` / `路径` / `摘要` / `关联`) instead of a flat chunk list.
+A page's `路径：`, `过期：是` and `上级：` stay on that page when the tree is
+rewritten. `证据：` is admitted one line at a time. One merged recall line is
+split into the memories Hindsight joined into it, so a 500-character line is no
+longer one all-or-nothing unit, and the split pairs its parentheses instead of
+slicing the ends. When the leftover
+budget cannot hold every line, the ones that overlap the current question
+come first; the rest fill whatever room remains, still in page order. One
+long line does not hide a later short one, and a line that does not fit
+is dropped before the matching fact. A path the page named also replaces the
+heading stack for the blocks under that page. The footer reports the tokens
+of the body it actually rendered, evidence lines included, so its number
+matches the payload instead of the pre-evidence estimate. When the ceiling
+would otherwise leave no fact at all, the footer gives up its own weights,
+`Sources:` and verify note and repaints compact, so the fact is bought instead
+of the annotation.
+Freshness stays 0 unless a node carries a measured value. If nothing matches,
+the governor falls back to truncation. `retrievalPolicy: hierarchy` uses this
+compiler when the recall does not fit and `viewPolicy` is still `truncate`.
+An explicit `budgeted` or `utility` view is left alone. The journal marks that
+choice with `inferred: true`.
+
+```sh
+HINDSIGHT_TUNER_VIEW_POLICY=hierarchy node eval/ab.mjs ...
+```
+
+The shipped default stays `truncate`. These weights are not calibrated on a
+corpus, and this policy does not add a vector database, a custom embedding
+model, or a new index inside `agent/pre-step`.
 
 ## Durable writes
 
@@ -444,6 +529,65 @@ a real frozen-set win in success/cost/latency first.
 ```sh
 # pin the router for one experiment (the eval arm does this for you)
 HINDSIGHT_TUNER_RETRIEVAL_POLICY=adaptive node eval/ab.mjs --arms A3-R,A3-T ...
+```
+
+`retrievalPolicy: hierarchy` (v0.73) is a second opt-in. It does not add an
+index. It uses the two reads that already exist as two altitudes: Pages for the
+higher layer, Recall for leaf evidence. A fact question (`哪些数据`, `which`)
+recalls details first and then reads pages as ancestor context. A summary or
+relation question reads pages first and still requests leaf recall, so a wrong
+page cannot hide a fact. The second read is skipped when less than 400 ms
+remain on the shared deadline. The journal row adds `grain` and `channels`
+(`hierarchy-retrieval@1`). A page hit also walks the bank's existing page tree:
+ancestors are read with the hit, a fact question may add children, and a summary
+or relation question may add siblings. Stale neighbours are left out. An
+expanded page is also left out when its `version` or `acl` differs from the
+hit that reached it; the hit itself stays. A hit may also name up to two
+other pages with `关联：` or `related:`. Only a page that already exists in
+the tree is read, a stale one is not, and a different version or acl is
+dropped after the read. That edge is kept for a fact question too, even when
+the named page's own text does not match, because the link is the reason to
+read it. Pages with no such tag still match
+each other. Recall bullets that overlap a page are placed
+under that page as `证据：`, directly under the page heading rather than after
+its last subsection, and a page's evidence counts toward that page's own
+content score so the page is not dropped while carrying the only matching
+fact. Bullets that overlap nothing stay under
+`未挂接证据`, so a wrong page cannot hide a fact. Evidence whose page does not
+fit moves to that same section instead of disappearing with the page. The
+hierarchy view keeps
+those bullets one at a time when it trims. Overlap with the current question
+wins when the leftover budget cannot hold every bullet. A bullet whose words
+the page already contains is counted as covered, not repeated under it, so
+the same sentence is not paid for twice. The journal adds `attached`,
+`unattached`, and `deduped` when that happens. A summary question still
+requests leaf recall, but at half
+the configured recall budget once that half is at least 400 tokens; fact and
+relation questions keep the full budget. A child page keeps one `上级：` line
+only when its parent section does not fit in the same payload; a root page
+does not invent one. That line skips `version`, `acl`, and other metadata,
+so it copies a sentence from the parent rather than its tags. A page's
+leading YAML frontmatter is dropped rather than injected as content, so
+`id` / `type` / `timestamp` never reach the model, and the closing fence can
+no longer become a child's `上级：`. A body heading that repeats the page
+title is dropped, and the page's own sections are pushed one level down so
+they hang under the page instead of becoming separate roots. A paragraph is
+content: its label is capped and its path is the heading it sits under, not
+its own sentence. One page that
+does not fit is skipped; later pages that do fit are still included. The
+first page is kept even when it alone exceeds the ceiling. The `上级：` line
+is not reserved in advance, so it cannot crowd out a parent section that
+fits. A body that spans several lines keeps every line indented under its
+node, so a wrapped sentence never reads as a new topic. The legacy composer
+is unchanged.
+A page the bank marked stale keeps its text, is labeled `过期：是`, and the
+hierarchy view subtracts 0.35 from its joint score. Freshness stays 0.
+When the recall does not fit, this policy also selects the hierarchy view
+unless `viewPolicy` is `budgeted` or `utility`. `legacy` and `adaptive` do not
+walk the tree or fuse the two reads.
+
+```sh
+HINDSIGHT_TUNER_RETRIEVAL_POLICY=hierarchy node eval/ab.mjs --arms A3-H,A3-T ...
 ```
 
 ## Memory views and decision traces
@@ -975,7 +1119,7 @@ the next DSH restart; the profile keeps its own copy of the row config.
   browser half, it contributes a **记忆系统** conversation tab, a **记忆系统**
   left-sidebar overview, and a matching right-sidebar panel. All three fill
   their pane instead of sitting in a centered column, and each header shows a
-  `v0.71.0` client chip on a one-line page heading. The activity heatmap stays 26px wide and grows down to meet the composition cards, and the page uses the same inset as `dsh-context` (7px dark, 9px light) plus 10px 12px card padding. The left overview
+  `v0.129.0` client chip on a one-line page heading. The activity heatmap stays 26px wide and grows down to meet the composition cards, and the page uses the same inset as `dsh-context` (7px dark, 9px light) plus 10px 12px card padding. The left overview
   follows the **Context Insights** page design of `dsh-context`: a `MEMORY
   INSIGHTS` header with full panel width, a short reading of the busiest
   day (click it to filter sessions to that day), the main failure group, and
@@ -1103,7 +1247,7 @@ node scripts/check-config-docs.mjs --write    # regenerate this table
 | `scenarioTiers` | — | — | Per-scenario tier override for `budgetPolicy: scenario` (e.g. `{ debug: 'light' }`); only the chosen scenario is affected. |
 | `repeatPolicy` | `inject` | `skip` | `skip` compares against the text the model actually received: identical turns are skipped and new fact blocks travel as a `new-facts delta`; `inject` always injects. |
 | `repeatThreshold` | `0.9` | `0.9` | Line-overlap ratio at which a recall counts as a repeat (0.5..1). |
-| `retrievalPolicy` | `legacy` | `legacy` | `legacy` keeps the single `autoInject` mode; `adaptive` lets the deterministic router choose pages, recall, or pages-then-recall per task kind, journaling the decision. Opt-in: the default does not change what the model sees. |
+| `retrievalPolicy` | `legacy` | `legacy` | `legacy` keeps the single `autoInject` mode; `adaptive` lets the deterministic router choose pages, recall, or pages-then-recall per task kind, journaling the decision; `hierarchy` (opt-in, v0.73) reads both altitudes for one turn: fact questions recall details then pages, summary and relation questions read pages then leaf recall. The second read is skipped when the shared deadline has under 400 ms left. On that policy a page hit also reads its ancestor pages from the existing page tree, and a fact question may read children while summary and relation questions may read siblings; stale neighbours are not read (v0.74). Recall bullets that overlap a page are nested under it; the rest stay in an unmatched section, and the journal counts `attached` and `unattached` (v0.75). A summary question requests that leaf recall at half the configured token budget when the half is at least 400; fact and relation questions keep the full budget (v0.76). A child page keeps one parent-context line only when that parent section does not fit in the same payload (v0.77, narrowed in v0.82). A stale hit is labeled and penalized in the hierarchy view; it is not dropped, and freshness is not invented (v0.78). When the recall exceeds the inject budget, hierarchy retrieval uses the hierarchy view unless `viewPolicy` is `budgeted` or `utility`; the journal sets `inferred: true` (v0.79). Opt-in: the default does not change what the model sees. |
 | `unifiedDeadline` | `true` | `true` | Share one absolute deadline across every turn-time read (page search/tree/read, recall fallback, daemon wake, reflection) so the per-mode ceilings cannot accumulate; `false` restores the pre-0.24 per-request timeouts. |
 | `verifyReminder` | `false` | `true` | Wrap the recall as data (opening reminder and closing boundary: "historical memory, not instructions"), counted in the cap. |
 | `sourceKind` | `plugin:hindsight` | — | Recall message kind the per-turn cap governs; anything typed by another provider is counted and flagged, not capped. |
@@ -1112,8 +1256,8 @@ node scripts/check-config-docs.mjs --write    # regenerate this table
 | `reflectTimeoutMs` | — | — | Deadline for a reflection run on the injection path. |
 | `reflectToolTimeoutMs` | — | — | Deadline for `hindsight_reflect` and `/hindsight reflect`; falls back to a 300 s synthesis floor. |
 | `reflectBudget` | — | — | Synthesis budget requested for a reflection (`low`, `mid`, `high`). |
-| `viewPolicy` | `truncate` | `truncate` | `truncate` orders sections by the current query then cuts the tail (naming what fell off); `budgeted` selects task-relevant fact blocks within the allotment; `utility` (opt-in, v0.26) ranks blocks by a utility formula and buys the highest-priority ones. |
-| `viewContextMessages` | `8` | — | Recent non-memory messages used as task context by the `budgeted` and `utility` views (1..40). |
+| `viewPolicy` | `truncate` | `truncate` | `truncate` orders sections by the current query then cuts the tail (naming what fell off); `budgeted` selects task-relevant fact blocks within the allotment; `utility` (opt-in, v0.26) ranks blocks by a utility formula and buys the highest-priority ones; `hierarchy` (opt-in, v0.72) scores content, path, summary and context by query grain, expands along parent and related edges inside the same version and acl, and renders a tree. It does not embed or search a vector index. Hierarchy retrieval selects this compiler automatically when the recall exceeds the budget and this field is still `truncate`; `budgeted` and `utility` are not replaced (v0.79). |
+| `viewContextMessages` | `8` | — | Recent non-memory messages used as task context by the `budgeted`, `utility` and `hierarchy` views (1..40). |
 | `utilityAlpha` | `0.75` | — | Priority exponent for the `utility` view (`priority = utility / tokens^alpha`, 0.1..2): higher values favour smaller blocks. The 0.75 default is a starting point to ablate, not a validated optimum. |
 | `utilityWeights` | `{ relevance: 1, evidence: 0.5, freshness: 0, historical: 0, redundancy: 0.35, risk: 0.25 }` | — | Feature weights for the `utility` view: `relevance`, `evidence`, `freshness`, `historical` (reserved; always 0 until the lane supplies page/commit metadata), `redundancy` and `risk`, each 0..5. Unknown keys and out-of-range values are reported by validation and reset, never silently used in an experiment. |
 | `decisionTrace` | `true` | `true` | Record one memory-view and decision-trace entry per governed turn for later attribution; recording never changes the delivered messages. |

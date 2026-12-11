@@ -330,6 +330,64 @@ changing the memory backend.
 | 0.44 | sample model-runnable fixture pack: `eval/make-fixtures.mjs` generates one real git fixture per category whose check fails before a reference fix; `--verify` proves solvability; writes `tasks.json` | sample, not the frozen protocol sets and not gate evidence; one task/category, no preregistered statistics; A3 still needs a prepared bank; real P1/P2 still require the frozen fixtures |
 | 0.45 | fixture-pack end-to-end proof: `eval/agents/fixture-solver.mjs` (test-only, env-gated) solves generated fixtures, and `test/make-fixtures.mjs` runs the whole generated pack through real `ab.mjs` (5/5 rows) | proves generated tasks run as a set through the harness, not that a model or memory works; solver is not a model substitute and is disabled unless EVAL_FIXTURE_SOLVER=1 |
 | 0.46 | randomized assignment planning (experimental P2R): `eval/assignment.mjs` deterministic category-stratified balanced plan + validator; `eval/ab.mjs --assignment` runs only the assigned arm per task/repeat and records manifest metadata | plan-only, no propensity/causal estimation; not a paired design; `--primary` gates are warned as invalid; exploratory until a preregistered estimator exists |
+| 0.72 | hierarchy-aware context assembly: opt-in `viewPolicy: hierarchy` builds parent/ancestor/path nodes from a recall or an explicit node list, scores content/path/summary/context with query-side weights, decays ancestors, promotes a parent with several hot children, and renders a tree | candidate arm only; lexical components are not embeddings; no new vector index and no default change; version/acl constrain expansion, not the original hits; weights are uncalibrated |
+| 0.73 | bidirectional hierarchy retrieval: opt-in `retrievalPolicy: hierarchy` reads recall-then-pages for fact questions and pages-then-recall for summary/relation questions, sharing the existing deadline | second channel skipped under 400 ms; not an ANN; `legacy` and `adaptive` unchanged |
+| 0.74 | page-tree expansion on the hierarchy policy: ancestors plus grain-specific children or siblings, stale neighbours excluded, path line on the injected section | only `retrievalPolicy: hierarchy`; no extra semantic search; not a graph database |
+| 0.75 | fuse recall bullets onto the overlapping page (`证据：`); unmatched bullets stay under `未挂接证据` | lexical overlap only; no bullet is dropped; `legacy` and `adaptive` stay concatenated as before |
+| 0.76 | summary questions request leaf recall at half the configured budget once that half is at least 400 tokens | fact and relation keep the full budget; a smaller configured budget is not raised; not a new index |
+| 0.77 | one `上级：` line on a child page, taken from a parent that was already read | no extra fetch; capped at 160 characters; roots stay unmarked; legacy composer unchanged |
+| 0.78 | a stale hit stays in the result, labeled `过期：是`, and loses 0.35 joint score in the hierarchy view | not a measured age; freshness stays 0; stale neighbours are still not expanded |
+| 0.79 | `retrievalPolicy: hierarchy` uses the hierarchy view when the recall exceeds the budget and `viewPolicy` is still `truncate` | explicit `budgeted` or `utility` wins; journal `inferred: true`; stored default stays `truncate` |
+| 0.80 | candidate eval arm `A3-H`: A3-T governance plus `retrievalPolicy: hierarchy` | not a preregistered primary; compare with A3-T on a frozen set; do not promote on a shorter prompt |
+| 0.81 | hierarchy-view weights follow the newest user question; overlap still uses the recent task text | an older summary or relation turn no longer changes the current grain |
+| 0.82 | `上级：` is omitted when the parent section is in the same payload | the line remains when the ceiling drops the parent; no extra fetch; legacy composer unchanged |
+| 0.83 | hierarchy view keeps `路径：`, `过期：是`, `上级：` and `证据：` on the page that owned them | an explicit page path replaces the heading-stack fallback; the stale penalty is unchanged |
+| 0.84 | hierarchy view keeps `未挂接证据` after the matching pages when the budget has room | an unrelated page is still dropped; the section is not kept when nothing else matched |
+| 0.85 | evidence lines use leftover budget and cannot push a matching fact out | a named page path also replaces the heading stack for the blocks under that page |
+| 0.86 | an evidence block is admitted one bullet at a time | a long bullet is skipped; a later short bullet can still fit; the fact stays |
+| 0.87 | leftover evidence budget prefers bullets that overlap the current question | both stay when they fit; page order is unchanged; overlap is lexical, not an embedding |
+| 0.88 | unmatched bullets are admitted one at a time, overlap first | a long unmatched fact cannot hide a later short one; an empty section is not shown |
+| 0.89 | expanded pages must share the hit's version and acl | the hit stays; a missing tag matches only a missing tag; the tree itself has no such fields, so the body is the source |
+| 0.90 | a parent context line skips version, acl, and other metadata | the tags stay in the page body for the constraint check; they are not copied onto the child |
+| 0.91 | hierarchy packing skips a section that does not fit and keeps looking | the first page is still kept when it alone exceeds the ceiling; the legacy composer still stops |
+| 0.92 | hierarchy packing measures pages without the parent stand-in line | the line is added only when the parent was not kept and the line still fits |
+| 0.93 | a hit can name up to two related pages that already exist in the tree | stale targets are not read; a different version or acl is dropped; names that are not in the tree are ignored |
+| 0.94 | a related edge is kept for a fact question too | the named page may not match the question itself; version and acl still gate it; a heading target brings its non-bare children |
+| 0.95 | the `inject_view` row counts kept sections by reason | seed, ancestor, child, sibling, merge, related and unattached sum to `kept`; legacy and budgeted rows are unchanged |
+| 0.96 | `status` summarises hierarchy turns on their own line | the `routing` line is unchanged; the line appears only after a hierarchy turn; attached and unattached are totals |
+| 0.97 | a recall bullet the page already says is not repeated | it still counts as attached; `deduped` is journaled only when nonzero; a fragment under 8 characters is never treated as a repeat |
+| 0.98 | a page's leading YAML frontmatter is not injected | `stripFrontmatter` needs an opening and closing fence within 80 lines; the parent line no longer becomes `---`; legacy payloads are unchanged |
+| 0.99 | a multi-line body keeps every line indented under its node | a wrapped sentence no longer sits at column zero and reads as a new root; blank lines are preserved |
+| 0.100 | a page's own sections hang under the page, and a paragraph is content | body headings are demoted one level, a duplicate title heading is dropped, a body label is capped at 60 characters, and a path is built from headings only |
+| 0.101 | the footer reports the body it actually rendered | the number includes admitted evidence lines; on real data it was understating by about 40% |
+| 0.102 | evidence sits under the page heading and counts toward the page's score | fusion only splits on `(pageId: …)` headings; a bullet block is not labelled `摘要`; the footer total is never below the kept part |
+| 0.103 | the example arms pin `A3-H` as a candidate and the eval README names its journal rows | a selftest fails if `A3-H` loses the hierarchy policy, pins the view, or the preregistered primary moves |
+| 0.104 | evidence whose page did not fit moves to `未挂接证据` | the oversized page is still dropped; at most the remaining budget is spent; the rescued section is counted in the footer total |
+| 0.105 | `inject_view` separates fused evidence from delivered evidence | `evidence.kept` and `evidence.rescued` are added under the hierarchy policy only; the fusion count is taken before the trim |
+| 0.106 | a bank search hit seeds its page even with zero lexical overlap | the prior is 0.2, folded from an internal `命中：是` line; blocks inherit it; a first-turn listing gets none; the marker is never rendered |
+| 0.107 | the governor strips the internal marker from every delivered message | a payload that fits is not compiled, so the compiler alone could not guarantee it; stripping forces a rewrite of that message |
+| 0.108 | `inject_view` counts the kept sections that carry the bank search prior | `hits` is added under the hierarchy policy only; on the real bank a 2400-token view was 23 of 23 |
+| 0.109 | a page that owns matching evidence is a candidate on its own | its evidence raises the evidence component; an empty page is dropped rather than shown as a title with no body; prose is never displaced by a line that will not fit |
+| 0.110 | a heading is printed once | a block that opens with its own heading line does not repeat it under the `主题：` label; the global-pref envelope showed the duplicate on real data |
+| 0.111 | the rendered tree is pinned by a golden assertion | one fixed payload covers the label, indent, path, stale line, evidence line, `摘要` and footer; the five earlier rendering bugs all fail it |
+| 0.112 | `status` also reads `inject_view` for hierarchy turns | `hits N/M view(s)` and `evidence N` appear only after a hierarchy view; the zero shape and the other lines are unchanged |
+| 0.113 | the governor is tested at a realistic payload size | a fixture far over the ceiling asserts the delivered payload stays inside it, the view ran, nothing was leaked, and the tree survived |
+| 0.114 | evidence that did not fit is counted instead of implied | `evidence.dropped` is journaled; `status` prints `evidence kept/total`; at the light tier the page prose can fill the payload and no fact arrives |
+| 0.115 | no section is dropped to make room for evidence, and why | both displacement attempts are recorded with the measured overlap that rejects them; `evidence.dropped` is the report |
+| 0.116 | one merged recall line yields several facts | `splitMergedMemory` cuts at the `(2026-…` boundaries Hindsight writes; the line is no longer one admission unit; a line without a group is untouched |
+| 0.117 | the footer gives up its own annotation to buy a fact | when nothing was admitted, the compact footer drops weights, sources and the verify note; relation questions still deliver none because their lines are longer than the room left |
+| 0.118 | the documented constants are asserted against the README | hop decay, depth cap, stale penalty, expansion cap, search prior and child support are pinned; the prose phrases are checked too |
+| 0.119 | the legacy composer is pinned byte for byte | `composePageSections` output is asserted literally, so a hierarchy annotation can never leak into the default policy; the same ceiling is also compared end to end |
+| 0.120 | the hierarchy view is tested inside the memory envelope | the unverified prefix, the global-pref heading and footer, and the envelope close all survive a compiled view under one ceiling |
+| 0.121 | the pipeline is written down in one place, and `A3-H` says what it runs | §36a describes one turn end to end; the arm description covers the hit prior, related reads, evidence splitting and the compact footer |
+| 0.122 | `status` reports a hierarchy view that kept no search hit | prints `N view(s)` instead of dropping the count; journals with no view are unchanged |
+| 0.123 | a merged line is split with a paren scan, not a slice | nested parentheses stay balanced and text between two groups is not glued to either; a line that opens with a group is left as its head |
+| 0.124 | the README describes the last three behaviors | merged-line splitting, the compact footer and the paren scan were only in this record; the user-facing paragraph now says them too |
+| 0.125 | a release that skips its documentation fails the suite | `config-docs` asserts the shipped version has a CHANGELOG section and a roadmap row; the audit that found 0.121 missing is a check now |
+| 0.126 | the example task file uses the documented fixture-root variable | `cwd` is `${DSH_EVAL_FIXTURE_ROOT}/…` instead of a hardcoded Windows path, so one committed file works on any machine once the root is exported |
+| 0.127 | the explicit opt-out is tested against every retrieval policy | `autoInject: none` injects nothing and spends no bank request under `legacy`, `adaptive` and `hierarchy`; the eval's no-memory baseline depends on it |
+| 0.128 | every arm's env and profile settings must agree | `eval/selftest.mjs` compares `env` with `tunerSettings.raw.*` across the whole matrix; structured tiers are skipped because their env form is a CSV |
+| 0.129 | the gate names the arms it did not judge | `ungatedArms` lists `A3-U`/`A3-R`/`A3-H` in `--json` and in the human output, so a missing gate is not read as a passing one |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1442,6 +1500,441 @@ causal identification.
   before running; a randomized P2R analysis still needs a preregistered
   estimator and the usual frozen fixtures/banks.
 
+## 36a. One turn, end to end (hierarchy policy)
+
+This is the shape the ~40 version notes below build up. Every step is opt-in:
+with the default `retrievalPolicy: legacy` and `viewPolicy: truncate`, none of
+it runs.
+
+1. **Grain and plan** (0.72, 0.80): `planHierarchyRetrieval` reads the newest
+   user message and picks `fact`, `summary` or `relation`, the channel order
+   and the leaf-recall budget. A summary question reads pages first and halves
+   the recall budget once that half is at least 400 tokens.
+2. **Two altitudes, one deadline** (0.75, 0.74): the second channel only
+   starts while the shared absolute deadline has at least 400 ms left.
+3. **Pages channel** (0.75–0.98): search → `expandPageHits` (ancestors,
+   children for a fact question or siblings for a summary/relation one, stale
+   neighbours skipped, four additions) → hydrate → `retainExpandedPages`
+   (an expanded page must share the hit's version and acl) → up to two related
+   pages named by `关联：` (only if already in the tree, stale not read) →
+   `annotateParentContext` → `composeHierarchySections` (path, an internal
+   `命中：是` marker for a search hit, body headings demoted, a duplicate title
+   heading dropped, frontmatter stripped).
+4. **Recall channel** (0.75): the leaf facts, at the budget from step 1.
+5. **Fusion** (0.75–0.97): sections split on `(pageId: …)`; a bullet hangs on
+   the page it overlaps, directly under that page's heading; a sentence the
+   page already contains is not repeated; everything that overlaps nothing
+   stays under `未挂接证据`.
+6. **View** (0.72–0.117): the governor strips internal markers, and when the
+   payload does not fit it compiles a tree — grain weights, parent decay,
+   graph and evidence components, child support, greedy selection, evidence
+   admitted one line at a time by overlap, evidence rescued from pages that
+   did not fit, and a compact footer when the annotation would otherwise cost
+   a fact.
+7. **Journal** (0.80, 0.95, 0.105, 0.108, 0.112, 0.114): `retrieval_policy`
+   carries grain, channels, `recallBudget`, `attached`, `unattached` and
+   `deduped`; `inject_view` carries `reasons`, `hits` and `evidence`; `status`
+   prints one hierarchy line. A run can be attributed without reading code.
+
+Every annotation this record adds is hierarchy-only. v0.119 pins that: the
+legacy composer's output is asserted byte for byte.
+
+## 36. v0.72 hierarchy-aware context assembly
+
+The retrieval boundary does not move. Hindsight still embeds, recalls and stores.
+`viewPolicy: hierarchy` (`lib/retrieval/hierarchy.js`, opt-in, default remains
+`truncate`) is a context compiler in front of an already-retrieved recall:
+
+- Every block becomes a node with parent, ancestors, children, path and level.
+  An explicit node list (`parentId`, `relatedIds`, `version`, `acl`, and
+  component scores in `[0, 1]`) bypasses the markdown parse.
+- Query grain is lexical and deterministic: a relationship cue selects
+  `relation`, a summary cue without a fact cue selects `summary`, everything
+  else is `fact`. The four component weights live on the query
+  (fact 0.7/0.1/0.1/0.1, summary 0.25/0.25/0.4/0.1, relation 0.35/0.15/0.15/0.35).
+  Supplied similarities are used as-is. Otherwise each component is lexical
+  overlap normalized inside the candidate set. That weighted sum is the
+  stand-in for one multi-vector dot product. It is not an embedding and not ANN.
+- The joint score adds hop-decayed ancestors (ρ = 0.6, depth ≤ 4), a one-hop
+  related-node score, evidence, reserved freshness (0 unless the node carries
+  a measured value), child-support, and a redundancy penalty. A node with no
+  semantic signal and no hot children is not a seed: depth alone cannot spend
+  the budget.
+- Expansion mounts compatible ancestors, follows one explicit related edge on a
+  relation question, and may add a sibling or child that itself matches.
+  Version and acl are equality constraints. Null matches only null. This
+  constrains expansion and ancestor mounting, not hits that already scored on
+  their own text.
+- The rendered context is a tree (`主题` / `子主题` / `路径` / `摘要` / `关联`).
+  The journal row records `policy: hierarchy`, `grain`, `componentWeights` and
+  `hierarchy-view@1`. Nothing relevant returns null and the governor truncates
+  as before.
+
+v0.96 adds `activity.insights.retrieval.hierarchy` and a matching `status`
+line. It counts hierarchy turns, the grain mix, and the attached/unattached
+totals. `policyCounts` still counts every action, so the `routing` line is
+unchanged. The hierarchy line prints only when a turn actually used that
+policy, so a journal that never opted in keeps its old output. Like the rest
+of the insight block, it is counts and labels only: no prompt, page body, or
+recall text.
+
+v0.129 makes the gate say which arms it did not judge. The gate matrix is
+`A0`/`A1`/`A3`/`A3-T`/`A3-V`; `A3-U`, `A3-R` and `A3-H` run beside them and are
+reported, not gated. Silence about them is easy to misread as a pass, so the CLI
+now lists them — `exploratory arms outside the gate matrix: A3-H (reported, not
+gated)` — and `--json` carries the same list as `exploratoryArms`.
+
+v0.128 checks that every arm states its settings twice the same way. An arm
+carries `env` (what the harness applies, with the overridden config keys
+stripped from a copy of the profile) and `tunerSettings` (what an operator pins
+in the profile). Nothing forced the two to agree; one arm could drift and a run
+would use a different configuration from the one the matrix documents. The
+selftest compares them for every arm and skips the structured tier object,
+whose environment form is a CSV.
+
+v0.127 pins the kill switch against every retrieval policy. `autoInject: none`
+is the explicit opt-out, and the eval's no-memory arm depends on it. A probe
+that seemed to show injection under `none` turned out to be reading the real
+user config, which outranks an environment variable in `effectiveConfig`; a
+temporary config proved the gate is correct. The lane is now tested for
+`legacy`, `adaptive` and `hierarchy`: no injection and no bank request.
+
+v0.126 makes the example task file portable. `eval/tasks.example.json` pinned
+`C:/scratch/memory-eval/…` while `eval/README.md` documents that committed
+templates use `${DSH_EVAL_FIXTURE_ROOT}/…`, so a dry run on this machine could
+only report `[cwd missing]`. The three entries now use the variable. A dry run
+with the root exported resolves them, and the generated pack — which ships its
+own `tasks.json` with all five categories — drives `A3-H` and `A3-T` with no
+missing-cwd warnings.
+
+v0.125 makes the documentation audit a check. Reading the whole changelog
+against the roadmap table found that 0.121 shipped a changelog entry without a
+roadmap row — a manual catch. `config-docs` now asserts that the shipped
+version in `package.json` has both, and the guard was verified by bumping the
+version without documenting it and watching the suite fail.
+
+v0.123 splits a merged line with a parenthesis scan. The 0.116 split stripped
+the first `(` and the last `)`, which left a stray `)` when a group contained
+its own parentheses or when text sat between two groups. The scan finds the
+matching close and keeps the text after it, so every emitted row is balanced.
+
+v0.122 reports a view that kept nothing from the bank search. `hits N/M view(s)`
+needed a nonzero hit count, so a purely lexical tree said nothing about the
+view that produced it. The line now prints `N view(s)` in that case.
+
+v0.120 tests the view inside the envelope. The governor splits a recall into a
+prefix, a body and a close suffix, and the hierarchy view only ever sees the
+body — so the framing has to survive a compiled tree. A check now asserts the
+unverified-memory prefix, the `[global-pref]` heading and footer, and the
+envelope close are all still there, that the tree sits inside them, and that
+the framed result stays under the ceiling.
+
+v0.119 pins the legacy payload byte for byte. `composePageSections` output is
+asserted literally for a fixture that carries every hierarchy field — path,
+stale, search marker — and none of them may appear. Every annotation added
+since 0.72 is opt-in only; this is the assertion that keeps it that way. The
+same 2400-token ceiling was also compared end to end on the real bank: the
+legacy path delivered 2,279 tokens with a `cut from ~` marker and no tree, the
+hierarchy path 2,399 tokens with two tree labels, two evidence lines and a
+stale marker. That is a shape difference, not a quality claim; the ablation in
+`A3-H` is still the only thing that can measure one.
+
+v0.118 pins the documented constants. The README states ρ = 0.6, depth ≤ 4,
+a 0.35 stale penalty, an expansion cap of 6, a 0.2 search prior and a 0.5 child
+support threshold, and nothing noticed if the code moved while the prose did
+not. One check now asserts both sides, including the prose phrases.
+
+v0.117 spends the footer on a fact. The footer is this compiler's own
+annotation — weights, source pointers, the verify note — and at a tight ceiling
+it was the difference between carrying a fact and carrying none. When nothing
+was admitted and something is waiting, the footer is repainted in a compact
+form and admission is tried again; if that still buys nothing, the full footer
+comes back. On the real bank this turned `fact` and `summary` from 0 or 1
+evidence lines into 1 to 3 at every tier. A relation question still delivers
+none: its evidence lines are longer than the room the page structure leaves,
+and `evidence.dropped` says so.
+
+v0.116 splits a merged recall line into its facts. Hindsight joins several
+memories into one bullet as `(2026-11-29 …)` groups; on the real bank a single
+evidence line ran to 547 characters, so the whole thing was one admission unit
+and at a 1000-token ceiling none of its facts could enter. Each group is now its
+own evidence line and is admitted on its own. The measured ceiling is still
+tight — at 1000 tokens the room left after packing was 30 and the cheapest
+piece cost 32, which is why 1600 was the first ceiling that delivered a fact —
+but the granularity is now correct instead of all-or-nothing.
+
+v0.115 records why no section is dropped to make room for evidence. Two
+attempts were made and both were reverted. The first dropped the weakest
+sections until evidence fit, and it removed the section that answered the
+turn. The second compared the pending line's relevance with the candidate
+victim's, which is the right test — but on the real bank it never fires,
+because the kept page sections score higher than the evidence lines by that
+same measure: at an 800-token ceiling the seats carry 0.78, 0.84 and higher,
+while the evidence lines reach 0.335, 0.112 and 0.112. Dropping them for the
+weaker line would be wrong. The trade stands as measured in 0.114 and
+`evidence.dropped` reports it, so a run that delivered no facts says so
+instead of pretending the tree was all there was.
+
+v0.114 counts the evidence a kept page still could not show. At the light
+ceiling (800) the page prose fills the payload and not one evidence line fits:
+the real bank produced 745 tokens, 7 kept sections, all of them from the bank
+search, and zero facts. That is a legitimate trade at a small ceiling, but it
+was invisible. `evidence.dropped` is journaled and `status` prints
+`evidence kept/total` when it is nonzero, so a run that lost facts says so.
+Displacing prose to make room was tried in 0.109 and rejected; this release
+only reports the outcome.
+
+v0.113 tests the governor at a bank-sized payload. Every earlier governor check
+used a few hundred tokens, but a real read is tens of thousands: on this
+machine the hierarchy lane returned 19,943 tokens for one question and the
+delivered message was 2,385. The new check builds a payload far over the
+ceiling and asserts the delivered text stays inside it, the view ran rather
+than plain truncation, nothing internal leaked, and the tree survived.
+
+v0.112 reads `inject_view` in the status insights. The `hierarchy` line now
+adds `hits N/M view(s)` and `evidence N` once a view has run, which is what
+tells a reader whether the delivered tree came from the bank's search or from
+the lexical components. `views`, `hits` and `evidenceKept` are part of the
+stable zero shape, and a journal without a hierarchy view prints neither
+addition.
+
+v0.111 pins the rendered tree with one golden assertion. The five rendering
+faults found on real data — a heading printed twice, a wrapped body at column
+zero, a path built from a paragraph, a section outside its page, a bullet
+labelled `摘要` — were each caught by reading output, not by a test. One fixed
+payload now asserts the exact body and the footer shape, so the next one fails
+in the suite.
+
+v0.110 stops printing a heading twice. A block that holds its heading and its
+body in one piece (no blank line between them) kept the `## …` line in `body`,
+so the tree printed `主题：全局偏好（跨项目）[global-pref]` and then the same
+heading again one line below. That happened on the real payload, because the
+global-pref envelope is one block. The leading heading line is dropped when it
+names the same title the label already shows.
+
+v0.109 makes a page that owns matching evidence a candidate on its own. A
+bare heading is scaffolding and was never a seed, so a page whose prose did not
+match but whose folded `证据：` lines did could not be kept for them. Such a
+heading is now selectable, its evidence raises the evidence component, and a
+page bought only for evidence is dropped when not one line of it fits, so the
+payload never shows a title with nothing under it. Displacing prose to make
+room for evidence was tried and rejected: it dropped the matching section
+itself when only a second evidence line was waiting.
+
+v0.108 counts the kept sections that carry the bank search prior. After the
+hit prior landed, a view could be held up entirely by the server's embedding
+index while looking identical to one held up by lexical overlap. `hits` is
+that count; on the real bank a 2400-token view was 23 of 23, which says the
+tree came from search and the lexical components only ordered it.
+
+v0.107 closes a leak the marker opened. The compiler folds `命中：是` away, but
+a payload that fits the budget is delivered without being compiled, so the
+marker reached the model on exactly the cheap path. The governor now strips it
+from every delivered message and rewrites that message, which also means an
+otherwise untouched turn can still be rewritten. The marker is ours, so this
+is not a content filter.
+
+v0.106 lets the bank's own search seed the tree. Every component so far is
+lexical, so a Chinese question over an English page scored zero and the page
+the server's embedding index ranked first was dropped. The lane now marks a
+search hit with an internal `命中：是` line; the compiler folds it onto the
+heading, passes the prior to that page's blocks, and gives them a `0.2`
+semantic floor. A block that matches the turn on its own text still outranks
+it. The marker is folded away and never rendered, and a first-turn page
+listing is not a hit. On the real bank at a 2400-token ceiling this moved the
+view from 7 kept nodes and 1843 tokens to 23 kept nodes and 2358 tokens, with
+a real page-to-section tree instead of a few isolated blocks.
+
+v0.105 separates fused evidence from delivered evidence. Fusion counts a
+bullet as attached when it overlaps a page, but the view can still drop that
+page, so the two numbers were not the same thing. The `inject_view` row now
+carries `evidence.kept` and `evidence.rescued`, both taken from the rendered
+nodes. On the real bank a 2400-token view delivered 3 lines and rescued 2.
+
+v0.104 rescues evidence whose page did not fit. Evidence hangs on its page,
+so a page dropped for being too large used to take its facts with it — on the
+real bank that lost two bullets from an oversized page while 848 tokens of the
+2400 budget sat unused. Those lines now move to `未挂接证据` and spend only
+what remains. The oversized page is still dropped, and the rescued section is
+counted in the footer total so `kept` never exceeds it.
+
+v0.103 pins the candidate arm so it cannot drift into a primary by accident.
+`eval/selftest.mjs` now fails if `A3-H` loses
+`HINDSIGHT_TUNER_RETRIEVAL_POLICY=hierarchy`, starts pinning the view policy,
+changes the ceiling, or if the P2 gate's preregistered primary stops being
+`A3-V:A3-T`. The arm description and the eval README also name the three rows
+that attribute a run: `retrieval_policy` with `grain`/`channels`/`attached`/
+`unattached`/`deduped`, `inject_view` with `reasons`, and the `status`
+`hierarchy` line.
+
+v0.102 attaches a page's evidence directly under the page heading. It used to
+be appended at the end of the section, which meant the last subsection owned
+it. Fusion also split the payload on every `##`, so a subsection could be
+mistaken for a page and take the evidence; it now splits on `(pageId: …)`
+headings whenever the payload has them. Evidence lines count toward the page's
+own content score, otherwise a page whose body is unrelated but whose evidence
+answers the question would score zero and be dropped, taking the evidence with
+it. A bullet block is no longer labelled `摘要：`, and the footer's total is
+never smaller than the part it kept.
+
+v0.101 measures the footer against the body it rendered. A node's `tokens`
+is computed before evidence lines are admitted, so summing nodes understated
+the payload: on the real bank the footer said ~342 while the body was 526
+tokens. The footer now counts the rendered body, evidence included.
+
+v0.100 keeps a page's own sections under that page. The synthetic section
+heading is `##`, so a body that also opens `##` used to close the page and
+start a sibling root: the `pageId` and path were left on a heading with no
+content, and a real two-page payload produced 20 roots. Body headings are now
+demoted one level, and a body heading that only repeats the page title is
+dropped. On the real bank this took 20 roots to 2, one per page.
+
+The same release stops treating a paragraph as structure. A block with no
+heading gets a 60-character label instead of a whole paragraph, and a path is
+built from headings only, so a paragraph inherits its heading's path. Longest
+title and longest path on the real bank both fell to under 90 characters.
+
+v0.99 keeps a multi-line body under its node. A wrapped sentence used to
+leave its second line at column zero, which reads as a second topic in the
+tree. Every line now takes the same pad, and blank lines stay blank. This
+showed up on a real page whose bullet block held two memories.
+
+v0.98 strips a page's leading YAML frontmatter before the hierarchy path
+renders it. Hindsight pages open with `id`/`type`/`title`/`description`/
+`timestamp` between `---` fences; that block is bookkeeping, and its closing
+fence used to become a child's `上级：` line. The strip needs an opening and a
+closing fence within 80 lines, so a body that merely starts with a rule is
+left alone. `parentContextLine` uses the same strip, so a parent summary is a
+real sentence. `composePageSections` is untouched.
+
+v0.97 drops a recall bullet that the page it would attach to already says
+word for word. The bullet still counts as attached, because the page covers
+it, and `deduped` is journaled only when it is nonzero. The comparison
+normalises whitespace and strips the `[fact]` style prefix. A fragment under
+8 characters is never treated as a repeat, because short strings match too
+easily to call a duplicate.
+
+v0.95 adds `reasons` to the `inject_view` row under the hierarchy policy.
+It counts the kept sections by why they were kept: `seed`, `ancestor`,
+`child`, `sibling`, `merge`, `related`, `unattached`. The counts sum to
+`kept`. `view.reasons` is derived from the same nodes that fill
+`view.selected`, so the two cannot disagree. The row is the only place this
+lands; legacy and budgeted rows keep their old shape byte for byte.
+
+v0.94 keeps that related edge for a fact question too. The named page may
+not overlap the question at all; the link is the reason to keep it. Version
+and acl still gate it. A heading target brings its non-bare children, so a
+named topic is not a title with no body. Before this, only a summary or
+relation question survived the rewrite with its related pages.
+
+v0.93 reads up to two pages named by a hit's `关联：` or `related:` line
+when those pages are already in the bank's tree. A name that is not in the
+tree is ignored. A stale target is not read. A target with a different
+version or acl is dropped after the read. Expansion does not crawl onward
+from those pages.
+
+v0.92 measures hierarchy sections without `上级：`. That line is added
+after the pages are chosen, and only for a page whose parent was not kept,
+while the line still fits. A parent section that fits is not crowded out by
+the stand-in that would have replaced it.
+
+v0.91 skips a hierarchy section that does not fit the character ceiling
+and continues with later sections. One oversized page cannot hide a smaller
+page after it. The first page is kept even when it alone exceeds the ceiling.
+`composePageSections` still stops, so legacy payloads are unchanged.
+
+v0.90 does not copy `version`, `acl`, or other metadata into `上级：`.
+Those lines stay in the page body so the constraint check can still read
+them. The parent line is the next plain sentence, or nothing if the parent
+has only tags.
+
+v0.89 drops an expanded page after it is read when its `version` or `acl`
+does not match a hit that reached it. The hit is not dropped. The page tree
+does not carry those tags, so they are read from the page body. A missing tag
+matches only a missing tag.
+
+v0.88 treats bullets under `未挂接证据` the same way as evidence on a page.
+Each bullet is admitted on its own, overlap first. A long unmatched fact
+cannot hide a later short one. If no bullet fits, the empty heading is not
+shown.
+
+v0.87 ranks evidence bullets by lexical overlap with the current question
+when the leftover budget cannot hold all of them. Bullets that still fit
+after that stay, and the rendered order is the page order. This is not a
+second embedding.
+
+v0.86 splits an evidence block into bullets. Each bullet is admitted on its
+own. A bullet that does not fit is skipped, so a later short bullet is not
+hidden by an earlier long one. The matching fact is still admitted first.
+
+v0.85 admits a page without its evidence lines. Those lines are added only
+with the budget that remains, and a line that still does not fit is removed
+before any matching fact. A path the page named replaces the heading stack
+for the blocks under that page.
+
+v0.84 keeps the unmatched-evidence section when the hierarchy view trims.
+Matching pages are chosen first. The leftover bullets are added only if the
+budget still has room, and only when at least one matching page was kept.
+An unrelated page is still dropped. If nothing matches, the governor still
+falls back to truncation.
+
+v0.83 folds path, stale, parent and evidence lines back onto their heading
+before the hierarchy view rewrites the tree. The model still sees those
+labels on the page that was kept. A path the page named replaces the path
+built from the heading stack. The 0.35 stale penalty is unchanged.
+
+v0.82 omits the copied parent line when the parent section itself fits.
+The line remains only as a stand-in for a parent the character ceiling dropped.
+The hit still comes before the expanded parent, so a tight ceiling keeps the
+hit. No extra page is fetched.
+
+v0.81 classifies hierarchy-view weights from the newest user message. The
+recent task text still supplies the lexical overlap. An older "概括" or
+"关系" no longer changes the current question's grain.
+
+v0.80 adds the candidate arm `A3-H` beside A3-T. It does not change the
+preregistered `A3-V:A3-T` primary and it does not change the shipped default.
+
+v0.79 resolves the view at trim time. Hierarchy retrieval with the default
+truncate policy uses the hierarchy compiler once the recall exceeds the
+budget. An explicit budgeted or utility view is not replaced. The stored
+default remains truncate, so a turn that is not over budget is unchanged.
+
+v0.78 keeps a stale search hit, labels it `过期：是`, and subtracts a fixed
+0.35 from its hierarchy-view joint score. The marker applies to the heading and
+the blocks under it. Freshness is still not invented for pages that are not
+stale.
+
+v0.77 copies one plain line from an already-read parent onto the child as
+`上级：`. It does not fetch the parent again, and a root page gets no line.
+
+v0.76 halves the recall token budget for a summary question when half of the
+configured budget is at least 400. Fact and relation questions keep the full
+budget. The request is still one recall call.
+
+v0.75 places each recall bullet under the page it lexically overlaps, as
+`证据：`. A bullet that overlaps no page stays under `未挂接证据`. The journal
+counts `attached` and `unattached`. This is not a learned reranker.
+
+v0.74 walks the page tree the bank already returns. Around a search hit it
+reads ancestors (nearest first, depth ≤ 4) and, by grain, up to two children
+(fact) or two siblings (summary, relation). A stale neighbour is not read. The
+injected section gains a `路径：` line. Legacy and adaptive page reads do not
+call this expansion. It is still not a graph database.
+
+v0.73 adds the other half that can be done without a new index:
+`retrievalPolicy: hierarchy` (`planHierarchyRetrieval`). Fact questions read
+recall then pages; summary and relation questions read pages then recall. The
+second channel is skipped below the existing 400 ms hybrid floor. `legacy` and
+`adaptive` keep their previous decisions. This is still two Hindsight reads,
+not a multi-vector ANN.
+
+Honest limits: the weights are an uncalibrated starting point; lexical overlap
+is not cosine similarity; there is no multi-vector index, no hierarchy-aware
+ANN, and no trained embedding. A real gain still requires a frozen-task
+ablation. Do not promote this policy on a shorter prompt alone.
+
 The one-line summary: **Hindsight stores memory, the tuner governs memory,
-Budgeted View improves information per token, and real task A/B runs decide what
-is built next.**
+Budgeted View improves information per token, hierarchy view assembles an
+already-retrieved recall into a tree, and real task A/B runs decide what is
+built next.**

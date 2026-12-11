@@ -181,6 +181,7 @@ check('an old-only journal produces the exact pre-v0.26 classes and empty insigh
       policyCounts: {},
       lastRetrievalPolicy: null,
       deadlines: { count: 0, expiredCount: 0, maxElapsedMs: 0, last: null },
+      hierarchy: { turns: 0, attached: 0, unattached: 0, grains: {}, views: 0, hits: 0, evidenceKept: 0, evidenceDropped: 0, last: null },
     },
     views: { count: 0, last: null },
     decisions: { count: 0, last: null },
@@ -630,6 +631,62 @@ check('malformed lines are ignored everywhere', () => {
   const insights = summarizeJournalInsights({ now: NOW })
   assert.equal(insights.views.count, 1, 'only the well-formed row counts')
   assert.equal(insights.views.last.viewId, VIEW_FULL)
+})
+
+check('hierarchy turns are summarised without touching the routing line', () => {
+  writeJournal(TUNER, [
+    { ts: iso(9_000), event: 'retrieval_policy', action: 'hierarchy', grain: 'fact', channels: ['recall', 'pages'], attached: 3, unattached: 1, recallBudget: 2000, policyVersion: 'dsh-hindsight-tuner/hierarchy-retrieval@1', bank: 'project-a' },
+    { ts: iso(8_000), event: 'retrieval_policy', action: 'hierarchy', grain: 'summary', channels: ['pages', 'recall'], attached: 0, unattached: 2, recallBudget: 1000, policyVersion: 'dsh-hindsight-tuner/hierarchy-retrieval@1', bank: 'project-a' },
+    { ts: iso(7_000), event: 'retrieval_policy', action: 'hierarchy', grain: 'fact', channels: ['recall'], attached: 1, unattached: 0, policyVersion: 'dsh-hindsight-tuner/hierarchy-retrieval@1', bank: 'project-a' },
+    { ts: iso(6_000), event: 'retrieval_policy', action: 'legacy', reason: 'debug prompt', bank: 'project-a' },
+  ])
+  const insights = summarizeJournalInsights({ bank: 'project-a', now: NOW })
+  assert.deepEqual(insights.retrieval.hierarchy.grains, { fact: 2, summary: 1 }, 'grain counts follow the journal')
+  assert.equal(insights.retrieval.hierarchy.turns, 3)
+  assert.equal(insights.retrieval.hierarchy.attached, 4, 'attached totals only count hierarchy turns')
+  assert.equal(insights.retrieval.hierarchy.unattached, 3)
+  assert.deepEqual(insights.retrieval.hierarchy.last, {
+    grain: 'fact',
+    channels: ['recall'],
+    attached: 1,
+    unattached: 0,
+    recallBudget: null,
+    ts: iso(7_000),
+  })
+  assert.deepEqual(insights.retrieval.policyCounts, { hierarchy: 3, legacy: 1 }, 'the routing counts still see every action')
+  const lines = formatStatusInsights(insights)
+  assert.equal(lines.some((line) => line.startsWith('  routing ')), true)
+  const hierarchyLine = lines.find((line) => line.startsWith('  hierarchy '))
+  assert.match(hierarchyLine, /3 turn\(s\)/)
+  assert.match(hierarchyLine, /fact 2 \/ summary 1/)
+  assert.match(hierarchyLine, /attached 4 · unattached 3/)
+  // A journal with no hierarchy turn prints no hierarchy line at all.
+  const zero = formatStatusInsights({ ...emptyInsights(), retrieval: { ...emptyInsights().retrieval, policyCounts: { legacy: 2 } } })
+  assert.equal(zero.some((line) => line.startsWith('  hierarchy ')), false)
+})
+
+check('hierarchy views report how much the bank search supplied', () => {
+  writeJournal(TUNER, [
+    { ts: iso(9_000), event: 'retrieval_policy', action: 'hierarchy', grain: 'fact', channels: ['recall', 'pages'], attached: 3, unattached: 1, bank: 'project-a' },
+    { ts: iso(8_500), event: 'inject_view', policy: 'hierarchy', grain: 'fact', kept: 4, omitted: 9, hits: 3, reasons: { seed: 2, ancestor: 2 }, evidence: { kept: 2, rescued: 1 }, bank: 'project-a' },
+    { ts: iso(8_000), event: 'inject_view', policy: 'hierarchy', grain: 'fact', kept: 2, omitted: 5, hits: 1, reasons: { seed: 2 }, evidence: { kept: 1, rescued: 0, dropped: 2 }, bank: 'project-a' },
+    { ts: iso(7_500), event: 'inject_view', policy: 'budgeted', kept: 2, omitted: 5, bank: 'project-a' },
+  ])
+  const insights = summarizeJournalInsights({ bank: 'project-a', now: NOW })
+  assert.equal(insights.retrieval.hierarchy.views, 2, 'only hierarchy views are counted')
+  assert.equal(insights.retrieval.hierarchy.hits, 4)
+  assert.equal(insights.retrieval.hierarchy.evidenceKept, 3)
+  const line = formatStatusInsights(insights).find((row) => row.startsWith('  hierarchy '))
+  assert.match(line, /hits 4\/2 view\(s\)/)
+  assert.match(line, /evidence 3\/5/, 'kept over total when lines were left out')
+  // A journal with views but no hits prints neither.
+  const noHits = emptyInsights()
+  noHits.retrieval.hierarchy.turns = 1
+  noHits.retrieval.hierarchy.views = 1
+  const plain = formatStatusInsights(noHits).find((row) => row.startsWith('  hierarchy '))
+  assert.equal(plain.includes('hits'), false)
+  assert.equal(plain.includes('evidence'), false)
+  assert.match(plain, /1 view\(s\)/, 'a view that kept no search hits still reports itself')
 })
 
 writeJournal(TUNER, OLD_TUNER)

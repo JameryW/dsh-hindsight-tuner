@@ -1,5 +1,588 @@
 # Changelog
 
+## 0.129.0
+
+- **The gate names the arms it did not judge** (`eval/gates.mjs`,
+  `eval/gates.selftest.mjs`): the matrix is `A0`/`A1`/`A3`/`A3-T`/`A3-V`, while
+  `A3-U`, `A3-R` and `A3-H` run beside them and are reported rather than gated.
+  Silence about them is easy to misread as a pass, so the CLI now prints
+  `exploratory arms outside the gate matrix: … (reported, not gated)` and
+  `--json` carries `exploratoryArms`. Non-gated names are deduped in report
+  order. The client chip is `v0.129.0`.
+
+## 0.128.0
+
+- **Every arm's two settings representations must agree**
+  (`eval/selftest.mjs`): an arm carries `env` (what the harness applies, with
+  the overridden keys stripped from a copy of the profile config) and
+  `tunerSettings` (what an operator pins). Nothing forced them to match, so one
+  arm could drift and a run would use a configuration different from the one
+  the matrix documents. The selftest now compares `tunerSettings.raw.*` with
+  `env` for every arm, skipping the structured tier object whose environment
+  form is a CSV. The client chip is `v0.128.0`.
+
+## 0.127.0
+
+- **The explicit opt-out is pinned against every retrieval policy**
+  (`test/retrieval.mjs`): `autoInject: none` is the kill switch and the eval's
+  no-memory arm depends on it. A probe that appeared to show injection under
+  `none` was reading the real user config, which outranks an environment
+  variable in `effectiveConfig`; a temporary config proved the gate itself is
+  correct. The lane now asserts, for `legacy`, `adaptive` and `hierarchy`, that
+  the opt-out injects nothing and makes no bank request. The client chip is
+  `v0.127.0`.
+
+## 0.126.0
+
+- **The example task file is portable** (`eval/tasks.example.json`): its `cwd`
+  values pinned `C:/scratch/memory-eval/…` while `eval/README.md` documents
+  that committed templates use `${DSH_EVAL_FIXTURE_ROOT}/…`. The three entries
+  now use that variable, so a dry run on this machine resolves them once the
+  root is exported. The generated pack, which ships its own `tasks.json` with
+  all five categories, drives `A3-H` and `A3-T` with no missing-cwd warnings.
+  The client chip is `v0.126.0`.
+
+## 0.125.0
+
+- **A release without documentation fails the suite** (`test/config-docs.mjs`):
+  auditing the changelog against the architecture roadmap by hand found that
+  0.121 shipped without a roadmap row. The checker now asserts that the version
+  in `package.json` has a `CHANGELOG.md` section and a roadmap row, and the
+  guard was verified by bumping the version without documenting it and watching
+  the suite fail. The 0.121 row is filled in. The client chip is `v0.125.0`.
+
+## 0.124.0
+
+- **The README catches up with 0.116–0.123** (`README.md`): merged-line
+  splitting, the parenthesis scan and the compact footer were described only in
+  this record and in the architecture notes. The user-facing paragraph now says
+  that one recall line is split into its memories, that the split pairs its
+  parentheses, and that the footer gives up its own annotation when the ceiling
+  would otherwise cost a fact. The client chip is `v0.124.0`.
+
+## 0.123.0
+
+- **Merged lines split with a parenthesis scan** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): the 0.116 split stripped the first `(` and the
+  last `)`, which left a stray `)` when a group held its own parentheses or
+  when text sat between two groups. The scan finds the matching close and keeps
+  whatever follows it, so every emitted evidence row is balanced. Verified on
+  the real bank: 0 unbalanced rows at every tier. The client chip is
+  `v0.123.0`.
+
+## 0.122.0
+
+- **A view with no search hits still reports itself** (`lib/format.js`,
+  `test/status-insights.mjs`): the hierarchy status line only printed
+  `hits N/M view(s)`, which required a nonzero hit count, so a purely lexical
+  tree said nothing about the view behind it. It now prints `N view(s)` in that
+  case. Journals with no hierarchy view are unchanged. The client chip is
+  `v0.122.0`.
+
+## 0.121.0
+
+- **The hierarchy pipeline is written down in one place**
+  (`docs/ARCHITECTURE.md` §36a): the grain plan, the two altitudes on one
+  deadline, the pages channel, the recall channel, fusion, the view and the
+  journal rows are described as one flow, each step citing the release that
+  added it. The version-by-version notes below still hold the detail.
+- **`A3-H` describes what it now runs** (`eval/arms.example.json`): the arm's
+  description covers the search-hit prior, related-page reads, evidence
+  splitting and the compact footer, so an ablation operator is not reading
+  0.103 behavior. Its env is unchanged and still pinned by `eval/selftest.mjs`.
+  The client chip is `v0.121.0`.
+
+## 0.120.0
+
+- **The hierarchy view is tested inside the memory envelope** (`test/hierarchy-view.mjs`):
+  the governor splits a recall into a prefix, a body and a close suffix, and the
+  view only sees the body. A check now asserts the unverified-memory prefix, the
+  `[global-pref]` heading and footer, and the envelope close all survive a
+  compiled tree, that the tree sits inside them, and that the framed result
+  stays under the ceiling. The client chip is `v0.120.0`.
+
+## 0.119.0
+
+- **The legacy payload is pinned byte for byte** (`test/smoke.mjs`):
+  `composePageSections` output is asserted literally for a fixture that
+  carries every hierarchy field — path, stale, search marker — and none of them
+  may appear. Every annotation since 0.72 is opt-in, and this is the assertion
+  that keeps it that way.
+- At the same 2400-token ceiling on the real bank, the legacy path delivered
+  2,279 tokens with a `cut from ~` marker and no tree, while the hierarchy path
+  delivered 2,399 tokens with two tree labels, two evidence lines and a stale
+  marker. Shape difference, not a measured quality claim. The client chip is
+  `v0.119.0`.
+
+## 0.118.0
+
+- **The documented constants are pinned** (`test/hierarchy-view.mjs`): the
+  README states ρ = 0.6, depth ≤ 4, a 0.35 stale penalty, an expansion cap of
+  6, a 0.2 search prior and a 0.5 child-support threshold, and nothing noticed
+  if the code moved while the prose did not. One check now asserts both the
+  values and the README phrases. It also gives `HIT_SEMANTIC_FLOOR` a reader,
+  which was exported without one. The client chip is `v0.118.0`.
+
+## 0.117.0
+
+- **The footer gives up its annotation to buy a fact** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): the footer's weights, source pointers and verify
+  note are this compiler's own annotation. At a tight ceiling that line was the
+  difference between carrying a fact and carrying none. When nothing was
+  admitted and evidence is waiting, the footer is repainted compact and
+  admission is retried; if that buys nothing the full footer returns. On the
+  local bank `fact` and `summary` now deliver 1 to 3 evidence lines at every
+  tier; a `relation` question still delivers none because its lines are longer
+  than the room left, and `evidence.dropped` reports it. The client chip is
+  `v0.117.0`.
+
+## 0.116.0
+
+- **One merged recall line yields several facts** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): Hindsight joins several memories into one bullet
+  as `(2026-11-29 …)` groups. On the real bank one evidence line ran to 547
+  characters, so the whole line was a single admission unit and at a
+  1000-token ceiling none of its facts could enter. Each group is now its own
+  evidence line and is admitted on its own; a line without such a group is
+  untouched. The ceiling is still tight — at 1000 tokens the room after
+  packing was 30 and the cheapest piece cost 32, so 1600 was the first ceiling
+  that delivered a fact — but the unit is correct now. The client chip is
+  `v0.116.0`.
+
+## 0.115.0
+
+- **No displacement for evidence, with the measurements that decided it**
+  (`docs/ARCHITECTURE.md`): a second attempt compared the pending evidence
+  line's relevance with each candidate victim's before dropping anything. That
+  is the right test, and it never fires on the real bank because the kept page
+  sections score higher than the evidence lines by the same measure — 0.78 and
+  0.84 against 0.335, 0.112 and 0.112 at an 800-token ceiling. Both attempts
+  are recorded so the experiment is not repeated. No runtime behavior changed
+  in this release; `evidence.dropped` from 0.114 is the report. The client
+  chip is `v0.115.0`.
+
+## 0.114.0
+
+- **Evidence that did not fit is counted** (`lib/retrieval/hierarchy.js`,
+  `lib/diagnostics.js`, `lib/format.js`, `test/hierarchy-view.mjs`,
+  `test/status-insights.mjs`): `evidence.dropped` counts the lines a kept page
+  still could not show. At the light tier the page prose fills the payload and
+  no fact arrives — the real bank gave 745 tokens, 7 kept sections, all from
+  the bank search, and zero evidence — and that was invisible before.
+  `status` now prints `evidence kept/total` when lines were left out.
+  Displacing prose was tried in 0.109 and rejected; this release only reports.
+  The client chip is `v0.114.0`.
+
+## 0.113.0
+
+- **The governor is tested at a realistic payload size** (`test/hierarchy-view.mjs`):
+  every earlier governor check used a few hundred tokens, while a real read is
+  tens of thousands — the hierarchy lane returned 19,943 tokens for one
+  question here and the delivered message was 2,385. The new check builds a
+  payload far over the ceiling and asserts the delivered text stays inside it,
+  the view ran instead of plain truncation, nothing internal leaked, and the
+  tree survived. The client chip is `v0.113.0`.
+
+## 0.112.0
+
+- **`status` shows how much the bank search supplied** (`lib/diagnostics.js`,
+  `lib/format.js`, `test/status-insights.mjs`): the insights reader now also
+  reads `inject_view` rows under the hierarchy policy, so the `hierarchy` line
+  gains `hits N/M view(s)` and `evidence N` once a view has run. `views`,
+  `hits` and `evidenceKept` join the stable zero shape; a journal without a
+  hierarchy view prints neither addition. The client chip is `v0.112.0`.
+
+## 0.111.0
+
+- **The rendered tree is pinned** (`test/hierarchy-view.mjs`): one fixed
+  payload now asserts the exact body and footer shape — label, indent, path,
+  stale line, evidence line, `摘要` prefix, and the weights in the footer. The
+  five rendering faults found on real data were each caught by reading output;
+  they now fail the suite instead. The client chip is `v0.111.0`.
+
+## 0.110.0
+
+- **A heading is printed once** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): a block that holds its heading and body in one
+  piece kept the `## …` line in `body`, so the tree printed the label and then
+  the same heading again. The global-pref envelope is such a block, so the
+  duplicate showed on the real payload. The leading heading line is dropped
+  when it names the title the label already shows. The client chip is
+  `v0.110.0`.
+
+## 0.109.0
+
+- **A page is kept for its evidence** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): a bare heading is scaffolding and was never a
+  seed, so a page whose prose was silent but whose folded `证据：` lines
+  matched could not be kept for them. Such a heading is now selectable, its
+  evidence raises the evidence component, and a page bought only for evidence
+  is dropped when no line of it fits, so no title arrives with nothing under
+  it. Displacing prose was tried and rejected: it dropped the matching section
+  itself when a second evidence line was waiting. The client chip is
+  `v0.109.0`.
+
+## 0.108.0
+
+- **The journal counts server-seeded sections** (`lib/retrieval/hierarchy.js`,
+  `lib/governor.js`, `test/hierarchy-view.mjs`): `inject_view` now carries
+  `hits`, the kept sections that hold the bank search prior. A view held up by
+  the server's embedding index looked the same as one held up by lexical
+  overlap. On the local bank a 2400-token view was 23 of 23. The client chip is
+  `v0.108.0`.
+
+## 0.107.0
+
+- **The internal marker cannot leak** (`lib/governor.js`,
+  `test/hierarchy-view.mjs`): the compiler folds `命中：是` away, but a payload
+  that fits the budget is delivered without compiling, so the marker reached
+  the model on the cheap path. The governor now strips it from every delivered
+  message and rewrites that message. The marker is this plugin's own structure
+  line, not a content filter. The client chip is `v0.107.0`.
+
+## 0.106.0
+
+- **A bank search hit seeds its page** (`lib/retrieval/hierarchy.js`,
+  `lib/memory-lane.js`, `test/hierarchy-view.mjs`): every component was
+  lexical, so a Chinese question over an English page scored zero and dropped
+  the page the server's embedding index ranked first. The lane marks a search
+  hit with an internal `命中：是` line; the compiler folds it onto the heading,
+  passes the prior to that page's blocks, and floors their semantic score at
+  `0.2`. A block matching on its own text still outranks it. The marker is
+  never rendered, and a first-turn page listing gets no prior. On the real bank
+  at 2400 tokens the view went from 7 kept nodes / 1843 tokens to 23 / 2358,
+  with a real page-to-section tree. The client chip is `v0.106.0`.
+
+## 0.105.0
+
+- **Fused evidence is separated from delivered evidence** (`lib/retrieval/hierarchy.js`,
+  `lib/governor.js`, `test/hierarchy-view.mjs`): the `inject_view` row under
+  the hierarchy policy now carries `evidence.kept` and `evidence.rescued`. The
+  fusion count is taken before the view trims, so a reader could not tell an
+  attached bullet from a delivered one. On the local bank a 2400-token view
+  delivered 3 evidence lines and rescued 2 from a page that did not fit. The
+  client chip is `v0.105.0`.
+
+## 0.104.0
+
+- **Evidence survives its page being dropped** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): evidence hangs on its page, so a page dropped for
+  not fitting took its facts with it. On the local bank that lost two bullets
+  while 848 tokens of the 2400 budget went unused. Those lines now move to
+  `未挂接证据` and spend only what remains. The oversized page is still
+  dropped, and the rescued section is counted in the footer total. The client
+  chip is `v0.104.0`.
+
+## 0.103.0
+
+- **The candidate arm is pinned** (`eval/selftest.mjs`, `eval/arms.example.json`,
+  `eval/README.md`): a selftest now fails if `A3-H` loses the hierarchy
+  retrieval policy, starts pinning the view policy, changes its ceiling, or if
+  the P2 gate's preregistered primary stops being `A3-V:A3-T`. The arm
+  description matches the shipped behavior, and the eval README names the
+  rows that attribute a run: `retrieval_policy`, `inject_view` `reasons`, and
+  the `status` `hierarchy` line. The client chip is `v0.103.0`.
+
+## 0.102.0
+
+- **Evidence stays with its page** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): fused `证据：` now sits directly under the page
+  heading instead of after the page's last subsection. Fusion splits the
+  payload on `(pageId: …)` headings, so a subsection is not mistaken for a
+  page. Evidence lines count toward that page's content score; without that, a
+  page whose body was unrelated but whose evidence answered the question
+  scored zero and was dropped with the evidence. A bullet block is no longer
+  labelled `摘要：`, and the footer's total is never below the part kept. Found
+  by reading a real payload. The client chip is `v0.102.0`.
+
+## 0.101.0
+
+- **The footer reports what was rendered** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): a node's `tokens` is measured before evidence
+  lines are admitted, so the footer's kept-token number understated the
+  payload — on the local bank it said ~342 while the body was 526 tokens. The
+  footer now counts the rendered body, evidence included. The client chip is
+  `v0.101.0`.
+
+## 0.100.0
+
+- **A page keeps its own sections** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): the synthetic section heading is `##`, so a body
+  that also opened `##` closed the page and started a sibling root. Body
+  headings are now demoted one level and a body heading that only repeats the
+  page title is dropped. On the local bank this took 20 roots to 2, one per
+  page, and kept `pageId` / `路径` on the node that has the content.
+- **A paragraph is content, not structure**: a block with no heading gets a
+  60-character label instead of a whole paragraph, and a path is built from
+  headings only. Longest title and path on the real bank both fell under 90
+  characters. The client chip is `v0.100.0`.
+
+## 0.99.0
+
+- **A wrapped body stays under its node** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): a body that holds several lines used to leave
+  its second line at column zero, so the tree read as if a new topic started.
+  Every line now takes the same pad, and blank lines stay blank. Found by
+  rendering a real page whose bullet block held two memories. The client chip
+  is `v0.99.0`.
+
+## 0.98.0
+
+- **Page frontmatter is not injected** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): a Hindsight page opens with YAML frontmatter
+  (`id`, `type`, `title`, `description`, `timestamp`). The hierarchy path now
+  drops that block instead of spending budget on it, and its closing `---`
+  fence no longer becomes a child's `上级：` line. Found by running the
+  pipeline against the local bank's real pages. The strip needs both fences
+  within 80 lines; the legacy composer is unchanged. The client chip is
+  `v0.98.0`.
+
+## 0.97.0
+
+- **A repeated sentence is not paid for twice** (`lib/retrieval/hierarchy.js`,
+  `lib/memory-lane.js`, `test/hierarchy-view.mjs`): a recall bullet whose words
+  the page already contains is counted as attached but not rendered again
+  under that page. The comparison normalises whitespace and strips the
+  `[fact]` style prefix; a fragment under 8 characters is never treated as a
+  repeat. The journal gains `deduped` when it is nonzero. The client chip is
+  `v0.97.0`.
+
+## 0.96.0
+
+- **`status` summarises hierarchy turns** (`lib/diagnostics.js`, `lib/format.js`,
+  `test/status-insights.mjs`): `activity.insights.retrieval.hierarchy` counts
+  hierarchy turns, the grain mix, and the attached/unattached totals, and the
+  human `status` prints them on their own line. The `routing` line is
+  unchanged, and the new line appears only after a turn actually used the
+  policy. Counts and labels only. The client chip is `v0.96.0`.
+
+## 0.95.0
+
+- **`inject_view` says why a section was kept** (`lib/retrieval/hierarchy.js`,
+  `lib/governor.js`, `test/hierarchy-view.mjs`): under the hierarchy policy
+  the row now carries `reasons`, counting kept sections as `seed`, `ancestor`,
+  `child`, `sibling`, `merge`, `related`, or `unattached`. The counts sum to
+  `kept`. An ablation can tell a section that matched on its own text from one
+  a parent, child, sibling, or named edge pulled in. Legacy and budgeted rows
+  keep their old shape. The client chip is `v0.95.0`.
+
+## 0.94.0
+
+- **A related edge survives a fact question** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): the hierarchy view keeps a page named by
+  `关联：` / `related:` for every grain, not only for a summary or relation
+  question. The named page does not have to overlap the question itself,
+  because the link is the reason to read it. Version and acl still gate it.
+  A heading target brings its non-bare children. The client chip is
+  `v0.94.0`.
+
+## 0.93.0
+
+- **Related pages named by a hit** (`lib/retrieval/hierarchy.js`,
+  `lib/memory-lane.js`, `test/retrieval.mjs`): a hierarchy hit may name up to
+  two pages with `关联：` or `related:`. Only a page already in the tree is
+  read. A stale target is not read. A different version or acl is dropped
+  after the read. Names that are not in the tree are ignored, and expansion
+  does not crawl onward. The client chip is `v0.93.0`.
+
+## 0.92.0
+
+- **Parent lines are not reserved up front** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): hierarchy packing measures a page without its
+  `上级：` line. The line is added only when that parent was not kept and the
+  line still fits. A parent section that fits is no longer crowded out by the
+  stand-in. The client chip is `v0.92.0`.
+
+## 0.91.0
+
+- **Hierarchy packing keeps looking** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): a section that does not fit the character
+  ceiling is skipped, and later sections that do fit are still included.
+  The first page is kept even when it alone exceeds the ceiling. The legacy
+  composer still stops. The client chip is `v0.91.0`.
+
+## 0.90.0
+
+- **Parent lines skip metadata** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): `上级：` no longer copies `version`, `acl`, or
+  other metadata from the parent. Those tags stay in the page body for the
+  constraint check. The line is the next plain sentence, or absent when the
+  parent has only tags. The client chip is `v0.90.0`.
+
+## 0.89.0
+
+- **Expanded pages keep the hit's version and acl** (`lib/retrieval/hierarchy.js`,
+  `lib/memory-lane.js`, `test/retrieval.mjs`): after a hierarchy read, an
+  ancestor, child, or sibling is injected only when its `version` and `acl`
+  match a hit that reached it. The hit itself stays. A missing tag matches
+  only a missing tag. The page tree does not carry those tags, so they come
+  from the page body. The client chip is `v0.89.0`.
+
+## 0.88.0
+
+- **Unmatched bullets are admitted one at a time** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): bullets under `未挂接证据` are no longer one
+  block. Each is admitted with the leftover budget, overlap with the current
+  question first. A long unmatched fact cannot hide a later short one. An
+  empty heading is not shown. The client chip is `v0.88.0`.
+
+## 0.87.0
+
+- **Relevant evidence first** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): when leftover budget cannot hold every evidence
+  bullet, bullets that overlap the current question are admitted first. Bullets
+  that still fit after that are kept, and the rendered order stays the page
+  order. Both stay when the budget holds them. Overlap is lexical, not an
+  embedding. The client chip is `v0.87.0`.
+
+## 0.86.0
+
+- **Evidence bullets are admitted one at a time** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): an evidence block that holds several bullets is
+  no longer all or nothing. A bullet that does not fit is skipped, and a later
+  short bullet can still be kept. The matching fact stays ahead of the
+  evidence. The client chip is `v0.86.0`.
+
+## 0.85.0
+
+- **Evidence uses leftover budget** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): a page is admitted without its `证据：` lines.
+  Those lines are added only while budget remains, and a line that does not
+  fit is dropped before the matching fact. A path the page named also
+  replaces the heading stack for the blocks under that page. The client chip
+  is `v0.85.0`.
+
+## 0.84.0
+
+- **Unmatched evidence survives trimming** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): when the hierarchy view rewrites a recall, the
+  `未挂接证据` section stays after the matching pages if the budget has room.
+  An unrelated page is still dropped. The section is not kept when nothing
+  else matched, so the governor can still fall back to truncation. The client
+  chip is `v0.84.0`.
+
+## 0.83.0
+
+- **Structural lines stay with the page** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): when the hierarchy view rewrites a recall,
+  `路径：`, `过期：是`, `上级：` and `证据：` stay on the heading that owned
+  them instead of being scored as separate blocks. A path the page named
+  replaces the heading-stack fallback. The stale penalty is unchanged. The
+  client chip is `v0.83.0`.
+
+## 0.82.0
+
+- **Parent line only when the parent is absent** (`lib/retrieval/hierarchy.js`,
+  `lib/memory-lane.js`, `test/hierarchy-view.mjs`, `test/retrieval.mjs`): a
+  child page no longer repeats `上级：` when the parent section is in the same
+  payload. The line remains when the character ceiling drops the parent. The
+  hit stays ahead of the expanded parent, and nothing extra is fetched. The
+  client chip is `v0.82.0`.
+
+## 0.81.0
+
+- **Current-question grain** (`lib/retrieval/hierarchy.js`, `lib/governor.js`,
+  `test/hierarchy-view.mjs`): hierarchy-view weights follow the newest user
+  message. Overlap still uses the recent task text, so an older summary or
+  relation turn does not change the current grain. Callers can pass `grain`
+  explicitly. The client chip is `v0.81.0`.
+
+## 0.80.0
+
+- **Hierarchy retrieval candidate arm** (`eval/arms.example.json`,
+  `eval/README.md`): `A3-H` pins the same governance as `A3-T` and sets
+  `retrievalPolicy: hierarchy`. `viewPolicy` stays `truncate`, so an over-budget
+  recall uses the hierarchy compiler only because retrieval selected it. The
+  preregistered primary remains `A3-V:A3-T`. This arm is not a measured win and
+  does not change the shipped default. The client chip is `v0.80.0`.
+
+## 0.79.0
+
+- **Hierarchy retrieval selects the hierarchy view** (`lib/governor.js`,
+  `lib/governor/utility.js`, `test/hierarchy-view.mjs`): when
+  `retrievalPolicy` is `hierarchy` and `viewPolicy` is still `truncate`, an
+  over-budget recall is trimmed by the hierarchy compiler. The journal row
+  sets `inferred: true`. An explicit `budgeted` or `utility` view is not
+  replaced. The stored default stays `truncate`. The client chip is
+  `v0.79.0`.
+
+## 0.78.0
+
+- **Stale hit label** (`lib/retrieval/hierarchy.js`, `lib/memory-lane.js`,
+  `test/hierarchy-view.mjs`, `test/retrieval.mjs`): under
+  `retrievalPolicy: hierarchy`, a page the bank marked stale is still returned
+  when search hit it, and the section is labeled `过期：是`. The hierarchy view
+  subtracts 0.35 from that page's joint score. Freshness stays 0, because a
+  boolean is not a measured age. Stale neighbours are still not expanded.
+  `legacy` and `adaptive` are unchanged. The client chip is `v0.78.0`.
+
+## 0.77.0
+
+- **Parent context line** (`lib/retrieval/hierarchy.js`, `lib/memory-lane.js`,
+  `test/hierarchy-view.mjs`, `test/retrieval.mjs`): under
+  `retrievalPolicy: hierarchy`, a child page whose parent was already read
+  gains one `上级：` line from that parent. The line skips headings and path
+  labels and is capped at 160 characters. A root page does not invent a
+  parent, and no extra page is fetched. `legacy` and `adaptive` are unchanged.
+  The client chip is `v0.77.0`.
+
+## 0.76.0
+
+- **Summary recall budget** (`lib/retrieval/hierarchy.js`, `lib/memory-lane.js`,
+  `test/hierarchy-view.mjs`, `test/retrieval.mjs`): under
+  `retrievalPolicy: hierarchy`, a summary question still requests leaf recall,
+  but at half the configured `recallMaxTokens` once that half is at least 400.
+  Fact and relation questions keep the full budget. A smaller configured budget
+  is not raised. The journal row records `recallBudget`. `legacy` and
+  `adaptive` are unchanged. The client chip is `v0.76.0`.
+
+## 0.75.0
+
+- **Recall attached to pages** (`lib/retrieval/hierarchy.js`,
+  `lib/memory-lane.js`, `test/hierarchy-view.mjs`, `test/retrieval.mjs`): under
+  `retrievalPolicy: hierarchy`, a recall bullet that lexically overlaps a page
+  is written under that page as `证据：`. A bullet that overlaps nothing stays
+  under `未挂接证据`, so a wrong page cannot hide a fact. The journal row
+  counts `attached` and `unattached`. `legacy` and `adaptive` are unchanged.
+  The client chip is `v0.75.0`.
+
+## 0.74.0
+
+- **Page-tree expansion** (`lib/retrieval/hierarchy.js`, `lib/memory-lane.js`,
+  `test/hierarchy-view.mjs`, `test/retrieval.mjs`): under
+  `retrievalPolicy: hierarchy`, a page hit also reads its ancestors from the
+  bank's existing page tree. A fact question may add children; a summary or
+  relation question may add siblings. Stale neighbours are not read. The
+  section includes a `路径：` line. `legacy` and `adaptive` do not walk the
+  tree, and there is still no second vector search. The client chip is
+  `v0.74.0`.
+
+## 0.73.0
+
+- **Bidirectional hierarchy retrieval** (`lib/retrieval/hierarchy.js`,
+  `lib/memory-lane.js`, `test/retrieval.mjs`): opt-in
+  `retrievalPolicy: hierarchy`. A fact question recalls details first and then
+  reads pages as ancestor context. A summary or relation question reads pages
+  first and still requests leaf recall, so a wrong upper page cannot hide a
+  fact. The second read is skipped when the shared deadline has under 400 ms
+  left. The journal row records `grain` and `channels`
+  (`hierarchy-retrieval@1`). `legacy` and `adaptive` are unchanged. This does
+  not add an index. The client chip is `v0.73.0`.
+
+## 0.72.0
+
+- **Hierarchy-aware context assembly** (`lib/retrieval/hierarchy.js`,
+  `lib/governor.js`, `test/hierarchy-view.mjs`, README): opt-in
+  `viewPolicy: hierarchy`. A recall is compiled into explicit parent / ancestor
+  / child / path nodes, scored as content + path + summary + context with
+  query-side weights (fact, summary, relation), then expanded along parent and
+  related edges only inside the seed's version and acl. The injected text is a
+  tree, not a flat chunk list. Lexical overlap stands in for component
+  similarities; caller-supplied scores in `[0, 1]` are used when present.
+  Freshness stays 0 unless a node carries it. The default remains `truncate`.
+  This does not embed, search ANN, or add a vector store. The client chip is
+  `v0.72.0`.
+
 ## 0.71.1
 
 - **A directory is no longer read as an empty journal** (`lib/observability/trace-audit.js`,

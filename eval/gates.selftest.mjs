@@ -45,6 +45,7 @@ import {
   rowsForArm,
   rowsForCategory,
   tasksById,
+  ungatedArms,
 } from './gates.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -994,6 +995,18 @@ async function main() {
   await group('P1 gate (A3:A1)', () => p1Checks(fixtures))
   await group('P2 gate (A3-V:A3-T)', () => p2Checks(fixtures))
   await group('decide() and formatGates()', () => decisionChecks(fixtures))
+  await group('exploratory arms are reported, not gated', () => {
+    // A3-U, A3-R and A3-H run beside the pinned arms. If a report carries one,
+    // the gate cannot judge it, so it has to say so instead of staying silent.
+    equal(ungatedArms(null).length, 0, 'no report, no arms')
+    equal(ungatedArms({}).length, 0, 'no arms field')
+    deepEqual(ungatedArms({ arms: [{ arm: 'A3-T' }, { arm: 'A3-V' }] }), [], 'the gate matrix itself is gated')
+    deepEqual(
+      ungatedArms({ arms: [{ arm: 'A3-T' }, { arm: 'A3-H' }, { arm: 'A3-U' }, { arm: 'A3-H' }] }),
+      ['A3-H', 'A3-U'],
+      'an unknown arm is listed once, in report order',
+    )
+  })
 
   const tempRoot = mkdtempSync(join(tmpdir(), 'dsh-eval-gates-selftest-'))
   try {

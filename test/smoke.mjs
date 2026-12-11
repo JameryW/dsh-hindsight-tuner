@@ -3217,6 +3217,16 @@ try {
   assert.ok(composed[1].includes('(pageId: p-small)'), 'later pages keep their pageId heading')
   assert.equal(composePageSections([bigPage], 1000).length, 1, 'the first page is kept even when it alone exceeds the guard')
   assert.equal(composePageSections([bigPage, smallPage], 5100).length, 1, 'a page that would push the payload over the guard is dropped')
+  // The legacy composer is the byte-for-byte contract the hierarchy policy must
+  // not touch: no path, no search marker, no stale line.
+  assert.deepEqual(
+    composePageSections([
+      { id: 'p1', title: 'Inference', path: 'Inference', body: '推理页面统管缓存。', stale: true, hit: true },
+      { id: 'p2', title: 'KV Cache', path: 'Inference/KV Cache', body: '迁移需要传输块表。', stale: false },
+    ], 100000),
+    ['## Inference (pageId: p1)\n\n推理页面统管缓存。', '## KV Cache (pageId: p2)\n\n迁移需要传输块表。'],
+    'the legacy payload carries none of the hierarchy annotations',
+  )
 
   // Built-in zero-dependency `calibrated` tokenizer: monotonic, exact, and validated.
   const { estimateCalibratedTokens, substantiveLines } = await import('../lib/tokens.js')
@@ -3698,7 +3708,7 @@ try {
 
 // --- package contract -------------------------------------------------------
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-assert.equal(pkg.version, '0.71.1', 'version matches this release')
+assert.equal(pkg.version, '0.129.0', 'version matches this release')
 assert.ok(pkg.engines?.node?.includes('>=22'), 'declares a Node floor the tests can rely on')
 assert.equal(pkg.license, 'MIT')
 assert.ok(pkg.files.includes('docs'), 'docs ship with the bundle')
@@ -3720,7 +3730,7 @@ assert.ok(!uiBundle.includes('MEMORY INSIGHTS'), 'the header has no English kick
 assert.ok(!uiBundle.includes('ht-eyebrow'), 'the header is a single title row')
 assert.ok(uiBundle.includes('记忆系统总览'), 'left overview has the explicit overview title')
 assert.ok(uiBundle.includes('搜索会话'), 'left overview can search the session board')
-assert.ok(uiBundle.includes("const UI_VERSION = '0.71.0'"), 'left overview exposes the client version chip')
+assert.ok(uiBundle.includes("const UI_VERSION = '0.129.0'"), 'left overview exposes the client version chip')
 assert.ok(uiBundle.includes('.ht-heat-board .ht-heat-cell { width: 26px; height: auto; min-height: 26px; }'), 'activity cells keep a 26px width and can grow taller')
 assert.ok(uiBundle.includes('repeat(${columns.length}, 26px)'), 'activity cells do not grow with the page width')
 assert.ok(uiBundle.includes('.ht-left-heat > :first-child .ht-heat-board { flex: 1; grid-template-rows: auto repeat(7, minmax(26px, 1fr)); }'), 'the activity grid fills the space beside the composition cards')
