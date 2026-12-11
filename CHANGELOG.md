@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.132.0
+
+- **The upgrade guide covers hierarchy retrieval** (`docs/UPGRADE.md`): the
+  capability table named the hierarchy view but not hierarchy retrieval, and the
+  honest-boundaries section did not say the component scores are lexical, the
+  weights uncalibrated, or that a relation question can deliver no evidence at a
+  light tier. The remaining-items list now carries the `A3-H` ablation with the
+  exact commands (`make-fixtures` → `ab.mjs --arms A3-H,A3-T`), both run before
+  they were written down. The client chip is `v0.132.0`.
+
 ## 0.131.0
 
 - **The compiler is fuzzed and probed** (`test/hierarchy-view.mjs`): 120 seeded
