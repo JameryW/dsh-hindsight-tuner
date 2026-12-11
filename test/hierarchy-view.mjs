@@ -969,6 +969,24 @@ check('adversarial page bodies do not crash the compiler', () => {
   }
 })
 
+check('a stale flag is read as a flag, not as a truthy string', () => {
+  // `Boolean("false")` is true. A server that renders its flags as strings
+  // would otherwise mark every page stale, which the view then labels and
+  // penalises.
+  const pages = indexPageTree([
+    { id: 'a', name: 'A', kind: 'page', is_stale: 'false' },
+    { id: 'b', name: 'B', kind: 'page', is_stale: 'true' },
+    { id: 'c', name: 'C', kind: 'page', is_stale: false },
+    { id: 'd', name: 'D', kind: 'page', is_stale: true },
+  ])
+  assert.deepEqual(pages.map((page) => page.stale), [false, true, false, true])
+  // The header parser is just as strict: only `过期：是` marks a page.
+  const nodes = nodesFromMarkdown(['## P', '', '过期：否', '', '正文档表。'].join('\n'))
+  assert.equal(nodes[0].stale, false, 'a 过期：否 line does not mark the page')
+  const marked = nodesFromMarkdown(['## Q', '', '过期：是', '', '正文档表。'].join('\n'))
+  assert.equal(marked[0].stale, true)
+})
+
 check('unattached evidence survives a hierarchy view that drops an unrelated page', () => {
   const filler = '另一段足够长的无关内容，用来占满预算。'.repeat(6)
   const text = [

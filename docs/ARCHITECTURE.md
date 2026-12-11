@@ -392,6 +392,7 @@ changing the memory backend.
 | 0.131 | the compiler is fuzzed and probed with adversarial bodies | 120 seeded payloads assert the ceiling, the marker and balanced evidence; six hand-written shapes (unclosed paren, fenced marker, empty markers, 4000-character line) must not crash |
 | 0.132 | the upgrade guide covers hierarchy retrieval and its honest limits | capability table, the lexical-proxy boundary and the `A3-H` ablation are written down with commands that were run |
 | 0.133 | a missing bank degrades to no injection | every read 404s, the plan is still journaled, nothing is delivered, nothing throws, and no injection row is written |
+| 0.134 | a stale flag is parsed, not coerced | `staleFlag` accepts booleans, `1` and the strings `true`/`yes`/`是`, so a server that sends `"false"` no longer marks every page stale; the tree index uses the same parser |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1581,6 +1582,12 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.134 parses the stale flag instead of coercing it. `Boolean("false")` is
+`true`, so a server that renders its flags as strings would mark every page
+stale, and the view would label and penalise all of them. `staleFlag` accepts a
+boolean, `1`, or the strings `true`/`1`/`yes`/`是` and nothing else; the page
+tree index now uses the same parser as the page reader.
 
 v0.133 pins what a missing bank does. Pointing the hierarchy policy at a bank the
 daemon does not have makes every read 404; the plan still runs and is journaled,

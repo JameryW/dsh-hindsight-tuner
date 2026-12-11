@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.134.0
+
+- **A stale flag is parsed, not coerced** (`lib/http-client.js`,
+  `lib/retrieval/hierarchy.js`, `test/hierarchy-view.mjs`): `Boolean("false")`
+  is `true`, so a server that renders its flags as strings would mark every page
+  stale and the view would label and penalise all of them. `staleFlag` accepts a
+  boolean, `1`, or the strings `true`/`1`/`yes`/`是` and nothing else; the page
+  reader and the page tree index share it. The client chip is `v0.134.0`.
+
 ## 0.133.0
 
 - **A missing bank degrades to no injection** (`test/retrieval.mjs`): pointing
