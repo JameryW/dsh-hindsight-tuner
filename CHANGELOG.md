@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.133.0
+
+- **A missing bank degrades to no injection** (`test/retrieval.mjs`): pointing
+  the hierarchy policy at a bank the daemon does not have makes every read 404.
+  The plan still runs and is journaled, nothing is delivered, nothing throws,
+  and no injection row is written. A live probe against a bogus bank id
+  confirmed the behavior before the check was written. The client chip is
+  `v0.133.0`.
+
 ## 0.132.0
 
 - **The upgrade guide covers hierarchy retrieval** (`docs/UPGRADE.md`): the

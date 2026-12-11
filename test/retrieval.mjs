@@ -718,6 +718,23 @@ await check('adaptive lane: an edit prompt reads pages (recall is not consulted)
   assert.equal(eventRow(rows, 'retrieval_policy').action, 'pages')
 })
 
+await check('hierarchy lane: a missing bank degrades to no injection, not a crash', async () => {
+  // A bank the daemon does not have answers 404 on every read. The plan still
+  // runs and is journaled, but nothing is delivered and nothing throws.
+  writeConfig({ autoInject: 'pages' })
+  invalidatePagesCache()
+  requests.length = 0
+  setHandler((entry, send) => send(404, { detail: 'Not Found' }))
+  const { result: text, rows } = await withJournal(() => runLane(
+    settingsFor({}, { HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'hierarchy' }),
+    { promptText: 'KV Cache 迁移需要传输哪些数据' },
+  ))
+  assert.equal(text, null, 'a missing bank injects nothing')
+  const policy = eventRow(rows, 'retrieval_policy')
+  assert.equal(policy.action, 'hierarchy', 'the plan is journaled even when the read fails')
+  assert.equal(eventRow(rows, 'builtin_inject_ok'), null, 'no injection is recorded')
+})
+
 await check('hierarchy lane: a fact question reads recall first, then pages', async () => {
   writeConfig({ autoInject: 'pages' })
   invalidatePagesCache()
