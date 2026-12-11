@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.131.0
+
+- **The compiler is fuzzed and probed** (`test/hierarchy-view.mjs`): 120 seeded
+  payloads assert that the rendered tree never exceeds the budget, that an
+  internal marker never survives, and that every emitted evidence row keeps its
+  parentheses balanced. Six hand-written adversarial shapes — an unclosed
+  parenthesis, a marker-looking line inside a fence, empty `命中：`/`过期：`/
+  `证据：` lines, frontmatter with a duplicate title heading, and a
+  4,000-character paragraph — must render without breaking the ceiling. The
+  sample costs about 0.1 s. The client chip is `v0.131.0`.
+
 ## 0.130.0
 
 - **The capture tool says when the page body arrives** (`lib/memory-lane.js`):

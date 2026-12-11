@@ -897,6 +897,78 @@ check('a merged line survives parentheses inside its groups', () => {
   }
 })
 
+check('random payloads never break the ceiling or leak a marker', () => {
+  // Real page bodies are not written for a compiler: they carry stray markers,
+  // half-open parentheses, fenced blocks and very long paragraphs. This walks a
+  // seeded sample and asserts the invariants that must hold for any input.
+  let seed = 20261212
+  const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648
+  const pick = (list) => list[Math.floor(rnd() * list.length)]
+  const words = ['迁移', '块表', '缓存', '调度', '索引', 'recall', 'pages', 'budget', '路径', '过期', '证据', '页面', '事实']
+  const line = (count) => Array.from({ length: count }, () => pick(words)).join(' ')
+  const doc = () => {
+    const parts = []
+    const pages = 1 + Math.floor(rnd() * 4)
+    for (let page = 0; page < pages; page += 1) {
+      parts.push(`## ${line(2)} (pageId: p${page})`, '')
+      if (rnd() > 0.5) parts.push(`路径：${line(2)}`, '')
+      if (rnd() > 0.7) parts.push('命中：是', '')
+      if (rnd() > 0.8) parts.push('过期：是', '')
+      if (rnd() > 0.4) {
+        const bullets = 1 + Math.floor(rnd() * 3)
+        const evidence = []
+        for (let index = 0; index < bullets; index += 1) {
+          const tail = rnd() > 0.5 ? ` (2026-11-29 09:26: ${line(4)})` : ''
+          evidence.push(`- ${line(3 + Math.floor(rnd() * 12))}${tail}`)
+        }
+        parts.push('证据：', ...evidence, '')
+      }
+      const blocks = 1 + Math.floor(rnd() * 5)
+      for (let index = 0; index < blocks; index += 1) {
+        parts.push(`### ${line(2)}`, '', line(5 + Math.floor(rnd() * 25)), '')
+      }
+    }
+    return parts.join('\n')
+  }
+  let rendered = 0
+  for (let iteration = 0; iteration < 120; iteration += 1) {
+    const budget = 50 + Math.floor(rnd() * 1200)
+    const query = line(3)
+    const view = hierarchyView({ text: doc(), contextText: query, grain: classifyQueryGrain(query), budget, count: estimateTokens })
+    if (view === null) continue
+    rendered += 1
+    assert.ok(view.tokens <= budget, `iteration ${iteration}: ${view.tokens} exceeded ${budget}`)
+    assert.equal(view.text.includes('命中：是'), false, `iteration ${iteration}: the marker leaked`)
+    for (const row of view.text.split('\n').filter((entry) => entry.includes('证据：'))) {
+      const opens = (row.match(/\(/g) ?? []).length
+      const closes = (row.match(/\)/g) ?? []).length
+      assert.equal(opens, closes, `iteration ${iteration}: unbalanced evidence row`)
+    }
+  }
+  assert.ok(rendered > 20, `the sample has to produce views, got ${rendered}`)
+})
+
+check('adversarial page bodies do not crash the compiler', () => {
+  const fence = '`'.repeat(3)
+  const cases = [
+    ['## A (pageId: p1)', '', '命中：是', '', '证据：', '- 迁移 (2026-11-29 09:26: 未闭合的括号', '', '迁移需要传输块表。'],
+    ['---', 'title: x', '---', '', '## B (pageId: p2)', '', '# B (pageId: p2)', '', '正文。', '', '## C (pageId: p3)', '', '迁移。'],
+    ['## D (pageId: p4)', '', fence, '## 不是标题', '命中：是', fence, '', '迁移块表。'],
+    ['## E (pageId: p5)', '', '证据：', '- [fact] 只有前缀没有内容。', '', '迁移。'],
+    ['## F (pageId: p6)', '', '路径：', '', '命中：', '', '过期：', '', '证据：', '', '迁移。'],
+    ['## G (pageId: p7)', '', '迁移'.repeat(2000)],
+  ]
+  for (const [index, parts] of cases.entries()) {
+    const text = parts.join('\n')
+    for (const budget of [40, 120, 600]) {
+      const view = hierarchyView({ text, contextText: '迁移块表', budget, count: estimateTokens })
+      if (view === null) continue
+      assert.ok(view.tokens <= budget, `case ${index} at ${budget}: ${view.tokens} exceeded the ceiling`)
+      assert.equal(view.text.includes('命中：是'), false, `case ${index}: the marker leaked`)
+    }
+  }
+})
+
 check('unattached evidence survives a hierarchy view that drops an unrelated page', () => {
   const filler = '另一段足够长的无关内容，用来占满预算。'.repeat(6)
   const text = [
