@@ -425,6 +425,7 @@ changing the memory backend.
 | 0.164 | the preview names the compiler and its condition | a tree is compiled only when `viewPolicy` resolves to hierarchy; the preview cannot read the plugin's view policy, so it says the condition instead of implying a turn always gets a tree |
 | 0.165 | the preview is a command too | the core moved to `lib/retrieval/preview.js` and `/hindsight preview <query> [--json]` prints the same report; the retry test's timing slack was widened after a flake under load |
 | 0.166 | the help line is asserted to name every action | `COMMAND_ACTIONS` and `COMMAND_DESCRIPTION` are exported, and the smoke test fails if a dispatcher action is missing from the text a user reads |
+| 0.167 | initiative pages cannot be given a body, and the README says so | the daemon's `PATCH /pages/nodes/{node_id}` accepts name/parent/source_query/tags/max_tokens only; the body is generated when the capture is processed, and the marker memory carries the summary meanwhile |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1614,6 +1615,14 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.167 closes the initiative-page question with evidence instead of an offer.
+Captured pages read `No content yet.` because Hindsight generates the body from
+`source_query` when it processes the capture; the daemon's
+`PATCH /pages/nodes/{node_id}` takes `name`, `parent_id`, `source_query`, `tags`
+and `max_tokens` and nothing for the body, so a direct write is not available at
+this layer. The README now states that, and names the marker memory as what
+carries the summary until consolidation runs.
 
 v0.166 keeps the help line honest. `preview` needed two edits — one in the action
 list and one in the description — and nothing checked that the second happened.

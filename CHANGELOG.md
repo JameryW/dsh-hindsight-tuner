@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.167.0
+
+- **The README explains initiative pages** (`README.md`): captured pages read
+  `No content yet.` because Hindsight generates the body from `source_query` when
+  it processes the capture, and the daemon's `PATCH /pages/nodes/{node_id}`
+  accepts only `name`, `parent_id`, `source_query`, `tags` and `max_tokens` —
+  there is no field for writing a body. The marker memory carries the summary
+  until consolidation runs. The client chip is `v0.167.0`.
+
 ## 0.166.0
 
 - **The help line is asserted to name every action** (`index.js`,
