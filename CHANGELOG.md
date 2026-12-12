@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.163.0
+
+- **The preview's ceiling comes from the profile**
+  (`scripts/preview-hierarchy.mjs`): it had a hard-coded 2400 while this
+  machine's profile caps a turn at 3000, so the preview under-reported what a
+  turn injects. `resolveBudget` takes the deep tier under the adaptive policy
+  (capped by `maxInjectTokens`) or the cap itself, the plan line names which one
+  applied, and the four cases are asserted. The client chip is `v0.163.0`.
+
 ## 0.162.0
 
 - **An empty read is not a declined compile** (`scripts/preview-hierarchy.mjs`):

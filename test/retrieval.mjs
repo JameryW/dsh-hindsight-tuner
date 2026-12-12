@@ -1169,11 +1169,11 @@ await check('the page payload ceiling is shared, not duplicated', async () => {
 })
 
 await check('preview-hierarchy: arguments and rendering are pinned', async () => {
-  const { parseArgs, formatPreview, PREVIEW_VERSION } = await import('../scripts/preview-hierarchy.mjs')
+  const { parseArgs, formatPreview, resolveBudget, PREVIEW_VERSION } = await import('../scripts/preview-hierarchy.mjs')
   const { planHierarchyRetrieval } = await import('../lib/retrieval/hierarchy.js')
   assert.equal(PREVIEW_VERSION, 'dsh-hindsight-tuner/hierarchy-preview@1')
 
-  assert.equal(parseArgs(['--query', 'q']).budget, 2400, 'default ceiling')
+  assert.equal(parseArgs(['--query', 'q']).budget, null, 'no default: the ceiling comes from the profile')
   assert.equal(parseArgs(['--query', 'q', '--budget', '800']).budget, 800)
   assert.equal(parseArgs(['--query=q', '--json']).json, true, 'equals form')
   assert.equal(parseArgs(['--query=q', '--cwd=/tmp']).cwd, '/tmp')
@@ -1185,6 +1185,21 @@ await check('preview-hierarchy: arguments and rendering are pinned', async () =>
   // The grain is classified from the question, so a flag cannot disagree with
   // the payload the lane actually read.
   assert.throws(() => parseArgs(['--query', 'q', '--grain', 'relation']), /unknown argument/)
+
+  // The preview must show the ceiling a first turn gets, not a constant.
+  assert.deepEqual(resolveBudget({ maxInjectTokens: 3000, budgetPolicy: 'off' }, null), { budget: 3000, source: 'maxInjectTokens' })
+  assert.deepEqual(
+    resolveBudget({ maxInjectTokens: 4000, budgetPolicy: 'adaptive', budgetTiers: { deep: 2400 } }, null),
+    { budget: 2400, source: 'deep tier' },
+    'the deep tier caps the first turn',
+  )
+  assert.deepEqual(
+    resolveBudget({ maxInjectTokens: 1800, budgetPolicy: 'adaptive', budgetTiers: { deep: 2400 } }, null),
+    { budget: 1800, source: 'deep tier' },
+    'the cap still wins over a larger tier',
+  )
+  assert.deepEqual(resolveBudget({}, null), { budget: 2400, source: 'maxInjectTokens' }, 'a missing cap falls back to 2400')
+  assert.deepEqual(resolveBudget({ maxInjectTokens: 3000 }, 800), { budget: 800, source: '--budget' }, 'the flag wins')
   assert.deepEqual(planHierarchyRetrieval({ grain: 'relation' }).channels, ['pages', 'recall'], 'an explicit grain still drives the plan')
 
   const base = {

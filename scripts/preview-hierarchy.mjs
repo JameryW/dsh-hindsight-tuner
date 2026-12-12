@@ -26,7 +26,8 @@ export const PREVIEW_VERSION = 'dsh-hindsight-tuner/hierarchy-preview@1'
 const USAGE = `Usage: node scripts/preview-hierarchy.mjs --query <text> [options]
 
   --query <text>     the user question to plan and compile for (required)
-  --budget <tokens>  inject ceiling for the view (default 2400)
+  --budget <tokens>  inject ceiling for the view (default: the configured
+                     maxInjectTokens, 2400 when that is unset)
   --cwd <dir>        resolves the project and its bank (default: cwd)
   --json             print one JSON object instead of the rendered tree
   -h, --help         show this help
@@ -42,7 +43,7 @@ const BOOLEAN_FLAGS = new Set(['--json', '--help', '-h'])
  * @returns {{query: string, budget: number, grain: string | null, cwd: string | null, json: boolean, help: boolean}}
  */
 export function parseArgs(argv = []) {
-  const args = { query: '', budget: 2400, cwd: null, json: false, help: false }
+  const args = { query: '', budget: null, cwd: null, json: false, help: false }
   for (let index = 0; index < argv.length; index += 1) {
     const raw = String(argv[index])
     const equals = raw.indexOf('=')
@@ -69,6 +70,27 @@ export function parseArgs(argv = []) {
 }
 
 /**
+ * The ceiling a first turn actually gets.
+ *
+ * Under `budgetPolicy: adaptive` the first recall of a session takes the deep
+ * tier (capped by `maxInjectTokens`); otherwise the cap is the ceiling. Exported
+ * because a hard-coded 2400 would quietly misreport a profile that tuned either
+ * number, and that is worth a test.
+ *
+ * @param {object} settings
+ * @param {number | null} flagBudget
+ * @returns {{budget: number, source: string}}
+ */
+export function resolveBudget(settings = {}, flagBudget = null) {
+  if (Number(flagBudget) > 0) return { budget: Math.trunc(Number(flagBudget)), source: '--budget' }
+  const cap = Number(settings?.maxInjectTokens) > 0 ? Number(settings.maxInjectTokens) : 2400
+  const deep = Number(settings?.budgetTiers?.deep) > 0 ? Number(settings.budgetTiers.deep) : null
+  const adaptive = String(settings?.budgetPolicy ?? 'off').toLowerCase() === 'adaptive'
+  if (adaptive && deep !== null) return { budget: Math.min(cap, Math.trunc(deep)), source: 'deep tier' }
+  return { budget: Math.trunc(cap), source: 'maxInjectTokens' }
+}
+
+/**
  * Render the preview for a compiled result. Kept separate from the reads so the
  * formatting can be checked without a bank.
  *
@@ -78,7 +100,10 @@ export function parseArgs(argv = []) {
 export function formatPreview(preview) {
   const lines = []
   lines.push(`policy    ${preview.policy}${preview.policyForced ? ' (forced for this preview)' : ' (the shared profile pins it, so this is what a turn injects today)'}`)
-  lines.push(`plan      grain ${preview.grain} · channels ${preview.channels.join(' then ')} · leaf recall ${preview.recallBudget} tokens`)
+  lines.push(
+    `plan      grain ${preview.grain} · channels ${preview.channels.join(' then ')} · leaf recall ${preview.recallBudget} tokens`
+      + ` · view ceiling ${preview.budget} (${preview.budgetSource})`,
+  )
   if (preview.payload === false) {
     lines.push('read      nothing: the lane returned no payload (autoInject none, a disabled lane, or an empty bank)')
     return lines.join('\n')
@@ -155,6 +180,12 @@ async function main(argv = process.argv.slice(2)) {
     recallMaxTokens: settings.recallMaxTokens ?? 2000,
   })
   const settingsForReport = normalizeConfig({}, { HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'hierarchy' })
+  // The ceiling a first turn actually gets: the deep tier under the adaptive
+  // policy, capped by maxInjectTokens. A hard-coded 2400 would quietly misreport
+  // a profile that tuned either number.
+  const resolved = resolveBudget(settingsForReport, args.budget)
+  const budget = resolved.budget
+  const budgetSource = resolved.source
   // The shared profile wins over the bundle row, so a pinned policy must be
   // reported rather than silently overridden: the preview would then be showing
   // a real turn's payload while calling it a hierarchy preview.
@@ -169,7 +200,7 @@ async function main(argv = process.argv.slice(2)) {
     deduped: 0,
   }
   const view = read.text
-    ? hierarchyView({ text: read.text, contextText: args.query, grain: plan.grain, budget: args.budget, count: estimateTokens })
+    ? hierarchyView({ text: read.text, contextText: args.query, grain: plan.grain, budget, count: estimateTokens })
     : null
   const preview = {
     version: PREVIEW_VERSION,
@@ -181,7 +212,8 @@ async function main(argv = process.argv.slice(2)) {
     action: plan.action,
     channels: plan.channels,
     recallBudget: plan.recallBudget,
-    budget: args.budget,
+    budget,
+    budgetSource,
     payload: read.text !== null,
     pages: counts.pages,
     bullets: counts.bullets,
