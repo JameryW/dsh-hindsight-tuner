@@ -430,6 +430,7 @@ changing the memory backend.
 | 0.169 | the preview labels where its ceiling comes from | the plugin's own `maxInjectTokens` is not readable from a tool, so the source reads `schema default or env` instead of implying the configured value |
 | 0.170 | the preview tree is asserted byte-identical to the turn's tree | a real lane turn with the same settings is compiled independently and compared against `buildPreview`; two drifts (cwd and the plan inputs) were found this way |
 | 0.171 | a pinned policy reports no plan | when the shared profile pins `legacy`/`adaptive` the lane never runs the hierarchy plan, so the preview prints `plan none: the lane read per "…"` instead of hierarchy channels |
+| 0.172 | preference lines are counted apart from recall bullets | the global-preference envelope is part of the payload but not the project's recall; a fused payload has no leftover bullets, so zero counters are omitted instead of reading as "nothing arrived" |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1619,6 +1620,13 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.172 fixes what the preview counts. The global-preference envelope is part of
+every payload, and its `- [world]` lines were being reported as the project's
+recall bullets; under the hierarchy policy the bullets are fused into `证据：`
+lines anyway, so the old line read `0 recall bullet(s) · 20 evidence line(s)`
+while the preferences were invisible. Preference lines are counted separately now
+and zero counters are omitted.
 
 v0.171 stops the preview from printing a plan that never ran. `retrievalPolicyFor`
 lets the shared profile win, so a pinned `legacy`/`adaptive` means the lane read

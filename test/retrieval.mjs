@@ -1326,8 +1326,29 @@ await check('preview-hierarchy: arguments and rendering are pinned', async () =>
   assert.match(declined, /2 page section\(s\) · 3 recall bullet\(s\) · 4 evidence line\(s\) · 1 section\(s\) of unattached evidence/)
   assert.match(declined, /declined/, 'a declined compile says so instead of printing nothing')
 
+  // A payload with the global-preference envelope: its lines are not recall
+  // bullets, and a fused payload has no leftover bullets at all.
+  const { countPayload } = await import('../lib/retrieval/preview.js')
+  const { GLOBAL_PREF_OPEN, GLOBAL_PREF_CLOSE } = await import('../lib/envelope.js')
+  const counts = countPayload([
+    GLOBAL_PREF_OPEN,
+    '- [world] 用户偏好：仅本地。',
+    '- [observation] 回答用中文。',
+    GLOBAL_PREF_CLOSE,
+    '',
+    '## Hindsight recalled memories',
+    '- [fact] 门禁只按冻结集判定。',
+    '## Key Decisions (pageId: p1)',
+    '证据：门禁只按冻结集判定。',
+  ].join('\n'))
+  assert.equal(counts.preferences, 2, 'preference lines are counted apart')
+  assert.equal(counts.bullets, 1, 'a project recall bullet is one bullet')
+  assert.equal(counts.pages, 1)
+  assert.equal(counts.evidenceLines, 1)
+
   const rendered = formatPreview({
     ...base,
+    preferences: 2,
     view: {
       text: '主题：P\n  证据：一条事实',
       tokens: 120,

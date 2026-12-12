@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.172.0
+
+- **Preference lines are counted apart from recall bullets**
+  (`lib/retrieval/preview.js`): the global-preference envelope is part of every
+  payload, and its `- [world]` lines were reported as the project's recall
+  bullets. Under the hierarchy policy the bullets are fused into `证据：` lines
+  anyway, so the old line read `0 recall bullet(s) · 20 evidence line(s)` while
+  the preferences were invisible. Preference lines are counted separately now and
+  zero counters are omitted. The client chip is `v0.172.0`.
+
 ## 0.171.0
 
 - **A pinned policy reports no plan** (`lib/retrieval/preview.js`): when the
