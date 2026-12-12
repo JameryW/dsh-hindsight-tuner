@@ -1441,6 +1441,35 @@ await check('preview-hierarchy: a public API URL is refused before any read', as
   assert.match(run.stderr, /api\.hindsight\.vectorize\.io/, 'and the URL it refused')
 })
 
+await check('eval wrapper: the governor sees the task prompt, not only the memory', async () => {
+  // The wrapper used to hand the governor a message list containing only the
+  // memory block. The governor scores that block against this turn's text, so
+  // every arm was compiled against an empty question and the view could even
+  // decline for lack of signal. This drives the real lane + governor through the
+  // wrapper and asserts the prompt selects the matching fact.
+  const { governedMemory } = await import('../eval/agents/memory-lane.mjs')
+  writeConfig({ autoInject: 'pages' })
+  invalidatePagesCache()
+  setHandler((entry, send) => {
+    if (entry.method === 'POST' && entry.path === bankPath('/memories/recall')) {
+      return send(200, {
+        results: [
+          { id: 'm1', text: 'The alpha deploy note says the queue drains first.', type: 'fact' },
+          { id: 'm2', text: 'The beta deploy note says the index rebuild comes last.', type: 'fact' },
+        ],
+      })
+    }
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/search')) {
+      return send(200, { results: [] })
+    }
+    send(404, { detail: 'Not Found' })
+  })
+  const settings = settingsFor({}, { HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'hierarchy' })
+  const governed = await governedMemory({ prompt: 'What does the beta deploy note say?', cwd: scratch, settings })
+  assert.ok(governed.text, 'the wrapper produced a governed block')
+  assert.match(governed.text, /beta/, 'the prompt-selected fact survives')
+})
+
 await check('eval needle set: arguments, profiles and hidden checks are generated', async () => {
   const { parseArgs, profileFor } = await import('../eval/make-needle-set.mjs')
   assert.equal(parseArgs(['--out', '/tmp/x']).out, '/tmp/x')

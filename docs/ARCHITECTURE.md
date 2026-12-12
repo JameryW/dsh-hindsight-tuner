@@ -451,6 +451,7 @@ changing the memory backend.
 | 0.190 | negation-aware admission wins its unit fixture and loses end to end | `hierarchyEvidenceNegation` de-ranks near-duplicate denials within a cue window; the unit fixture flips as intended, but at 800 tokens the real profile line is absent from the payload even though recall returns it — the page does not fit and the orphan rescue fills with unattached distractor bullets |
 | 0.191 | the orphan rescue no longer drops a page's facts | an existing `未挂接证据` section used to silence the rescue entirely; rescued lines now merge into it (ranked by the same knobs), and a payload with no fitting section can be reduced to its facts — the 800-token benchmark still fails, one layer deeper in the budget arithmetic |
 | 0.192 | first positive light-ceiling result | floor 30% + negation + a rescue that includes unadmitted kept evidence and can evict weaker lines + a wrapper that finally passes the user prompt to the governor: A3-ENF 3/3 at 29,045 tokens per solved task where A3-HL was 0/3 — one task, mechanism check, knobs still off |
+| 0.193 | the light-ceiling win did not reproduce on a fresh set | three fresh needle tasks: A3-HL 3/3 (27,086 tokens/solved) and A3-ENF 3/3 (26,333), cost difference −753 [−1,798, +532], p=0.29 — the knobs fix a specific failure, not a broad gain; both stay off |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1640,6 +1641,16 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.193 checks the win against a fresh set and finds it does not generalise. A
+three-task light set (needle confirmed retrievable in each raw payload) has both
+arms solving everything: A3-HL 3/3 at 27,086 tokens per solved task, A3-ENF 3/3 at
+26,333, paired cost −753 [−1,798, +532], p=0.29. The earlier +100pp came from a
+task where the baseline genuinely lost the fact, and the floor plus negation plus
+the rescue recovered it — a mechanism that fixes a specific failure, not a broad
+gain. A regression test now drives the real lane and governor through the wrapper
+and asserts the task prompt selects the matching fact, so the empty-context bug
+cannot return.
 
 v0.192 finds the first mechanism that wins. The rescue stopped losing a page's
 evidence, started ranking rescued lines with the same knobs, evicted weaker

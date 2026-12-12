@@ -225,6 +225,25 @@ the right section.
 `HINDSIGHT_EVAL_DEBUG_DIR` makes the wrapper dump the exact governed block and the
 resolved agent config per run, which is how the leaks above were found.
 
+### The light-ceiling win did not reproduce on a fresh set
+
+The 3/3-vs-0/3 result above was one task. A fresh three-task light set (same
+generator, 25 distractor notes and 20 bulk docs per fixture, needle confirmed
+retrievable in each raw payload) produced:
+
+| arm | success | attempts | cost/solved (tokens) |
+| --- | --- | --- | --- |
+| A3-HL | 3/3 | 1.00 | 27,086 |
+| A3-ENF | 3/3 | 1.00 | 26,333 |
+
+Paired cost `A3-ENF − A3-HL`: −753 tokens, 95% CI [−1,798, +532], p=0.29; success
+identical. So the knobs do not generally raise success: the earlier task was a
+case where the baseline genuinely lost the fact, and the floor plus negation plus
+the rescue recovered it. On a set where the baseline already keeps the fact they
+change little and cost nothing measurable. That is the honest shape of the
+improvement: a mechanism that fixes a specific failure, not a broad gain — and
+still not a reason to enable either knob by default.
+
 ### First positive light-ceiling result (single task, one model family)
 
 Three changes and one harness fix together produced the first comparison in this

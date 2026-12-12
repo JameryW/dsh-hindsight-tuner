@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.193.0
+
+- **The light-ceiling win did not reproduce on a fresh set** (`eval/README.md`):
+  three fresh needle tasks with the needle confirmed retrievable — A3-HL 3/3 at
+  27,086 tokens per solved task and A3-ENF 3/3 at 26,333, paired cost −753
+  [−1,798, +532], p=0.29, success identical. The knobs fix a specific failure
+  (the baseline losing the fact), not a broad gain; both stay off by default.
+- **A regression test for the wrapper context bug** (`test/retrieval.mjs`): the
+  real lane and governor run through the wrapper, and the task prompt must select
+  the matching fact. The client chip is `v0.193.0`.
+
 ## 0.192.0
 
 - **First positive light-ceiling result** (`eval/agents/memory-lane.mjs`,
