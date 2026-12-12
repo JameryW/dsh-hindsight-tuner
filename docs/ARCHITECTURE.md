@@ -452,6 +452,7 @@ changing the memory backend.
 | 0.191 | the orphan rescue no longer drops a page's facts | an existing `未挂接证据` section used to silence the rescue entirely; rescued lines now merge into it (ranked by the same knobs), and a payload with no fitting section can be reduced to its facts — the 800-token benchmark still fails, one layer deeper in the budget arithmetic |
 | 0.192 | first positive light-ceiling result | floor 30% + negation + a rescue that includes unadmitted kept evidence and can evict weaker lines + a wrapper that finally passes the user prompt to the governor: A3-ENF 3/3 at 29,045 tokens per solved task where A3-HL was 0/3 — one task, mechanism check, knobs still off |
 | 0.193 | the light-ceiling win did not reproduce on a fresh set | three fresh needle tasks: A3-HL 3/3 (27,086 tokens/solved) and A3-ENF 3/3 (26,333), cost difference −753 [−1,798, +532], p=0.29 — the knobs fix a specific failure, not a broad gain; both stay off |
+| 0.194 | the optimization ledger closes the loop | every knob with its arm, measurement and verdict; rescue fixes kept, knobs off, and the lexical ceiling named as the boundary that only semantic scoring can move |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1641,6 +1642,12 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.194 closes the loop with an optimization ledger in `eval/README.md`: each knob,
+its arm, what it measured and the verdict. Rescue fixes are kept because they stop
+the machinery from losing facts; the ranking knobs stay off because no set showed a
+broad gain, and the ledger says plainly that the lexical ceiling is the boundary
+and semantic scoring is the next real step.
 
 v0.193 checks the win against a fresh set and finds it does not generalise. A
 three-task light set (needle confirmed retrievable in each raw payload) has both

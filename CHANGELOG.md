@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.194.0
+
+- **The optimization ledger** (`eval/README.md`): every knob added while looking
+  for a retrieval gain — read-ahead, evidence floor, IDF ranking, negation-aware
+  admission, the rescue fixes and the wrapper context fix — with its arm, what it
+  measured and the verdict. Rescue fixes are kept (they stop facts being lost);
+  the ranking knobs stay off (no broad gain on any available set); the lexical
+  ceiling is named as the boundary that only semantic scoring can move. The client
+  chip is `v0.194.0`.
+
 ## 0.193.0
 
 - **The light-ceiling win did not reproduce on a fresh set** (`eval/README.md`):

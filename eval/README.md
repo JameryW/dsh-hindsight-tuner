@@ -387,6 +387,26 @@ That is an exercise, not gate evidence — five tasks, one model family, no
 preregistered statistics — but it is the opposite of a promotion signal, and the
 earlier "−327 tokens" reading must not be quoted.
 
+## Optimization ledger
+
+Every knob added while looking for a retrieval gain, with what it measured. None
+of them ships on; the shipped defaults are unchanged.
+
+| knob | arm(s) | measured | verdict |
+| --- | --- | --- | --- |
+| `hierarchyReadAhead` | A3-HR | 60-distractor set: 1/3 vs baseline 1/3 | null — the retriever stopped ranking the fact at all |
+| `hierarchyEvidenceFloorPct` | A3-EF, A3-EFL, A3-ENF | 2,400-token task: identical payload; 800-token task: recovers the fact when the baseline lost it | fixes a specific failure; no broad gain |
+| `hierarchyEvidenceRank: idf` | A3-EFI | 2,400-token task: identical payload | null on the available sets |
+| `hierarchyEvidenceNegation` | A3-EN, A3-ENF | unit fixture flips to the real fact; 800-token task: passes only with the floor and the rescue fix | conditional — keep off |
+| rescue fixes (merge / evict / include kept-unadmitted) | default behaviour | unit fixtures + one 800-token task | kept — facts are no longer lost |
+| wrapper context fix | all arms | regression test: the task prompt selects the matching fact | kept — an evaluation bug, not a product change |
+
+The honest summary: the compiler's lexical ceiling is real. Facts are no longer
+*lost* by the machinery (that was a bug, fixed), but delivering the *right*
+near-duplicate fact needs meaning, not more ranking knobs. The next real step is
+the deferred semantic work, and it should start with a corpus that shows the
+lexical ceiling mattering in production.
+
 ## Randomized assignment planning (experimental P2R)
 
 P1/P2 are paired designs: every task runs under every arm. A later P2R
