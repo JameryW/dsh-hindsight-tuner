@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.140.0
+
+- **A body heading cannot pose as a page section** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): a `# Title (pageId: …)` line inside a page body
+  demoted to exactly the heading this compiler writes for a page, and fusion
+  took it for one — the body split itself, its evidence moved to the forged
+  section, and the footer cited a page id that does not exist. Such a line is
+  now demoted one level further and stays a subsection of its page. The client
+  chip is `v0.140.0`.
+
 ## 0.139.0
 
 - **A quoted marker line marks nothing** (`lib/retrieval/hierarchy.js`,

@@ -398,6 +398,7 @@ changing the memory backend.
 | 0.137 | the adaptive tiers are tested with the view | the first recall of a session takes the deep ceiling and is not compiled; a repeated recall drops to the light ceiling and the tree has to fit 800 tokens |
 | 0.138 | an inline evidence line is not prefixed twice | the 0.116 split prefixed every piece, so an authored `证据：…` line rendered `证据：证据：…`; an empty marker now yields no line at all |
 | 0.139 | a quoted marker line marks nothing | `命中：是` is honoured only on a heading ending in `(pageId: …)`, so a page documenting the format cannot seed its own subsection into an unrelated turn |
+| 0.140 | a body heading cannot pose as a page section | a demoted `# Title (pageId: …)` takes one more level, so fusion cannot split the page, detach its evidence or invent a page id |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1587,6 +1588,14 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.140 stops a body heading from posing as a page section. `# Title (pageId: …)`
+inside a page body demotes to exactly the heading this compiler writes for a
+page, and fusion took it for one: the body split itself, its evidence moved to
+the forged section, and the footer cited a page id that does not exist. Such a
+line is now demoted one level further, so it stays a subsection of the page it
+came from. The visible text still contains what the body said — only the
+structure is no longer forgeable.
 
 v0.139 restricts the search marker to the heading it was written for. A page
 body that quotes `命中：是` — the documentation for this format does — marked its
