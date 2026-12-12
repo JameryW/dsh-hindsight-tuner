@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.150.0
+
+- **A declined compile is documented as identical to A3-T** (`eval/README.md`):
+  the compiler returns nothing when no candidate shares a word with the
+  question, and the governor then truncates exactly as the control arm would.
+  Measured here with the legacy pages payload: an English prompt produced a tree
+  (2,229 tokens, two `主题` labels, `viewTurns` 1) while a Chinese prompt over the
+  same English pages produced none and truncated (2,331). The docs now say to
+  check the `inject_view` rows before comparing arms, because a difference only
+  exists on the turns where the compiler actually ran. The client chip is
+  `v0.150.0`.
+
 ## 0.149.0
 
 - **A view-only candidate arm** (`eval/arms.example.json`, `eval/README.md`,

@@ -476,6 +476,18 @@ the default, so `A3-VH:A3-T` measures the tree compiler and `A3-H:A3-T`
 measures reading both altitudes. Run them together when you want to know which
 of the two moved cost or success.
 
+**A declined compile is not a compile.** The compiler returns nothing when no
+candidate shares a word with the question, and the governor then falls back to
+ordinary truncation — the same output A3-T would have produced. This is easy to
+hit when the bank's pages are written in one language and the prompts in
+another: on this machine an English prompt over the English pages produced a
+tree (`viewTurns` 1, two `主题` labels, 2,229 tokens), while a Chinese prompt
+over the same pages produced none and truncated to 2,331. Before comparing two
+arms, check the `inject_view` rows: a `policy: hierarchy` row means the compiler
+ran for that turn, and its absence means the arm and A3-T were doing the same
+thing. A difference between A3-VH and A3-T therefore only exists on the turns
+where the payload overlaps the question.
+
 **A3-H is a candidate, not a primary.** It keeps the A3-T governance and turns on
 hierarchy retrieval. Run it beside A3-T. A win has to show up in success and
 cost on a frozen set; a shorter injected prompt is not enough, and the arm
