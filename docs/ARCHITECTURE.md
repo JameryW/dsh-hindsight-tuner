@@ -427,6 +427,7 @@ changing the memory backend.
 | 0.166 | the help line is asserted to name every action | `COMMAND_ACTIONS` and `COMMAND_DESCRIPTION` are exported, and the smoke test fails if a dispatcher action is missing from the text a user reads |
 | 0.167 | initiative pages cannot be given a body, and the README says so | the daemon's `PATCH /pages/nodes/{node_id}` accepts name/parent/source_query/tags/max_tokens only; the body is generated when the capture is processed, and the marker memory carries the summary meanwhile |
 | 0.168 | the preview resolves the lane's plan inputs from the profile | `recallOptions.max_tokens` and `pageSearchLimit` come from the shared profile like the lane reads them, so the reported plan cannot describe a read the lane never made |
+| 0.169 | the preview labels where its ceiling comes from | the plugin's own `maxInjectTokens` is not readable from a tool, so the source reads `schema default or env` instead of implying the configured value |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1616,6 +1617,11 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.169 labels the preview's ceiling. `maxInjectTokens` lives in the plugin's
+settings, which a script or command cannot read, so the number it prints is the
+schema default or the environment. The source now says so, which is more useful
+than a bare `maxInjectTokens` that a reader would take for their own setting.
 
 v0.168 makes the preview resolve its plan inputs the way the lane does.
 `recallOptions.max_tokens` and `pageSearchLimit` live in the shared profile and

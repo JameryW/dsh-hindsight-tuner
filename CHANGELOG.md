@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.169.0
+
+- **The preview labels where its ceiling comes from**
+  (`lib/retrieval/preview.js`): `maxInjectTokens` lives in the plugin's settings,
+  which a script or command cannot read, so the number it prints is the schema
+  default or the environment. The source reads `maxInjectTokens, schema default
+  or env` now instead of a bare name a reader would take for their own setting.
+  The client chip is `v0.169.0`.
+
 ## 0.168.0
 
 - **The preview resolves the lane's plan inputs from the profile**

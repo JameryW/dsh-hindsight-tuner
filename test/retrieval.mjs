@@ -1224,7 +1224,11 @@ await check('preview-hierarchy: arguments and rendering are pinned', async () =>
   assert.throws(() => parseArgs(['--query', 'q', '--grain', 'relation']), /unknown argument/)
 
   // The preview must show the ceiling a first turn gets, not a constant.
-  assert.deepEqual(resolveBudget({ maxInjectTokens: 3000, budgetPolicy: 'off' }, null), { budget: 3000, source: 'maxInjectTokens' })
+  assert.deepEqual(
+    resolveBudget({ maxInjectTokens: 3000, budgetPolicy: 'off' }, null),
+    { budget: 3000, source: 'maxInjectTokens, schema default or env' },
+    'the source says where a candidate ceiling came from',
+  )
   assert.deepEqual(
     resolveBudget({ maxInjectTokens: 4000, budgetPolicy: 'adaptive', budgetTiers: { deep: 2400 } }, null),
     { budget: 2400, source: 'deep tier' },
@@ -1235,7 +1239,11 @@ await check('preview-hierarchy: arguments and rendering are pinned', async () =>
     { budget: 1800, source: 'deep tier' },
     'the cap still wins over a larger tier',
   )
-  assert.deepEqual(resolveBudget({}, null), { budget: 2400, source: 'maxInjectTokens' }, 'a missing cap falls back to 2400')
+  assert.deepEqual(
+    resolveBudget({}, null),
+    { budget: 2400, source: 'maxInjectTokens, schema default or env' },
+    'a missing cap falls back to 2400',
+  )
   assert.deepEqual(resolveBudget({ maxInjectTokens: 3000 }, 800), { budget: 800, source: '--budget' }, 'the flag wins')
   assert.deepEqual(planHierarchyRetrieval({ grain: 'relation' }).channels, ['pages', 'recall'], 'an explicit grain still drives the plan')
 
