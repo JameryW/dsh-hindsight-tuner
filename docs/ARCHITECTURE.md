@@ -419,6 +419,7 @@ changing the memory backend.
 | 0.158 | the preview reads the bank the way the lane does | configured `pageSearchLimit`, snippet fallback for an unreadable page, and `retainExpandedPages` version/acl gating are mirrored, so a preview cannot show content the turn would drop |
 | 0.159 | the preview reuses the lane instead of mirroring it | the lane is asked for the payload with the hierarchy policy forced and the journal muted by `setJournalMuted`, so global preferences and the tool guide come along; `--grain` is gone because the policy classifies its own grain |
 | 0.160 | the journal mute is tested, and the preview is measured to leave no trace | a muted write creates no file and never lands after the switch flips back; a live preview run left the journal byte-identical |
+| 0.161 | the preview reports the policy it actually used | the shared profile wins over the bundle row, so a pinned `legacy`/`adaptive` is named instead of being silently overridden and still called a hierarchy preview |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1608,6 +1609,15 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.161 makes the preview name its policy. `retrievalPolicyFor` lets the shared
+profile win over the bundle row, so forcing `hierarchy` through the settings layer
+is not enough: a profile that pins `legacy` would make the preview read a legacy
+payload while the header still said hierarchy. It now prints
+`policy hierarchy (forced for this preview)` or
+`policy legacy (the shared profile pins it, so this is what a turn injects today)`,
+and the second case is a legitimate reading of the current turn rather than a
+wrong one.
 
 v0.160 tests the mute. A read-only preview is only read-only if the writer
 stops, so the switch itself is checked: a muted `record` creates no file, the

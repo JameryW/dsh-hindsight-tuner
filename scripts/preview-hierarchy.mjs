@@ -15,7 +15,7 @@
  * Local-only. Refuses a non-loopback API URL, like the rest of the plugin.
  */
 import { hierarchyView, planHierarchyRetrieval } from '../lib/retrieval/hierarchy.js'
-import { createMemoryLane, resolveRuntimeTarget } from '../lib/memory-lane.js'
+import { createMemoryLane, resolveRuntimeTarget, retrievalPolicyFor } from '../lib/memory-lane.js'
 import { setJournalMuted } from '../lib/log.js'
 import { isLoopbackUrl } from '../lib/local-api.js'
 import { normalizeConfig } from '../index.js'
@@ -77,6 +77,7 @@ export function parseArgs(argv = []) {
  */
 export function formatPreview(preview) {
   const lines = []
+  lines.push(`policy    ${preview.policy}${preview.policyForced ? ' (forced for this preview)' : ' (the shared profile pins it, so this is what a turn injects today)'}`)
   lines.push(`plan      grain ${preview.grain} · channels ${preview.channels.join(' then ')} · leaf recall ${preview.recallBudget} tokens`)
   const read = [
     `${preview.pages} page section(s)`,
@@ -106,7 +107,7 @@ async function readPayload(cwd, query) {
   setJournalMuted(true)
   try {
     const text = await lane.fetchTurnRecall({ cwd, promptText: query })
-    return { text, plan: lane.lastRetrievalPlan ?? planHierarchyRetrieval({ promptText: query }) }
+    return { text }
   } finally {
     setJournalMuted(false)
   }
@@ -149,6 +150,11 @@ async function main(argv = process.argv.slice(2)) {
     pageLimit: settings.pageSearchLimit ?? 5,
     recallMaxTokens: settings.recallMaxTokens ?? 2000,
   })
+  const settingsForReport = normalizeConfig({}, { HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'hierarchy' })
+  // The shared profile wins over the bundle row, so a pinned policy must be
+  // reported rather than silently overridden: the preview would then be showing
+  // a real turn's payload while calling it a hierarchy preview.
+  const policy = retrievalPolicyFor(target.effective, settingsForReport)
   const read = await readPayload(cwd, args.query)
   const text = read.text ?? ''
   const counts = {
@@ -165,6 +171,8 @@ async function main(argv = process.argv.slice(2)) {
     version: PREVIEW_VERSION,
     bank: target.resolution.bank,
     query: args.query,
+    policy,
+    policyForced: policy === 'hierarchy',
     grain: plan.grain,
     action: plan.action,
     channels: plan.channels,

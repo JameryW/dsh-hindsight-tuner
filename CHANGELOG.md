@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.161.0
+
+- **The preview reports the policy it actually used**
+  (`scripts/preview-hierarchy.mjs`): the shared profile wins over the bundle row,
+  so forcing `hierarchy` through the settings layer is not enough. A profile that
+  pins `legacy` made the preview read a legacy payload while the header still
+  said hierarchy. It now prints `policy hierarchy (forced for this preview)` or
+  `policy legacy (the shared profile pins it, so this is what a turn injects
+  today)`, and the second case is a legitimate reading of the current turn. The
+  client chip is `v0.161.0`.
+
 ## 0.160.0
 
 - **The journal mute is tested** (`test/retrieval.mjs`, `lib/log.js`): a read-only

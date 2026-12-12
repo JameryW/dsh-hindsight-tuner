@@ -1188,6 +1188,8 @@ await check('preview-hierarchy: arguments and rendering are pinned', async () =>
   assert.deepEqual(planHierarchyRetrieval({ grain: 'relation' }).channels, ['pages', 'recall'], 'an explicit grain still drives the plan')
 
   const base = {
+    policy: 'hierarchy',
+    policyForced: true,
     grain: 'fact',
     channels: ['recall', 'pages'],
     recallBudget: 2000,
@@ -1200,6 +1202,7 @@ await check('preview-hierarchy: arguments and rendering are pinned', async () =>
     view: null,
   }
   const declined = formatPreview(base)
+  assert.match(declined, /policy {4}hierarchy \(forced for this preview\)/)
   assert.match(declined, /grain fact · channels recall then pages · leaf recall 2000 tokens/)
   assert.match(declined, /2 page section\(s\) · 3 recall bullet\(s\) · 4 evidence line\(s\) · 1 section\(s\) of unattached evidence/)
   assert.match(declined, /declined/, 'a declined compile says so instead of printing nothing')
@@ -1218,6 +1221,11 @@ await check('preview-hierarchy: arguments and rendering are pinned', async () =>
   })
   assert.match(rendered, /120 of 800 tokens · kept 2 of 9 sections · hits 1 · evidence 1 \(2 did not fit\)/)
   assert.match(rendered, /主题：P/)
+
+  // A pinned shared profile wins over the bundle row, so the preview has to say
+  // so instead of calling a legacy payload a hierarchy preview.
+  const pinned = formatPreview({ ...base, policy: 'legacy', policyForced: false })
+  assert.match(pinned, /policy {4}legacy \(the shared profile pins it, so this is what a turn injects today\)/)
 })
 
 await check('a muted journal records nothing', async () => {
