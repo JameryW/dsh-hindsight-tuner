@@ -987,6 +987,20 @@ check('a stale flag is read as a flag, not as a truthy string', () => {
   assert.equal(marked[0].stale, true)
 })
 
+check('a CRLF page body renders the same tree', () => {
+  // A Windows checkout produces CRLF markdown. The markers, headings and
+  // evidence must parse the same way, and no carriage return may survive.
+  const body = ['## 子节', '', '迁移需要传输块表。', '', '证据：', '- 迁移清单还提到块表。'].join('\r\n')
+  const section = composeHierarchySections([{ id: 'p1', title: 'Page', path: 'Page', body }], 1_000_000)[0]
+  const view = hierarchyView({ text: section, contextText: '迁移需要传输哪些数据', budget: 300, count: estimateTokens })
+  assert.ok(view)
+  assert.match(view.text, /主题：Page/)
+  assert.match(view.text, /子主题：子节/)
+  assert.match(view.text, /证据：迁移清单还提到块表/)
+  assert.match(view.text, /摘要：迁移需要传输块表/)
+  assert.equal(view.text.includes('\r'), false, 'no carriage return reaches the model')
+})
+
 check('unattached evidence survives a hierarchy view that drops an unrelated page', () => {
   const filler = '另一段足够长的无关内容，用来占满预算。'.repeat(6)
   const text = [

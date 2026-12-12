@@ -393,6 +393,7 @@ changing the memory backend.
 | 0.132 | the upgrade guide covers hierarchy retrieval and its honest limits | capability table, the lexical-proxy boundary and the `A3-H` ablation are written down with commands that were run |
 | 0.133 | a missing bank degrades to no injection | every read 404s, the plan is still journaled, nothing is delivered, nothing throws, and no injection row is written |
 | 0.134 | a stale flag is parsed, not coerced | `staleFlag` accepts booleans, `1` and the strings `true`/`yes`/`是`, so a server that sends `"false"` no longer marks every page stale; the tree index uses the same parser |
+| 0.135 | a CRLF page body renders the same tree | headings, `证据：` and the summary parse with Windows line endings and no carriage return reaches the model |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1582,6 +1583,11 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.135 pins CRLF bodies. A Windows checkout produces `\r\n` markdown, and the
+composer passes the body through without normalising it: headings, the
+`证据：` block and the summary all parse, and the rendered tree carries no
+carriage return. A probe confirmed the behavior before the check was added.
 
 v0.134 parses the stale flag instead of coercing it. `Boolean("false")` is
 `true`, so a server that renders its flags as strings would mark every page

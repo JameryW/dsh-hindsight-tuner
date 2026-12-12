@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.135.0
+
+- **A CRLF page body renders the same tree** (`test/hierarchy-view.mjs`): a
+  Windows checkout produces `\r\n` markdown and the composer passes the body
+  through unnormalised. Headings, the `证据：` block and the summary all parse,
+  and the rendered tree carries no carriage return. A probe confirmed the
+  behavior before the check was added. The client chip is `v0.135.0`.
+
 ## 0.134.0
 
 - **A stale flag is parsed, not coerced** (`lib/http-client.js`,
