@@ -401,6 +401,7 @@ changing the memory backend.
 | 0.140 | a body heading cannot pose as a page section | a demoted `# Title (pageId: …)` takes one more level, so fusion cannot split the page, detach its evidence or invent a page id |
 | 0.141 | a body cannot move the path, the stale mark or the parent line | control lines count only before content under the heading; staleness is judged there and propagated from the heading, not from any block that contains the line |
 | 0.142 | an opaque page id keeps its prior | the id is matched greedily to the last closing paren, so an id containing `)` still counts as a page heading |
+| 0.143 | fused evidence is inserted after the control lines and one block per fact | the 0.102 placement hid `路径`/`过期` behind the evidence and a long multi-line block lost its prefix on every line after the first |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1590,6 +1591,16 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.143 fixes where fusion puts the evidence. It used to be inserted directly
+under the page heading, which put it ahead of the control lines the composer
+writes there; with the 0.141 rule that a control line counts only before content,
+every real page lost its `过期：是` and `路径：`. The insertion point is now after
+those lines and still before the body. The evidence is also emitted one block per
+fact: a single multi-line block is split by the block reader on long lines, and
+every line after the first then lost its `证据：` prefix and was read as prose.
+On the real bank this restored the stale mark and raised delivered evidence from
+1 to 2 lines for a fact question (4 for relation).
 
 v0.142 makes the page-heading shape accept an opaque id. The 0.139/0.140
 guards matched `\(pageId: [^)]+\)`, so an id containing a parenthesis — no real

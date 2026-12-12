@@ -372,7 +372,7 @@ check('a stale page keeps its text and loses a fixed joint penalty', () => {
   assert.match(view.text, /过期：是/)
   assert.match(view.text, /上级：推理页面统管缓存/)
   assert.match(view.text, /证据：块表在传输清单里/)
-  assert.match(view.text, /迁移需要传输块表/)
+  assert.match(view.text, /证据：块表在传输清单里/)
   assert.equal(view.text.includes('调度器与此无关'), false)
   const body = nodesFromMarkdown([
     '## KV Cache',
@@ -687,6 +687,37 @@ check('a page bought for its evidence is dropped when no line of it fits', () =>
   assert.match(view.text, /迁移需要传输块表/)
   assert.equal(view.text.includes('## Huge'), false, 'no title with nothing under it')
   assert.equal(view.text.includes('无关的长证据'), false)
+})
+
+check('fused evidence lands after the control lines, one block per fact', () => {
+  // The composer writes path, hit and stale before the body; control lines are
+  // honoured only until content starts, so evidence must be inserted after them.
+  // Each fact is its own block: a single multi-line block is split by the block
+  // reader on long lines and every line after the first loses its prefix.
+  const pages = [
+    '## Records (pageId: p1)',
+    '',
+    '路径：Root/Records',
+    '',
+    '过期：是',
+    '',
+    '块表和索引都在迁移清单里。',
+  ].join('\n')
+  const recall = ['## Hindsight recalled memories', '- [fact] 块表在传输清单里。', '- [fact] 迁移需要校验索引。'].join('\n')
+  const fused = fuseHierarchyChannels({ pagesText: pages, recallText: recall })
+  assert.equal(fused.attached, 2)
+  const order = fused.text.split('\n\n').map((block) => block.split('\n')[0])
+  const staleAt = order.findIndex((line) => line.startsWith('过期：'))
+  const firstEvidenceAt = order.findIndex((line) => line.startsWith('证据：'))
+  assert.ok(staleAt >= 0 && firstEvidenceAt > staleAt, 'evidence sits after the stale line')
+  assert.equal(
+    fused.text.split('\n').filter((line) => line.startsWith('证据：')).length,
+    2,
+    'each fact is its own evidence block',
+  )
+  const view = hierarchyView({ text: fused.text, contextText: '迁移需要传输哪些数据', budget: 400, count: estimateTokens })
+  assert.match(view.text, /过期：是/, 'the stale mark survives the evidence insertion')
+  assert.match(view.text, /证据：\[fact\] 块表在传输清单里/)
 })
 
 check('a body cannot move the page path, its stale mark or its parent line', () => {

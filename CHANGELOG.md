@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.143.0
+
+- **Fused evidence lands after the control lines** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): since 0.102 the evidence was inserted directly
+  under the page heading, ahead of the `路径：` / `命中：` / `过期：` lines the
+  composer writes. With the 0.141 rule that a control line counts only before
+  content, every real page lost its stale mark and its path. The insertion point
+  is now after those lines and still before the body.
+- **One block per fact**: a single multi-line evidence block is split by the
+  block reader on long lines, and every line after the first lost its `证据：`
+  prefix and was read as prose. Each fact is its own block now. On the local bank
+  this restored `过期：是` and raised delivered evidence from 1 to 2 lines for a
+  fact question, 4 for relation. The client chip is `v0.143.0`.
+
 ## 0.142.0
 
 - **An opaque page id keeps its prior** (`lib/retrieval/hierarchy.js`,
