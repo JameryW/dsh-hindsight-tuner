@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.157.0
+
+- **The payload ceiling is one function, not two expressions**
+  (`lib/memory-lane.js`, `scripts/preview-hierarchy.mjs`): the lane computed it
+  inline and the preview hard-coded 200,000 characters, so a preview could
+  compose a payload the lane would never build — the same question reported 168
+  sections through the preview and 129 through the lane's bound.
+  `pagePayloadCeiling` is exported by the lane and used by both, and the numbers
+  are asserted. The client chip is `v0.157.0`.
+
 ## 0.156.0
 
 - **The preview's loopback guard is tested** (`test/retrieval.mjs`): the plugin

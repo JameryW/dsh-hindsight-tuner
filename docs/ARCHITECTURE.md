@@ -415,6 +415,7 @@ changing the memory backend.
 | 0.154 | a read-only preview answers "what would the model receive?" | `scripts/preview-hierarchy.mjs` runs the planner, composer, fusion and compiler against the local bank with no profile write, no journal row and no default change; `planHierarchyRetrieval` accepts an explicit grain so a preview cannot report one grain and plan another |
 | 0.155 | the preview is documented | README's development list and `docs/UPGRADE.md`'s quick verify both name it, with the two command shapes |
 | 0.156 | the preview's loopback guard is tested | a child process with a public `apiUrl` in its config exits 2 and names both the refusal and the URL, before any read |
+| 0.157 | the payload ceiling is one function, not two expressions | `pagePayloadCeiling` is exported by the lane and used by the preview, so the bound cannot drift; the preview now composes with the lane's real ceiling instead of 200k |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1604,6 +1605,13 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.157 shares the payload ceiling. The lane computed it inline and the preview
+hard-coded 200,000 characters, so a preview could compose a payload the lane
+would never build: the same question reported 168 sections through the preview
+and 129 through the lane's bound. `pagePayloadCeiling` is one exported function
+now, used by both, and the numbers are asserted (2000 tokens → 64k, a small
+budget keeps the 40k floor, a large one stops at 200k).
 
 v0.156 tests the preview's loopback guard. The plugin blocks public addresses in
 code rather than in configuration, and a preview tool that reads the bank is one

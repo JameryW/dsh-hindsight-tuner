@@ -1157,6 +1157,17 @@ await check('config: v0.24 keys have the documented defaults, env overrides and 
 // Cleanup
 // ---------------------------------------------------------------------------
 
+await check('the page payload ceiling is shared, not duplicated', async () => {
+  // The lane and the read-only preview must compose with the same bound. It used
+  // to be an inline expression in the lane and a literal in the preview.
+  const { pagePayloadCeiling } = await import('../lib/memory-lane.js')
+  assert.equal(pagePayloadCeiling(2000), 64_000, 'the shipped recall ceiling maps to 64k characters')
+  assert.equal(pagePayloadCeiling(500), 40_000, 'a small budget keeps the 40k floor')
+  assert.equal(pagePayloadCeiling(10_000), 200_000, 'a large budget stops at the 200k cap')
+  assert.equal(pagePayloadCeiling(undefined), 64_000, 'a missing budget falls back to 2000 tokens')
+  assert.equal(pagePayloadCeiling(-5), 64_000, 'a nonsense budget falls back too')
+})
+
 await check('preview-hierarchy: arguments and rendering are pinned', async () => {
   const { parseArgs, formatPreview, PREVIEW_VERSION } = await import('../scripts/preview-hierarchy.mjs')
   const { planHierarchyRetrieval } = await import('../lib/retrieval/hierarchy.js')

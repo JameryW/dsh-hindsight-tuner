@@ -17,7 +17,7 @@
 import { hierarchyView, composeHierarchySections, expandPageHits, fuseHierarchyChannels, indexPageTree, planHierarchyRetrieval } from '../lib/retrieval/hierarchy.js'
 import { listPages, readPage, recallMemories, searchPages } from '../lib/http-client.js'
 import { isLoopbackUrl } from '../lib/local-api.js'
-import { resolveRuntimeTarget } from '../lib/memory-lane.js'
+import { pagePayloadCeiling, resolveRuntimeTarget } from '../lib/memory-lane.js'
 import { estimateTokens } from '../lib/tokens.js'
 
 export const PREVIEW_VERSION = 'dsh-hindsight-tuner/hierarchy-preview@1'
@@ -139,7 +139,9 @@ async function readBank(target, query, grain, plan) {
           body: page.content,
         })
       }
-      pagesText = items.length > 0 ? composeHierarchySections(items, 200_000).join('\n\n') : null
+      pagesText = items.length > 0
+        ? composeHierarchySections(items, pagePayloadCeiling(plan.recallBudget)).join('\n\n')
+        : null
       pages.splice(0, pages.length, ...items)
     } else {
       const recall = await recallMemories({ ...auth, query, maxTokens: plan.recallBudget, budget: 'low' })
