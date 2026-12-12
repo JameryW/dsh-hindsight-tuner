@@ -399,6 +399,7 @@ changing the memory backend.
 | 0.138 | an inline evidence line is not prefixed twice | the 0.116 split prefixed every piece, so an authored `证据：…` line rendered `证据：证据：…`; an empty marker now yields no line at all |
 | 0.139 | a quoted marker line marks nothing | `命中：是` is honoured only on a heading ending in `(pageId: …)`, so a page documenting the format cannot seed its own subsection into an unrelated turn |
 | 0.140 | a body heading cannot pose as a page section | a demoted `# Title (pageId: …)` takes one more level, so fusion cannot split the page, detach its evidence or invent a page id |
+| 0.141 | a body cannot move the path, the stale mark or the parent line | control lines count only before content under the heading; staleness is judged there and propagated from the heading, not from any block that contains the line |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1588,6 +1589,14 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.141 keeps a body from rewriting its page's control lines. A page body that
+wrote `路径：/伪造/路径`, `过期：是` or `上级：…` after its own text could move
+the path the bank gave, mark the page stale with the penalty, or invent a parent
+summary — the probe showed all three. A control line now counts only while
+nothing else sits under the heading, and the stale judgement moved into that
+same pass: a heading is marked first and the mark propagates to its blocks,
+instead of any block that happens to contain the line marking its page.
 
 v0.140 stops a body heading from posing as a page section. `# Title (pageId: …)`
 inside a page body demotes to exactly the heading this compiler writes for a

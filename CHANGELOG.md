@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.141.0
+
+- **A body cannot rewrite its page's control lines** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): a page body that wrote `路径：/伪造/路径`,
+  `过期：是` or `上级：…` after its own text could move the path the bank gave,
+  mark the page stale with the penalty, or invent a parent summary. A control
+  line now counts only while nothing else sits under the heading, and the stale
+  judgement moved into that pass — the heading is marked first and the mark
+  propagates to its blocks, instead of any block containing the line marking its
+  page. The client chip is `v0.141.0`.
+
 ## 0.140.0
 
 - **A body heading cannot pose as a page section** (`lib/retrieval/hierarchy.js`,
