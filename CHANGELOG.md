@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.145.0
+
+- **The README index points at the opt-in compilers** (`README.md`): the
+  governor paragraph described `viewPolicy: budgeted` only, while `utility`,
+  `hierarchy` and the two retrieval policies each have their own section further
+  down. One paragraph now names them, with each still opt-in. The client chip is
+  `v0.145.0`.
+
 ## 0.144.0
 
 - **The README states the structural invariants** (`README.md`): evidence sits
