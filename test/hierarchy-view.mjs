@@ -708,6 +708,17 @@ check('a body cannot move the page path, its stale mark or its parent line', () 
   assert.equal(direct[direct.length - 1].stale, true, 'the body under a stale page is stale too')
 })
 
+check('an opaque page id keeps its prior', () => {
+  // The id is whatever the bank says; one containing a parenthesis must not cost
+  // the page its search prior or let a body heading through.
+  for (const id of ['p1', 'p)1', 'kp-1(2)', 'a b']) {
+    const text = ['## T (pageId: ' + id + ')', '', '命中：是', '', '迁移块表。'].join('\n')
+    assert.equal(nodesFromMarkdown(text).filter((node) => node.hit).length, 2, `id ${id} keeps the prior`)
+    const composed = composeHierarchySections([{ id, title: 'T', body: '# X (pageId: evil)' }], 1_000_000)[0]
+    assert.match(composed, /### X \(pageId: evil\)/, `id ${id} still escapes a forged heading`)
+  }
+})
+
 check('a body heading cannot pose as a page section', () => {
   // `# Title (pageId: …)` demotes to exactly the heading this compiler writes,
   // so a page body could split itself, detach its own evidence and invent a

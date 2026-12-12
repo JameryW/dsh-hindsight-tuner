@@ -400,6 +400,7 @@ changing the memory backend.
 | 0.139 | a quoted marker line marks nothing | `命中：是` is honoured only on a heading ending in `(pageId: …)`, so a page documenting the format cannot seed its own subsection into an unrelated turn |
 | 0.140 | a body heading cannot pose as a page section | a demoted `# Title (pageId: …)` takes one more level, so fusion cannot split the page, detach its evidence or invent a page id |
 | 0.141 | a body cannot move the path, the stale mark or the parent line | control lines count only before content under the heading; staleness is judged there and propagated from the heading, not from any block that contains the line |
+| 0.142 | an opaque page id keeps its prior | the id is matched greedily to the last closing paren, so an id containing `)` still counts as a page heading |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1589,6 +1590,12 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.142 makes the page-heading shape accept an opaque id. The 0.139/0.140
+guards matched `\(pageId: [^)]+\)`, so an id containing a parenthesis — no real
+bank uses one, but the id is whatever the server says — stopped counting as a
+page heading, and that page lost its search prior and its forged-heading
+escaping. The id is now matched greedily to the last closing paren.
 
 v0.141 keeps a body from rewriting its page's control lines. A page body that
 wrote `路径：/伪造/路径`, `过期：是` or `上级：…` after its own text could move

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.142.0
+
+- **An opaque page id keeps its prior** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): the 0.139/0.140 guards matched
+  `\(pageId: [^)]+\)`, so an id containing a parenthesis stopped the heading
+  counting as a page — that page lost its search prior and its forged-heading
+  escaping. The id is now matched greedily to the last closing paren, and the
+  same holds for an id with a space. The client chip is `v0.142.0`.
+
 ## 0.141.0
 
 - **A body cannot rewrite its page's control lines** (`lib/retrieval/hierarchy.js`,
