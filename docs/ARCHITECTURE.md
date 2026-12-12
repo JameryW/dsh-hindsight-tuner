@@ -436,6 +436,7 @@ changing the memory backend.
 | 0.175 | the panel docs name the hierarchy block | the dashboard paragraph lists the 层级检索 block and the four numbers it shows |
 | 0.176 | the preview command is exercised through the plugin surface | a fake host captures the registered command, invokes `preview <question>`, and gets the rendered report; a missing question is an error |
 | 0.177 | the preview splits the preference block, and a negative probe is recorded | the governor reserves the cross-project block before any view, so the preview must too; a crude exact-phrase probe found the tree carrying the target in 0–1/3 cases vs truncation's 1–2/3 |
+| 0.178 | a preference-only payload is not a declined compile | when the lane returns only the cross-project block the preview says so, rather than blaming the compiler for a payload it never saw |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1625,6 +1626,11 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.178 finishes the same edge from the other side. Once the preference block is
+split off, a payload can be nothing but that block; the preview now prints
+`read only the preference block: the lane returned no project memory` instead of
+`declined`, which would blame the compiler for text it never saw.
 
 v0.177 fixes the preview and records an unflattering measurement. The governor
 splits the cross-project preference block off and reserves its tokens before any

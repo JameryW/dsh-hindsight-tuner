@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.178.0
+
+- **A preference-only payload is not a declined compile**
+  (`lib/retrieval/preview.js`): once the preference block is split off, a payload
+  can be nothing but that block. The preview now prints `read only the preference
+  block: the lane returned no project memory` instead of `declined`, which would
+  blame the compiler for text it never saw. The client chip is `v0.178.0`.
+
 ## 0.177.0
 
 - **The preview splits the preference block like the governor**
