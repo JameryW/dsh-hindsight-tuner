@@ -434,6 +434,7 @@ changing the memory backend.
 | 0.173 | the README names the function the governor calls | the truncate path is `selectSectionsByQuery`; `prioritizeSectionsByQuery` is its text-only alias, and the preview labels its counters `evidence candidate(s)` because the kept count is the view's job |
 | 0.174 | the README says how to turn the opt-in on | retrieval accepts a shared-profile `retrievalPolicy` (the profile wins, no restart) while the compiler's `viewPolicy` is read from the plugin settings, so a shared-profile value is ignored; `retrievalPolicy` alone still needs `viewPolicy` to resolve to hierarchy or nothing compiles |
 | 0.175 | the panel docs name the hierarchy block | the dashboard paragraph lists the 层级检索 block and the four numbers it shows |
+| 0.176 | the preview command is exercised through the plugin surface | a fake host captures the registered command, invokes `preview <question>`, and gets the rendered report; a missing question is an error |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1623,6 +1624,11 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.176 tests the command, not just the function behind it. A fake DSH context
+captures the descriptor `apply()` registers, then invokes `preview <question>`
+against the fake bank: the report renders, and a missing question returns the
+error kind. The command path had no coverage at all before this.
 
 v0.175 documents the panel block itself. The dashboard paragraph listed the
 injection-budget card but not the 层级检索 block added in 0.151, so a reader could

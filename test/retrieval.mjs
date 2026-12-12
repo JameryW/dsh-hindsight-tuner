@@ -1428,6 +1428,63 @@ await check('preview-hierarchy: a public API URL is refused before any read', as
   assert.match(run.stderr, /api\.hindsight\.vectorize\.io/, 'and the URL it refused')
 })
 
+await check('the /hindsight preview command runs through the plugin surface', async () => {
+  // The command is user-facing and was only covered through buildPreview. This
+  // assembles the plugin with a fake host and invokes the registered handler.
+  const { apply } = await import('../index.js')
+  writeConfig({ autoInject: 'pages' })
+  invalidatePagesCache()
+  setHandler((entry, send) => {
+    if (entry.method === 'POST' && entry.path === bankPath('/memories/recall')) return send(200, { results: FACT_RESULTS })
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/search')) {
+      return send(200, { results: [{ id: 'p1', name: 'KV Cache', path: 'inference/kv', content: 'Pitfall: a per-request timeout does not bound the whole read.' }] })
+    }
+    send(404, { detail: 'Not Found' })
+  })
+  let command = null
+  const disposers = []
+  const ctx = {
+    on() {
+      return () => {}
+    },
+    effect(fn) {
+      const dispose = fn()
+      if (typeof dispose === 'function') disposers.push(dispose)
+      return () => {}
+    },
+    inject(_deps, callback) {
+      callback({
+        tools: { register() {} },
+        commands: { register(descriptor) { command = descriptor } },
+        agents: {},
+        webServer: null,
+        connection: null,
+      })
+      return () => {}
+    },
+  }
+  try {
+    apply(ctx, { memoryLane: 'builtin', autoTune: false, retrievalPolicy: 'hierarchy', viewPolicy: 'hierarchy', maxInjectTokens: 2400, autoInject: 'pages' })
+    assert.ok(command, 'the hindsight command is registered')
+    const invocation = { rawInput: 'preview which per-request timeout bound the whole read', agent: { session: { header: { cwd: scratch, id: 'cmd-preview' } } } }
+    const result = await command.handler(invocation)
+    assert.equal(result.kind, 'success', 'the preview command succeeds')
+    assert.match(result.text, /policy {4}hierarchy \(forced for this preview\)/)
+    assert.match(result.text, /compiler {2}hierarchy/)
+    const missing = await command.handler({ rawInput: 'preview', agent: { session: { header: { cwd: scratch, id: 'cmd-preview' } } } })
+    assert.equal(missing.kind, 'error', 'a missing question is an error')
+    assert.match(missing.text, /provide a question/)
+  } finally {
+    for (const dispose of disposers.splice(0)) {
+      try {
+        dispose()
+      } catch {
+        // Shutdown is best effort.
+      }
+    }
+  }
+})
+
 cleanup()
 console.log(`retrieval: ${checks} check groups passed`)
 console.log('retrieval: all checks passed')

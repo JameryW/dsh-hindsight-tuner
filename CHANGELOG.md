@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.176.0
+
+- **The preview command is exercised through the plugin surface**
+  (`test/retrieval.mjs`): a fake DSH context captures the descriptor `apply()`
+  registers, invokes `preview <question>` against the fake bank and gets the
+  rendered report; a missing question returns the error kind. The command path
+  had no coverage before this. The client chip is `v0.176.0`.
+
 ## 0.175.0
 
 - **The panel docs name the hierarchy block** (`README.md`): the dashboard
