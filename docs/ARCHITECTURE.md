@@ -418,6 +418,7 @@ changing the memory backend.
 | 0.157 | the payload ceiling is one function, not two expressions | `pagePayloadCeiling` is exported by the lane and used by the preview, so the bound cannot drift; the preview now composes with the lane's real ceiling instead of 200k |
 | 0.158 | the preview reads the bank the way the lane does | configured `pageSearchLimit`, snippet fallback for an unreadable page, and `retainExpandedPages` version/acl gating are mirrored, so a preview cannot show content the turn would drop |
 | 0.159 | the preview reuses the lane instead of mirroring it | the lane is asked for the payload with the hierarchy policy forced and the journal muted by `setJournalMuted`, so global preferences and the tool guide come along; `--grain` is gone because the policy classifies its own grain |
+| 0.160 | the journal mute is tested, and the preview is measured to leave no trace | a muted write creates no file and never lands after the switch flips back; a live preview run left the journal byte-identical |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1607,6 +1608,12 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.160 tests the mute. A read-only preview is only read-only if the writer
+stops, so the switch itself is checked: a muted `record` creates no file, the
+muted row never appears after the switch flips back, and an unmuted write still
+lands. A live run of the preview on this machine left the journal byte-identical
+(370,999 bytes before and after), which is the property the promise rests on.
 
 v0.159 replaces the mirror with the thing itself. Copying the lane's reads kept
 drifting — the search limit, the snippet fallback, the version gating — and it

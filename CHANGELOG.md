@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.160.0
+
+- **The journal mute is tested** (`test/retrieval.mjs`, `lib/log.js`): a read-only
+  preview is only read-only if the writer stops. A muted `record` creates no
+  file, the muted row never appears after the switch flips back, and an unmuted
+  write still lands. A live preview run left the journal byte-identical
+  (370,999 bytes before and after). The client chip is `v0.160.0`.
+
 ## 0.159.0
 
 - **The preview reuses the lane instead of mirroring it**

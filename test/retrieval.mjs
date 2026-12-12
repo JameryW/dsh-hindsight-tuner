@@ -1220,6 +1220,34 @@ await check('preview-hierarchy: arguments and rendering are pinned', async () =>
   assert.match(rendered, /主题：P/)
 })
 
+await check('a muted journal records nothing', async () => {
+  // The preview promises to leave no trace; the lane journals every read, so the
+  // writer itself has to stop. This checks the switch, not the preview's wiring.
+  const { mkdtempSync, readFileSync, existsSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = mkdtempSync(join(tmpdir(), 'journal-mute-'))
+  const previous = process.env.DSH_HOME
+  process.env.DSH_HOME = dir
+  try {
+    const { record, setJournalMuted, flushJournal } = await import('../lib/log.js')
+    setJournalMuted(true)
+    record({ event: 'muted_probe' })
+    flushJournal()
+    const path = join(dir, 'storages', 'dsh-hindsight-tuner', 'tuner.jsonl')
+    assert.equal(existsSync(path), false, 'a muted write creates no file')
+    setJournalMuted(false)
+    record({ event: 'audible_probe' })
+    flushJournal()
+    assert.ok(existsSync(path), 'an unmuted write creates the file')
+    assert.match(readFileSync(path, 'utf8'), /audible_probe/)
+    assert.equal(readFileSync(path, 'utf8').includes('muted_probe'), false, 'the muted row never landed')
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+  }
+})
+
 await check('preview-hierarchy: a public API URL is refused before any read', async () => {
   const { spawnSync } = await import('node:child_process')
   const { writeFileSync, mkdtempSync } = await import('node:fs')
