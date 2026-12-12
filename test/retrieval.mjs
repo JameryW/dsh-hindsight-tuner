@@ -1235,6 +1235,7 @@ await check('preview-hierarchy: arguments and rendering are pinned', async () =>
       reasons: { seed: 2 },
     },
   })
+  assert.match(rendered, /compiler {2}hierarchy \(a turn compiles this only when viewPolicy resolves to hierarchy/, 'the compiler is named with its condition')
   assert.match(rendered, /120 of 800 tokens · kept 2 of 9 sections · hits 1 · evidence 1 \(2 did not fit\)/)
   assert.match(rendered, /主题：P/)
 

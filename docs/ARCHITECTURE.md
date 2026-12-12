@@ -422,6 +422,7 @@ changing the memory backend.
 | 0.161 | the preview reports the policy it actually used | the shared profile wins over the bundle row, so a pinned `legacy`/`adaptive` is named instead of being silently overridden and still called a hierarchy preview |
 | 0.162 | an empty read is not a declined compile | the lane can return nothing because `autoInject` is `none`, the lane is disabled or the bank is empty; the preview says that instead of blaming the compiler |
 | 0.163 | the preview's ceiling comes from the profile | `resolveBudget` takes the deep tier under the adaptive policy capped by `maxInjectTokens`, otherwise the cap; the plan line names the source, and the value is asserted |
+| 0.164 | the preview names the compiler and its condition | a tree is compiled only when `viewPolicy` resolves to hierarchy; the preview cannot read the plugin's view policy, so it says the condition instead of implying a turn always gets a tree |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1611,6 +1612,12 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.164 has the preview name the compiler. `viewPolicy` lives in the plugin's
+settings, which the preview cannot read from the Hindsight profile, so it now
+prints the condition rather than implying that every turn gets a tree: a turn
+compiles this only when `viewPolicy` resolves to hierarchy, and the governor
+truncates otherwise.
 
 v0.163 makes the preview's ceiling follow the profile. It had a hard-coded 2400
 while this machine's profile caps a turn at 3000, so the preview under-reported

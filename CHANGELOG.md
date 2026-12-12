@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.164.0
+
+- **The preview names the compiler and its condition**
+  (`scripts/preview-hierarchy.mjs`): a tree is compiled only when `viewPolicy`
+  resolves to hierarchy, and that policy lives in the plugin's settings, which
+  the preview cannot read from the Hindsight profile. It now prints the condition
+  instead of implying every turn gets a tree. The client chip is `v0.164.0`.
+
 ## 0.163.0
 
 - **The preview's ceiling comes from the profile**

@@ -120,6 +120,7 @@ export function formatPreview(preview) {
     lines.push('view      declined (nothing shares a word with the question); the governor would truncate instead')
     return lines.join('\n')
   }
+  lines.push('compiler  hierarchy (a turn compiles this only when viewPolicy resolves to hierarchy; otherwise the governor truncates)')
   lines.push(
     `view      ${preview.view.tokens} of ${preview.budget} tokens · kept ${preview.view.kept} of ${preview.view.blocks} sections`
       + ` · hits ${preview.view.hits} · evidence ${preview.view.evidence.kept}`
