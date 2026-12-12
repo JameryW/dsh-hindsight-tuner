@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.179.0
+
+- **`npm run preview -- --query …`** (`package.json`, `README.md`): a short form
+  for the read-only preview, and the published tarball was checked: 145 files,
+  1.1 MB packed, the script and `lib/retrieval/preview.js` included, no
+  `node_modules`. (`npm pack` needed a temporary cache because this machine's
+  npm cache contains root-owned files.) The client chip is `v0.179.0`.
+
 ## 0.178.0
 
 - **A preference-only payload is not a declined compile**

@@ -1,6 +1,6 @@
 {
   "name": "@jameryw/dsh-hindsight-tuner",
-  "version": "0.178.0",
+  "version": "0.179.0",
   "private": true,
   "type": "module",
   "description": "Self-contained Hindsight project memory engine, token-budgeted governor, and diagnostics for DeepSeek Harness",
@@ -13,7 +13,8 @@
     "eval": "node eval/ab.mjs",
     "verify": "node scripts/verify-live.mjs",
     "docs:check": "node scripts/check-config-docs.mjs",
-    "eval:gates": "node eval/gates.mjs"
+    "eval:gates": "node eval/gates.mjs",
+    "preview": "node scripts/preview-hierarchy.mjs"
   },
   "exports": {
     ".": "./index.js",
