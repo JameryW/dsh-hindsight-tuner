@@ -613,6 +613,23 @@ walk the tree or fuse the two reads.
 HINDSIGHT_TUNER_RETRIEVAL_POLICY=hierarchy node eval/ab.mjs --arms A3-H,A3-T ...
 ```
 
+To use it for real, rather than for one experiment, there are two routes and they
+are not interchangeable:
+
+- **Retrieval** accepts the shared profile: add `"retrievalPolicy": "hierarchy"`
+  to `~/.hindsight/coding-agent.json`. The profile wins over the bundle row, so
+  this is the per-workspace switch and it needs no restart.
+- **The compiler** does not: `viewPolicy` is read from the plugin's settings, not
+  from the Hindsight profile, so a shared-profile `viewPolicy` is ignored. Set it
+  in the bundle row (`cordis.patch.yml`) or the environment
+  (`HINDSIGHT_TUNER_VIEW_POLICY=hierarchy`).
+
+`retrievalPolicy: hierarchy` alone does not compile a tree — the governor infers
+the hierarchy view only when `viewPolicy` still resolves to `truncate`
+(`inferred: true` in the journal). Check with
+`node scripts/preview-hierarchy.mjs --query "…"`: its header reports the policy the
+lane resolved and its condition line says when a turn compiles the tree.
+
 ## Memory views and decision traces
 
 Two record-only structures make a governed turn attributable without changing
@@ -1146,7 +1163,7 @@ the next DSH restart; the profile keeps its own copy of the row config.
   browser half, it contributes a **记忆系统** conversation tab, a **记忆系统**
   left-sidebar overview, and a matching right-sidebar panel. All three fill
   their pane instead of sitting in a centered column, and each header shows a
-  `v0.173.0` client chip on a one-line page heading. The activity heatmap stays 26px wide and grows down to meet the composition cards, and the page uses the same inset as `dsh-context` (7px dark, 9px light) plus 10px 12px card padding. The left overview
+  `v0.174.0` client chip on a one-line page heading. The activity heatmap stays 26px wide and grows down to meet the composition cards, and the page uses the same inset as `dsh-context` (7px dark, 9px light) plus 10px 12px card padding. The left overview
   follows the **Context Insights** page design of `dsh-context`: a `MEMORY
   INSIGHTS` header with full panel width, a short reading of the busiest
   day (click it to filter sessions to that day), the main failure group, and

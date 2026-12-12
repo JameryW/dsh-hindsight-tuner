@@ -432,6 +432,7 @@ changing the memory backend.
 | 0.171 | a pinned policy reports no plan | when the shared profile pins `legacy`/`adaptive` the lane never runs the hierarchy plan, so the preview prints `plan none: the lane read per "…"` instead of hierarchy channels |
 | 0.172 | preference lines are counted apart from recall bullets | the global-preference envelope is part of the payload but not the project's recall; a fused payload has no leftover bullets, so zero counters are omitted instead of reading as "nothing arrived" |
 | 0.173 | the README names the function the governor calls | the truncate path is `selectSectionsByQuery`; `prioritizeSectionsByQuery` is its text-only alias, and the preview labels its counters `evidence candidate(s)` because the kept count is the view's job |
+| 0.174 | the README says how to turn the opt-in on | retrieval accepts a shared-profile `retrievalPolicy` (the profile wins, no restart) while the compiler's `viewPolicy` is read from the plugin settings, so a shared-profile value is ignored; `retrievalPolicy` alone still needs `viewPolicy` to resolve to hierarchy or nothing compiles |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1621,6 +1622,15 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.174 says how to enable the opt-in. The README showed only the eval-time
+environment variable, and it did not warn that the two routes differ: retrieval
+reads the shared profile (which wins, and needs no restart), while the compiler's
+`viewPolicy` is a plugin setting a shared-profile edit cannot reach. It also did
+not say that `retrievalPolicy: hierarchy` alone compiles nothing unless
+`viewPolicy` resolves to `truncate` or is set to `hierarchy` explicitly. Verified
+on this machine: a profile `retrievalPolicy` resolves to hierarchy, and
+`normalizeConfig` still reports `viewPolicy: truncate`.
 
 v0.173 corrects a stale name and a loose label. The README credited the
 query-aware truncate path to `prioritizeSectionsByQuery`, which is the text-only

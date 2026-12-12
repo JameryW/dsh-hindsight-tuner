@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.174.0
+
+- **The README says how to turn the opt-in on** (`README.md`): it showed only the
+  eval-time environment variable, and it did not warn that the two routes differ.
+  Retrieval accepts a shared-profile `"retrievalPolicy"` (the profile wins and
+  needs no restart); the compiler's `viewPolicy` is a plugin setting, so a
+  shared-profile value is ignored. `retrievalPolicy: hierarchy` alone compiles
+  nothing unless `viewPolicy` resolves to `truncate` or is set explicitly. The
+  client chip is `v0.174.0`.
+
 ## 0.173.0
 
 - **The README names the function the governor calls** (`README.md`): the
