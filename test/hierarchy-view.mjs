@@ -1148,6 +1148,25 @@ check('adversarial page bodies do not crash the compiler', () => {
   }
 })
 
+check('a page too big for the ceiling keeps its facts', () => {
+  // The page cannot fit at all; its evidence must still be rescued, and the
+  // rescue must not be silenced by an unrelated unattached section that happens
+  // to be in the payload.
+  const parts = ['## Page (pageId: p1)', '', '路径：Root/Page', '', '证据：the deployment profile is timeoutMs=4000.']
+  for (let index = 0; index < 30; index += 1) {
+    parts.push('', `deployment profile detail paragraph ${index} with enough words to make the page too large for the ceiling.`)
+  }
+  parts.push('', '## 未挂接证据', '', '证据：an unrelated unattached fact about lunch.')
+  const view = hierarchyView({
+    text: parts.join('\n'),
+    contextText: 'deployment profile timeoutMs',
+    budget: 120,
+    count: estimateTokens,
+  })
+  assert.ok(view, 'a payload with an oversized page still renders')
+  assert.match(view.text, /timeoutMs=4000/, 'the page\'s fact is rescued')
+})
+
 check('a negated evidence line is de-ranked when the knob is on', () => {
   // Two lines repeat the same query terms. The distractor is the one that says
   // it is *not* the deployment profile; a length-normalised lexical score ranks

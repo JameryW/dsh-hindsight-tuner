@@ -225,6 +225,21 @@ the right section.
 `HINDSIGHT_EVAL_DEBUG_DIR` makes the wrapper dump the exact governed block and the
 resolved agent config per run, which is how the leaks above were found.
 
+### The orphan rescue dropped facts with the page (fixed, then one layer deeper)
+
+The rescue that moves facts out of a page that does not fit had a guard: if the
+payload already carried an `未挂接证据` section it returned `null` — so a legal
+unattached bullet could silence the rescue and the oversized page's evidence
+vanished. That guard is gone: rescued lines now merge into the existing section
+(or a new one), ranked by the same knobs, and a payload with no fitting section at
+all can still be reduced to its facts. The unit fixture (`a page too big for the
+ceiling keeps its facts`, in `test/hierarchy-view.mjs`) pins it.
+
+At the 800-token benchmark the result moved but did not pass: the payload now
+carries one evidence line instead of ten, and still not the deployment profile —
+the next layer is the budget arithmetic between the tree, the footer and the
+rescue, not the rescue's existence.
+
 ### Negation-aware admission: a unit win, an end-to-end null
 
 `hierarchyEvidenceNegation` de-ranks a line when a negation cue sits within a

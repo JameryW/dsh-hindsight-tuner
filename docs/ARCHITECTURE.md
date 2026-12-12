@@ -449,6 +449,7 @@ changing the memory backend.
 | 0.188 | a compiler-pressure variant exists and its window is measured | `--bulk-docs` makes the page exceed the turn budget while the needle stays in recall; A3-H solved 2/2 with the needle in the compiled tree, 25 distractors still retrieved it, 60 did not |
 | 0.189 | admission knobs exist and hit the lexical ceiling | `hierarchyEvidenceFloorPct` reserves ceiling for evidence and `hierarchyEvidenceRank: idf` reweights rare terms; at a mid ceiling neither changed the payload, and at 800 tokens both failed because the compiler delivered the *wrong* near-duplicate profiles — a semantic gap, not a budget one |
 | 0.190 | negation-aware admission wins its unit fixture and loses end to end | `hierarchyEvidenceNegation` de-ranks near-duplicate denials within a cue window; the unit fixture flips as intended, but at 800 tokens the real profile line is absent from the payload even though recall returns it — the page does not fit and the orphan rescue fills with unattached distractor bullets |
+| 0.191 | the orphan rescue no longer drops a page's facts | an existing `未挂接证据` section used to silence the rescue entirely; rescued lines now merge into it (ranked by the same knobs), and a payload with no fitting section can be reduced to its facts — the 800-token benchmark still fails, one layer deeper in the budget arithmetic |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1638,6 +1639,16 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.191 fixes the rescue it located. `orphanEvidenceNode` returned `null`
+whenever the payload already carried an `未挂接证据` section, so an unrelated
+unattached bullet could silence the rescue and a too-large page's evidence
+vanished with it. Rescued lines now merge into that section (or a fresh one),
+ranked by the same admission knobs; when no section fits at all, the facts are
+still delivered. The view result is built by one helper now, with the same fields
+as before. At the 800-token benchmark the payload changed but still does not carry
+the deployment profile — the next layer is the budget arithmetic between the tree,
+the footer and the rescue.
 
 v0.190 adds negation-aware admission and locates the next real gap.
 `hierarchyEvidenceNegation` de-ranks a line when a negation cue sits within 24

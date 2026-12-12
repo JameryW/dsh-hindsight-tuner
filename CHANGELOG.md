@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.191.0
+
+- **The orphan rescue no longer drops a page's facts**
+  (`lib/retrieval/hierarchy.js`): an existing `未挂接证据` section used to silence
+  the rescue entirely, so a too-large page's evidence vanished with it. Rescued
+  lines now merge into that section (or a fresh one) and are ranked by the same
+  admission knobs; a payload with no fitting section can be reduced to its facts.
+  The result is built by one helper with the same fields as before, and the unit
+  fixture pins the rescue.
+- **One layer deeper** (`eval/README.md`): at 800 tokens the payload now carries
+  one evidence line instead of ten, and still not the deployment profile — the
+  next thing to fix is the budget arithmetic, not the rescue. The client chip is
+  `v0.191.0`.
+
 ## 0.190.0
 
 - **Negation-aware admission** (`lib/retrieval/hierarchy.js`, `lib/governor.js`,
