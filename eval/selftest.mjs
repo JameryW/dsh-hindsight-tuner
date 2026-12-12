@@ -2802,6 +2802,11 @@ async function abChecks(repoDir, tempRoot) {
     equal(idfArm.env.HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_RANK, 'idf', 'A3-EFI pins the ranking')
     equal(idfArm.tunerSettings['raw.hierarchyEvidenceRank'], 'idf', 'the profile pin matches')
     equal(p2.arms.includes('A3-EF') && p2.arms.includes('A3-EFI'), true, 'both candidates are measured')
+    const negationArm = resolved.arms.find((entry) => entry.name === 'A3-EN')
+    if (!negationArm) throw new Error('A3-EN is missing from the example arms')
+    equal(negationArm.env.HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_NEGATION, 'true', 'A3-EN pins negation-aware admission')
+    equal(negationArm.env.HINDSIGHT_TUNER_MAX_INJECT_TOKENS, '800', 'A3-EN runs at the light ceiling')
+    equal(negationArm.tunerSettings['raw.hierarchyEvidenceNegation'], true, 'the profile pin matches')
 
     // Every arm carries the same settings twice: `env` is what the harness
     // applies, `tunerSettings` is what an operator pins in the profile. They

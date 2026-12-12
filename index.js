@@ -161,6 +161,7 @@ export const TUNER_ENV_KEYS = Object.freeze({
   // v0.189: evidence-admission knobs for the hierarchy compiler. Both ship off.
   hierarchyEvidenceFloorPct: 'HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_FLOOR_PCT',
   hierarchyEvidenceRank: 'HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_RANK',
+  hierarchyEvidenceNegation: 'HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_NEGATION',
   decisionTrace: 'HINDSIGHT_TUNER_DECISION_TRACE',
   // v0.31: retention bound for the decision-trace writer. A long real
   // experiment keeps more attribution evidence than the 5 MB default, and an
@@ -342,6 +343,7 @@ export function normalizeConfig(input, env = process.env) {
   const envReadAhead = envString(env, TUNER_ENV_KEYS.hierarchyReadAhead)
   const envEvidenceFloor = envString(env, TUNER_ENV_KEYS.hierarchyEvidenceFloorPct)
   const envEvidenceRank = envString(env, TUNER_ENV_KEYS.hierarchyEvidenceRank)
+  const envEvidenceNegation = envString(env, TUNER_ENV_KEYS.hierarchyEvidenceNegation)
   const envDecisionTrace = envString(env, TUNER_ENV_KEYS.decisionTrace)
   const envDecisionTraceSegments = envString(env, TUNER_ENV_KEYS.decisionTraceSegments)
   const envFactRegistry = envString(env, TUNER_ENV_KEYS.factRegistry)
@@ -427,6 +429,9 @@ export function normalizeConfig(input, env = process.env) {
     hierarchyEvidenceRank: envEvidenceRank === undefined
       ? (raw.hierarchyEvidenceRank === undefined ? 'overlap' : raw.hierarchyEvidenceRank)
       : envEvidenceRank,
+    hierarchyEvidenceNegation: envEvidenceNegation === undefined
+      ? (raw.hierarchyEvidenceNegation === undefined ? false : Boolean(raw.hierarchyEvidenceNegation))
+      : envBoolean(envEvidenceNegation),
     // Consumed by the memory-view / decision-trace workstream (PR-12); the lane
     // only normalizes and validates it here so both features ship one config
     // surface instead of two competing spellings.

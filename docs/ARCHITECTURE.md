@@ -448,6 +448,7 @@ changing the memory backend.
 | 0.187 | read-ahead is an opt-in setting and a recorded null result | `hierarchyReadAhead` lets a fact question read up to twice its recall budget (cap 4,000) before compiling; on a 60-distractor set A3-H and A3-HR both solved 1/3, because the local retriever stops ranking the profile into the read — the bottleneck is retrieval, not the compiler |
 | 0.188 | a compiler-pressure variant exists and its window is measured | `--bulk-docs` makes the page exceed the turn budget while the needle stays in recall; A3-H solved 2/2 with the needle in the compiled tree, 25 distractors still retrieved it, 60 did not |
 | 0.189 | admission knobs exist and hit the lexical ceiling | `hierarchyEvidenceFloorPct` reserves ceiling for evidence and `hierarchyEvidenceRank: idf` reweights rare terms; at a mid ceiling neither changed the payload, and at 800 tokens both failed because the compiler delivered the *wrong* near-duplicate profiles — a semantic gap, not a budget one |
+| 0.190 | negation-aware admission wins its unit fixture and loses end to end | `hierarchyEvidenceNegation` de-ranks near-duplicate denials within a cue window; the unit fixture flips as intended, but at 800 tokens the real profile line is absent from the payload even though recall returns it — the page does not fit and the orphan rescue fills with unattached distractor bullets |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1637,6 +1638,16 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.190 adds negation-aware admission and locates the next real gap.
+`hierarchyEvidenceNegation` de-ranks a line when a negation cue sits within 24
+characters after (or 10 before) a matched term; the constructed 120-token fixture
+flips from the "not the deployment profile" line to the real value and the unit
+check pins it. End to end it changed nothing: at an 800-token ceiling the payload
+never contained the real profile line, although a direct recall of the same bank
+returns it. The evidence belonged to a page that cannot fit, and the
+`未挂接证据` rescue filled its slots with unattached distractor bullets — so the
+next thing to fix is the rescue, not the ranking.
 
 v0.189 adds the admission knobs and measures their ceiling.
 `hierarchyEvidenceFloorPct` reserves up to 60% of the ceiling for evidence before

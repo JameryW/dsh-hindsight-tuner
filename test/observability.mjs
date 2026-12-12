@@ -1259,8 +1259,8 @@ check('the config-docs guard documents decisionTraceSegments without shipping it
   const result = checkConfigDocs({ root: ROOT })
   assert.equal(result.ok, true, `config-docs problems: ${result.problems.join('; ')}`)
   // 73 with decisionTraceSegments, 74 with hierarchyReadAhead (v0.187), 76
-  // with the two evidence-admission knobs (v0.189).
-  assert.equal(result.rows, 76, 'the generated table covers every reference row')
+  // with the two evidence-admission knobs (v0.189), 77 with negation (v0.190).
+  assert.equal(result.rows, 77, 'the generated table covers every reference row')
   assert.equal(result.defaults.decisionTraceSegments, 5)
   assert.equal(result.shippedKeys.length, 29, 'no shipped key was added')
   assert.equal(result.shippedKeys.includes('decisionTraceSegments'), false, 'the bundled row leaves the writer default in force')

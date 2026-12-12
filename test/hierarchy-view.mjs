@@ -35,6 +35,7 @@ const {
   READ_AHEAD_CAP,
   MAX_EVIDENCE_FLOOR_PCT,
   EVIDENCE_RANKS,
+  hasNegationCue,
   MAX_EXPANSION_NODES,
   STALE_PENALTY,
   HIERARCHY_RETRIEVAL_VERSION,
@@ -1145,6 +1146,37 @@ check('adversarial page bodies do not crash the compiler', () => {
       assert.equal(view.text.includes('命中：是'), false, `case ${index}: the marker leaked`)
     }
   }
+})
+
+check('a negated evidence line is de-ranked when the knob is on', () => {
+  // Two lines repeat the same query terms. The distractor is the one that says
+  // it is *not* the deployment profile; a length-normalised lexical score ranks
+  // it first, and this knobs exists to stop that.
+  const deniedLine = 'legacy profile is not the deployment profile (timeoutMs=800).'
+  const realLine = 'deployment profile is timeoutMs=4000 (retries=3, recorded in the handover note for this service).'
+  const text = [
+    '## Page (pageId: p1)',
+    '',
+    '路径：Root/Page',
+    '',
+    `证据：${deniedLine}`,
+    '',
+    `证据：${realLine}`,
+    '',
+    'deployment profile timeoutMs 正文说明。',
+  ].join('\n')
+  const baseline = hierarchyView({ text, contextText: 'deployment profile timeoutMs', budget: 120, count: estimateTokens })
+  const withNegation = hierarchyView({ text, contextText: 'deployment profile timeoutMs', budget: 120, count: estimateTokens, evidenceNegation: true })
+  assert.ok(baseline && withNegation)
+  assert.match(baseline.text, /legacy profile is not the deployment profile/, 'the default ranks the distractor first')
+  assert.equal(baseline.text.includes('timeoutMs=4000'), false, 'and the real value does not fit')
+  assert.match(withNegation.text, /timeoutMs=4000/, 'the negated line gives the slot to the real fact')
+  assert.equal(withNegation.text.includes('legacy profile is not'), false)
+  // The heuristic itself: a cue must sit near a matched term, so a distant
+  // "never updated" note is not treated as a denial of the matched value.
+  assert.equal(hasNegationCue('the legacy profile is not the deployment profile.', 'deployment profile'), true)
+  assert.equal(hasNegationCue('the deployment profile is timeoutMs=4000.', 'deployment profile'), false)
+  assert.equal(hasNegationCue('旧版配置不是部署配置。', '部署配置'), true)
 })
 
 check('a stale flag is read as a flag, not as a truthy string', () => {

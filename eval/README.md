@@ -225,6 +225,23 @@ the right section.
 `HINDSIGHT_EVAL_DEBUG_DIR` makes the wrapper dump the exact governed block and the
 resolved agent config per run, which is how the leaks above were found.
 
+### Negation-aware admission: a unit win, an end-to-end null
+
+`hierarchyEvidenceNegation` de-ranks a line when a negation cue sits within a
+short window of a matched term. On a constructed fixture it flips the choice
+exactly as intended: at a 120-token ceiling the default admits “the legacy profile
+is *not* the deployment profile” and drops the real value, while the knob admits
+the real value instead; the unit check pins that flip and the cue windows.
+
+End to end, on the same 800-token benchmark where the compiler delivers ten
+distractor facts, `A3-EN` still failed 0/1 and its payloads contained no
+`timeoutMs=4000` at all — even though a direct recall of that bank does return the
+real profile line. The payload inspection shows what happens: no page fits at that
+ceiling, the profile evidence was attached to the page, and the `未挂接证据`
+rescue filled its slots with unattached distractor bullets. The gap is the
+**orphan rescue**, not the ranking: a fact that belongs to a page too big to keep
+must be rescued on its own merits before admission ranks anything.
+
 ### Evidence admission at a light ceiling (null result)
 
 `A3-HL` pins the hierarchy arm to an 800-token ceiling (`maxInjectTokens: 800`,

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.190.0
+
+- **Negation-aware admission** (`lib/retrieval/hierarchy.js`, `lib/governor.js`,
+  `lib/validate.js`, `index.js`, `eval/arms.example.json`): a line is de-ranked
+  when a negation cue sits within 24 characters after (10 before) a matched term,
+  so "the legacy profile is not the deployment profile" cannot outrank the real
+  fact. Off by default; the constructed 120-token fixture flips as intended and
+  the unit check pins it.
+- **An end-to-end null, with the next gap located** (`eval/README.md`): at an
+  800-token ceiling `A3-EN` still failed and its payload had no real profile line,
+  though recall returns it. The page does not fit and the orphan rescue fills with
+  unattached distractor bullets; the rescue is the next thing to fix. The client
+  chip is `v0.190.0`.
+
 ## 0.189.0
 
 - **Evidence-admission knobs** (`lib/retrieval/hierarchy.js`,

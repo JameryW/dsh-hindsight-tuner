@@ -178,6 +178,11 @@ export const CONFIG_REFERENCE = Object.freeze([
     meaning: 'Reserve this share (0..60%) of the hierarchy view ceiling for evidence lines before the tree competes for the rest. Off by default; a reserve never empties the payload because the selection falls back to the whole ceiling.',
   },
   {
+    field: 'hierarchyEvidenceNegation',
+    group: 'injection',
+    meaning: 'De-rank an evidence line when a negation cue sits within a short window of a matched term, so "the legacy profile is not the deployment profile" does not outrank the real fact. Off by default; a heuristic for near-duplicate distractors, not a parser.',
+  },
+  {
     field: 'hierarchyEvidenceRank',
     group: 'injection',
     meaning: 'How the hierarchy view ranks evidence lines: `overlap` (shipped, length-normalised lexical overlap) or `idf` (query terms weighted by how rare they are in this candidate pool). Off by default.',
