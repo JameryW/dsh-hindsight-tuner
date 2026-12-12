@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.151.0
+
+- **The panel shows the hierarchy counters** (`lib/dashboard.js`,
+  `lib/ui-client.js`, `test/left-overview.mjs`): `status` has shown them since
+  0.112 while the dashboard had no equivalent. The snapshot now carries
+  `retrieval.hierarchy` (turns, views, hits, attached, unattached, evidence
+  kept/dropped) from the same journal insights `status` reads, and the injection
+  card renders a 层级检索 block only when a counter is nonzero, so a journal that
+  never opted in renders exactly as before. The client chip is `v0.151.0`.
+
 ## 0.150.0
 
 - **A declined compile is documented as identical to A3-T** (`eval/README.md`):
