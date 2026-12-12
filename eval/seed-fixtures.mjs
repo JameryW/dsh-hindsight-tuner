@@ -21,7 +21,7 @@
  * (the extraction model is gone or unreachable); this script cannot seed around
  * that — check the daemon profile's `HINDSIGHT_API_LLM_*` settings first.
  */
-import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { basename, join, relative } from 'node:path'
 import { retainMemories } from '../lib/http-client.js'
 import { resolveRuntimeTarget } from '../lib/memory-lane.js'
@@ -30,6 +30,7 @@ const MAX_FILE_BYTES = 64 * 1024
 const MAX_FILES = 40
 const ALLOWED = /\.(?:md|mjs|c?js|json|txt|ya?ml)$/i
 const SKIP_DIRS = new Set(['node_modules', '.git', '.pnpm', 'dist', 'coverage'])
+const MEMORY_FILE = 'memories.json'
 
 /**
  * Collect the files worth seeding, deterministically.
@@ -49,6 +50,7 @@ export function collectFixtureFiles(root) {
         continue
       }
       if (files.length >= MAX_FILES) return
+      if (name === MEMORY_FILE) continue
       if (!ALLOWED.test(name) || stat.size > MAX_FILE_BYTES) continue
       files.push({ path: full, relative: relative(root, full), content: readFileSync(full, 'utf8') })
     }
@@ -123,6 +125,20 @@ async function main(argv = process.argv.slice(2)) {
       document_id: `fixture-${basename(entry.cwd)}-${file.relative.replace(/[^A-Za-z0-9._-]+/g, '-')}`,
       context: `fixture ${basename(entry.cwd)} · ${file.relative}`,
     }))
+    // A generated needle fixture keeps its deployment profile here, outside the
+    // checkout on purpose: the only way to learn the values is project memory.
+    const memoryPath = join(entry.cwd, MEMORY_FILE)
+    if (existsSync(memoryPath)) {
+      const memories = JSON.parse(readFileSync(memoryPath, 'utf8'))
+      for (const memory of Array.isArray(memories) ? memories : []) {
+        if (!memory || typeof memory.content !== 'string') continue
+        items.push({
+          content: memory.content,
+          document_id: memory.document_id ?? `memory-${items.length}`,
+          context: memory.role === 'needle' ? 'deployment profile' : 'profile variant',
+        })
+      }
+    }
     if (items.length === 0) {
       process.stderr.write(`seed: ${entry.task}: no files to seed\n`)
       failures += 1

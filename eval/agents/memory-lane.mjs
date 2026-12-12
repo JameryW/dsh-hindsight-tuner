@@ -18,6 +18,7 @@
  * Everything is local: the lane reads the daemon at the configured loopback URL,
  * and the wrapper refuses a non-loopback URL before it reads anything.
  */
+import { appendFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { isLoopbackUrl } from '../../lib/local-api.js'
 import { normalizeConfig } from '../../index.js'
@@ -104,6 +105,21 @@ export async function governedMemory({ prompt, cwd = process.cwd(), settings = n
 async function main() {
   const prompt = await readStdin()
   const governed = await governedMemory({ prompt, cwd: process.cwd() })
+  // Fact-delivery record for the needle set. The task names one needle value in
+  // its env; whether the governed block carries it is what a retrieval change
+  // must move. This is deliberately independent of task success.
+  const factLog = process.env.HINDSIGHT_EVAL_FACT_LOG
+  const needle = process.env.HINDSIGHT_EVAL_NEEDLE
+  if (factLog && needle) {
+    const value = String(needle).includes('=') ? String(needle).split('=').slice(1).join('=') : String(needle)
+    const present = Boolean(governed.text && governed.text.includes(value))
+    appendFileSync(factLog, `${JSON.stringify({
+      task: process.env.HINDSIGHT_EVAL_TASK_ID ?? null,
+      needle,
+      present,
+      tokens: governed.tokens,
+    })}\n`)
+  }
   const banner = governed.text
     ? `## Project memory (injected by the plugin)\n\n${governed.text}\n\n---\n\n`
     : ''

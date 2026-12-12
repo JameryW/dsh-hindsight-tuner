@@ -189,6 +189,40 @@ node eval/ab.mjs --tasks /tmp/eval-fixtures/tasks.json --arms A3-VH,A3-H,A3-T \
 Treat anything from the generated pack as exploratory: one task per category, no
 preregistered statistics, and a single model family.
 
+### Sensitive needle set
+
+The sample pack is too easy: both arms pass, so it cannot measure a retrieval
+change. `eval/make-needle-set.mjs` generates the opposite kind of task:
+
+- the repository contains a service config with placeholder values, and nothing
+  in the checkout says what the deployment values are;
+- the deployment profile (`timeoutMs`, `retries`, `endpoint`) exists only as a
+  memory document in the fixture's bank, surrounded by staging/legacy/canary
+  distractors with different values;
+- the checker is a hidden script outside the checkout that imports the module and
+  asserts all three values, so guessing or reading the repository cannot pass.
+
+```sh
+node eval/make-needle-set.mjs --out /tmp/eval-needles --count 6
+node eval/seed-fixtures.mjs --fixtures /tmp/eval-needles
+DSH_EVAL_FIXTURE_ROOT=/tmp/eval-needles HINDSIGHT_EVAL_FACT_LOG=/tmp/eval-needles/facts.jsonl \
+  node eval/ab.mjs --tasks /tmp/eval-needles/tasks.json --arms A3-H,A3-T \
+  --agent-command '["node","<repo>/eval/agents/memory-lane.mjs"]' --report /tmp/eval-needles/report.json
+```
+
+The wrapper appends one JSON line per run to `HINDSIGHT_EVAL_FACT_LOG` recording
+whether the governed block carried the task's needle value, independent of task
+success.
+
+**Pilot (3 tasks, A3-H vs A3-T).** Every run passed on the first attempt; A3-H
+cost 3,577 tokens per solved task against A3-T's 8,715, and the needle value was
+present in all 18 governed blocks. That is not a hierarchy-vs-truncation result:
+these banks have no pages, so the pages-only arm falls back to recall and also
+receives the fact. The set currently discriminates **memory vs no memory**; the
+next step is seeding a page from the repository files (not the profile documents)
+so the pages-only control stops falling back and the compiler comparison becomes
+meaningful.
+
 ### Exploratory sample-pack runs (2026-12-12, not gate evidence)
 
 **The first matrix was invalid, and the fix matters.** It ran `A3-H, A3-VH, A3-T`

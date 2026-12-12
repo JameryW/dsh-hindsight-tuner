@@ -1441,6 +1441,49 @@ await check('preview-hierarchy: a public API URL is refused before any read', as
   assert.match(run.stderr, /api\.hindsight\.vectorize\.io/, 'and the URL it refused')
 })
 
+await check('eval needle set: arguments, profiles and hidden checks are generated', async () => {
+  const { parseArgs, profileFor } = await import('../eval/make-needle-set.mjs')
+  assert.equal(parseArgs(['--out', '/tmp/x']).out, '/tmp/x')
+  assert.equal(parseArgs(['--out=/tmp/x', '--count', '4']).count, 4)
+  assert.throws(() => parseArgs(['--out', '/tmp/x', '--count', '0']), /1\.\.20/)
+  assert.throws(() => parseArgs(['--out', '/tmp/x', '--bogus']), /unknown argument/)
+  const first = profileFor(0)
+  const second = profileFor(1)
+  assert.notDeepEqual(first, second, 'profiles drift so one constant is not memorisable')
+  assert.ok(first.timeoutMs > 1000 && first.retries >= 1)
+
+  const { mkdtempSync, readFileSync, existsSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { spawnSync } = await import('node:child_process')
+  const out = mkdtempSync(join(tmpdir(), 'needle-set-'))
+  const run = spawnSync(process.execPath, ['eval/make-needle-set.mjs', '--out', out, '--count', '1'], { cwd: ROOT, encoding: 'utf8' })
+  assert.equal(run.status, 0, run.stderr)
+  const tasks = JSON.parse(readFileSync(join(out, 'tasks.json'), 'utf8'))
+  assert.equal(tasks.tasks.length, 1)
+  const task = tasks.tasks[0]
+  assert.equal(task.category, 'needle')
+  assert.ok(task.check.args[0] && existsSync(task.check.args[0]), 'the checker lives outside the repository')
+  assert.equal(existsSync(join(out, task.id, 'memories.json')), true, 'the deployment profile is a memory document')
+  const memories = JSON.parse(readFileSync(join(out, task.id, 'memories.json'), 'utf8'))
+  assert.equal(memories.filter((entry) => entry.role === 'needle').length, 1)
+  assert.ok(memories.filter((entry) => entry.role === 'distractor').length >= 2, 'distractor profiles exist')
+  // The checker must fail on the untouched repo and pass once the values are applied.
+  const before = spawnSync(process.execPath, [task.check.args[0]], { cwd: join(out, task.id), encoding: 'utf8' })
+  assert.equal(before.status, 1, 'the default config does not pass')
+  const source = readFileSync(join(out, task.id, 'src', 'config.js'), 'utf8')
+  const needle = memories.find((entry) => entry.role === 'needle').content
+  const timeout = Number(/timeoutMs=(\d+)/.exec(needle)[1])
+  const retries = Number(/retries=(\d+)/.exec(needle)[1])
+  const endpoint = /endpoint=([^\s;]+)/.exec(needle)[1].replace(/\.+$/, '')
+  writeFileSync(join(out, task.id, 'src', 'config.js'), source
+    .replace('timeoutMs: 1000', `timeoutMs: ${timeout}`)
+    .replace('retries: 1', `retries: ${retries}`)
+    .replace('https://default.example/v0', endpoint))
+  const after = spawnSync(process.execPath, [task.check.args[0]], { cwd: join(out, task.id), encoding: 'utf8' })
+  assert.equal(after.status, 0, after.stderr)
+})
+
 await check('eval memory-lane wrapper: stdin, loopback guard and prompt assembly', async () => {
   const { readStdin, governedMemory } = await import('../eval/agents/memory-lane.mjs')
   const { PassThrough } = await import('node:stream')

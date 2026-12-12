@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.185.0
+
+- **A sensitive needle set** (`eval/make-needle-set.mjs`, `eval/seed-fixtures.mjs`,
+  `eval/agents/memory-lane.mjs`, `eval/README.md`): tasks whose deployment
+  profile exists only as a memory document (with staging/legacy/canary
+  distractors) and whose checker is a hidden script outside the checkout, plus a
+  `HINDSIGHT_EVAL_FACT_LOG` record of whether the governed block carried the
+  needle value. A three-task pilot passes 3/3 in both arms; A3-H costs 3,577
+  tokens per solved task against A3-T's 8,715. The set separates memory from no
+  memory; a page must be seeded from repository files before it can separate
+  hierarchy from truncation. The client chip is `v0.185.0`.
+
 ## 0.184.0
 
 - **The eval isolation strips the operator's `retrievalPolicy`**

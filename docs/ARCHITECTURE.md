@@ -443,6 +443,7 @@ changing the memory backend.
 | 0.182 | the eval docs say how to prepare the memory bank | one bank per fixture from its own history at `asOf`, never the expected answer; reused across arms and fingerprinted; `--fresh-bank` derives an id but seeds nothing |
 | 0.183 | the memory arms have a seeder and a wrapper, and a first real run is recorded | `eval/seed-fixtures.mjs` seeds each fixture from its own files; `eval/agents/memory-lane.mjs` injects the governed memory; 5 tasks × 3 arms all passed, `A3-VH − A3-T` cost −327 tokens with a CI crossing zero — exploratory, not gate evidence |
 | 0.184 | the eval isolation strips the operator's `retrievalPolicy`, and the first valid comparison finds no saving | the 0.183 matrix was contaminated (every arm inherited the profile's hierarchy policy); the valid 5×2×3 run has A3-H at 22,802 vs A3-T 21,617 tokens per solved task, +1,185 [−158.6, +2,310.8], p=0.069, success equal |
+| 0.185 | a sensitive needle set is generated, seeded and piloted | hidden checkers outside the checkout, deployment profiles only in memory plus distractors; 3-task pilot passes 3/3 both arms with A3-H 3,577 vs A3-T 8,715 tokens, and the set currently separates memory from no memory rather than hierarchy from truncation |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1632,6 +1633,16 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.185 builds the benchmark the earlier attempts lacked. The sample pack is too
+easy for any retrieval change to matter, so `eval/make-needle-set.mjs` generates
+tasks whose deployment profile exists only in memory, surrounded by distractor
+profiles, with a hidden checker outside the checkout. A three-task pilot passes
+3/3 in both arms and shows A3-H at 3,577 tokens per solved task against A3-T's
+8,715, with the needle present in every governed block. The set as generated
+separates memory from no memory; making it separate hierarchy from truncation
+needs a page seeded from repository files so the pages-only arm stops falling
+back to recall.
 
 v0.184 corrects the first run. Its matrix was contaminated: the operator's
 profile had `retrievalPolicy: hierarchy`, and the harness copied that key into
