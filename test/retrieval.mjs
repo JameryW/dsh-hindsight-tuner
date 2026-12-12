@@ -1170,6 +1170,45 @@ await check('the page payload ceiling is shared, not duplicated', async () => {
   assert.equal(pagePayloadCeiling(-5), 64_000, 'a nonsense budget falls back too')
 })
 
+await check('preview-hierarchy: the tree equals what the same turn would inject', async () => {
+  // The point of the preview is that it is the lane, not a copy of it. This runs
+  // a real lane turn with the same settings and compiles the payload itself; the
+  // two trees must be byte-identical.
+  const { buildPreview } = await import('../lib/retrieval/preview.js')
+  const { hierarchyView, classifyQueryGrain } = await import('../lib/retrieval/hierarchy.js')
+  const { estimateTokens } = await import('../lib/tokens.js')
+  writeConfig({ autoInject: 'pages' })
+  invalidatePagesCache()
+  const handler = (entry, send) => {
+    if (entry.method === 'POST' && entry.path === bankPath('/memories/recall')) return send(200, { results: FACT_RESULTS })
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/search')) {
+      return send(200, { results: [{ id: 'p1', name: 'KV Cache', path: 'inference/kv', content: 'Pitfall: a per-request timeout does not bound the whole read.' }] })
+    }
+    send(404, { detail: 'Not Found' })
+  }
+  const settings = settingsFor({}, { HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'hierarchy' })
+  // The fixture's text is English, so the question has to share words with it or
+  // the compiler declines and there is no tree to compare.
+  const query = 'which per-request timeout bound the whole read'
+
+  setHandler(handler)
+  const preview = await buildPreview({ query, cwd: scratch, settings })
+
+  setHandler(handler)
+  const laneText = await runLane(settings, { promptText: query, cwd: scratch })
+  const expected = hierarchyView({
+    text: laneText,
+    contextText: query,
+    grain: classifyQueryGrain(query),
+    budget: preview.budget,
+    count: estimateTokens,
+  })
+  assert.ok(expected, 'the lane copy compiles')
+  assert.ok(preview.view, 'the preview compiles')
+  assert.equal(preview.view.text, expected.text, 'the preview tree is the turn\'s tree')
+  assert.equal(preview.view.tokens, expected.tokens, 'and it costs the same tokens')
+})
+
 await check('preview-hierarchy: the shared builder reads the lane and leaves no journal row', async () => {
   writeConfig({ autoInject: 'pages', pageSearchLimit: 7, recallOptions: { max_tokens: 777 } })
   invalidatePagesCache()

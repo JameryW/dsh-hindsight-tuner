@@ -428,6 +428,7 @@ changing the memory backend.
 | 0.167 | initiative pages cannot be given a body, and the README says so | the daemon's `PATCH /pages/nodes/{node_id}` accepts name/parent/source_query/tags/max_tokens only; the body is generated when the capture is processed, and the marker memory carries the summary meanwhile |
 | 0.168 | the preview resolves the lane's plan inputs from the profile | `recallOptions.max_tokens` and `pageSearchLimit` come from the shared profile like the lane reads them, so the reported plan cannot describe a read the lane never made |
 | 0.169 | the preview labels where its ceiling comes from | the plugin's own `maxInjectTokens` is not readable from a tool, so the source reads `schema default or env` instead of implying the configured value |
+| 0.170 | the preview tree is asserted byte-identical to the turn's tree | a real lane turn with the same settings is compiled independently and compared against `buildPreview`; two drifts (cwd and the plan inputs) were found this way |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1617,6 +1618,12 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.170 pins the preview's central claim. A real lane turn is run with the same
+settings and its payload compiled independently; the tree must equal
+`buildPreview`'s byte for byte, and cost the same tokens. Writing the check found
+two ways the two could differ — the helper's default working directory and the
+plan inputs — which is exactly the class of drift this guard exists for.
 
 v0.169 labels the preview's ceiling. `maxInjectTokens` lives in the plugin's
 settings, which a script or command cannot read, so the number it prints is the

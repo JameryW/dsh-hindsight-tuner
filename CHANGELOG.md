@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.170.0
+
+- **The preview tree is asserted byte-identical to the turn's tree**
+  (`test/retrieval.mjs`): a real lane turn runs with the same settings, its
+  payload is compiled independently, and the tree must match `buildPreview` byte
+  for byte and cost the same tokens. Writing the check found two ways the two
+  could differ — the helper's default working directory and the plan inputs.
+  The client chip is `v0.170.0`.
+
 ## 0.169.0
 
 - **The preview labels where its ceiling comes from**
