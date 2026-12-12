@@ -439,6 +439,7 @@ changing the memory backend.
 | 0.178 | a preference-only payload is not a declined compile | when the lane returns only the cross-project block the preview says so, rather than blaming the compiler for a payload it never saw |
 | 0.179 | the preview has an npm script, and the tarball is checked | `npm run preview -- --query …`; `npm pack --dry-run` lists 145 files (1.1 MB) including the script and `lib/retrieval/preview.js`, with no node_modules |
 | 0.180 | absolute-weight evidence ranking was tried and rejected | on the five-question probe it scored 0/1/0 at 800/1,400/2,400 against the baseline's 0/1/1, so it was reverted rather than kept as a plausible knob |
+| 0.181 | the eval docs say to probe the agent before a run | `claude -p "Reply with exactly: PROBE-OK"` (or the chosen `--agent-command`); an unauthenticated CLI records a model failure in every row |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1628,6 +1629,12 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.181 adds the probe the eval docs were missing. This machine has `claude`,
+`codex` and `opencode` installed, and `claude -p` answered a one-line probe; but
+the harness records an unauthenticated or misconfigured CLI as a model failure in
+every row, so a full matrix can look like a regression when nothing was measured.
+The README now says to check the agent first.
 
 v0.180 records a rejected change. Evidence admission ranks lines by a
 length-normalised lexical score, and the earlier probe suggested it drops a

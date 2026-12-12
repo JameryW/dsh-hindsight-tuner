@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.181.0
+
+- **The eval docs say to probe the agent before a run** (`eval/README.md`): an
+  unauthenticated or misconfigured CLI fails per invocation and the harness
+  records that as a model failure in every row, so a full matrix can look like a
+  regression when nothing was measured. One `claude -p` probe line is shown. The
+  client chip is `v0.181.0`.
+
 ## 0.180.0
 
 - **Absolute-weight evidence ranking was tried and rejected** (`eval/README.md`):

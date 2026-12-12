@@ -136,6 +136,16 @@ node eval/ab.mjs --tasks /tmp/eval-fixtures/tasks.json --arms A3,A0 --primary A3
   --agent-preset deepseek --report /tmp/eval-fixtures/report.json
 ```
 
+Before a real run, check that the agent answers at all:
+
+```sh
+claude -p "Reply with exactly: PROBE-OK" --output-format text   # or your --agent-command
+```
+
+An unauthenticated or misconfigured CLI fails per invocation, and the harness
+records that as a model failure in every row — a full matrix can look like a
+catastrophic regression when nothing was measured.
+
 This pack is **not** the frozen screening/confirmation protocol set and its
 results are **not gate evidence**: categories are represented once, there are no
 preregistered statistics, and A3 still needs a prepared bank/pages and real
