@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.158.0
+
+- **The preview reads the bank the way the lane does**
+  (`scripts/preview-hierarchy.mjs`): it had hard-coded a search limit of five,
+  skipped a page the daemon would not return, and never ran
+  `retainExpandedPages`, so it could show an expanded neighbour the turn would
+  have dropped for a version or acl mismatch. All three now mirror the lane and
+  the configured `pageSearchLimit` feeds the plan. The client chip is
+  `v0.158.0`.
+
 ## 0.157.0
 
 - **The payload ceiling is one function, not two expressions**

@@ -14,7 +14,7 @@
  *
  * Local-only. Refuses a non-loopback API URL, like the rest of the plugin.
  */
-import { hierarchyView, composeHierarchySections, expandPageHits, fuseHierarchyChannels, indexPageTree, planHierarchyRetrieval } from '../lib/retrieval/hierarchy.js'
+import { hierarchyView, composeHierarchySections, expandPageHits, fuseHierarchyChannels, indexPageTree, planHierarchyRetrieval, retainExpandedPages } from '../lib/retrieval/hierarchy.js'
 import { listPages, readPage, recallMemories, searchPages } from '../lib/http-client.js'
 import { isLoopbackUrl } from '../lib/local-api.js'
 import { pagePayloadCeiling, resolveRuntimeTarget } from '../lib/memory-lane.js'
@@ -109,7 +109,7 @@ async function readBank(target, query, grain, plan) {
     bankId: target.resolution.bank,
     timeoutMs: Number(target.effective.injectTimeoutMs ?? 7000) || 7000,
   }
-  const pages = []
+  let pages = []
   let bullets = 0
   let attached = 0
   let unattached = 0
@@ -118,31 +118,58 @@ async function readBank(target, query, grain, plan) {
   let recallText = null
   for (const channel of plan.channels) {
     if (channel === 'pages') {
-      const search = await searchPages({ ...auth, query, limit: 5 })
+      const search = await searchPages({ ...auth, query, limit: plan.pageLimit })
       if (!search.ok) continue
       const tree = await listPages({ ...auth, useCache: false })
       if (!tree.ok) continue
       const indexed = indexPageTree(tree.roots)
       const byId = new Map(indexed.map((page) => [page.id, page]))
-      const hits = search.results ?? []
+      const parentIds = new Map(indexed.map((page) => [page.id, page.parentId]))
+      const hits = (search.results ?? []).slice(0, plan.pageLimit)
       const expansion = expandPageHits({ pages: indexed, hitIds: hits.map((hit) => hit.id), grain })
-      const items = []
-      for (const id of expansion.order) {
-        const page = await readPage({ ...auth, pageId: id })
-        if (!page.ok || !page.content.trim()) continue
-        items.push({
-          id: page.id,
-          title: page.name || id,
-          path: byId.get(id)?.path ?? '',
-          stale: byId.get(id)?.stale === true,
-          hit: expansion.seeds.includes(id),
-          body: page.content,
+      // Mirror the lane: search hits and expanded neighbours are hydrated the
+      // same way, a page that cannot be read falls back to its snippet, and an
+      // expansion that does not share the hit's version/acl is dropped.
+      const candidates = hits.map((hit) => ({
+        id: hit.id,
+        title: hit.name || hit.path || hit.id,
+        path: byId.get(hit.id)?.path ?? String(hit.path ?? ''),
+        snippet: hit.snippet ?? '',
+        body: '',
+        hit: hit.listed !== true,
+        stale: byId.get(hit.id)?.stale === true,
+      }))
+      for (const id of expansion.expanded) {
+        const known = byId.get(id)
+        candidates.push({
+          id,
+          title: known?.name || id,
+          path: known?.path || '',
+          snippet: known?.description || '',
+          body: '',
+          expanded: true,
+          stale: known?.stale === true,
         })
       }
+      const hydrated = await Promise.all(candidates.map(async (candidate) => {
+        if (candidate.body && candidate.body.trim()) return candidate
+        const page = await readPage({ ...auth, pageId: candidate.id })
+        if (page.ok && page.content.trim()) return { ...candidate, body: page.content.trim() }
+        const snippet = String(candidate.snippet ?? '').trim()
+        return snippet ? { ...candidate, body: snippet } : null
+      }))
+      const items = retainExpandedPages(hydrated.filter(Boolean), parentIds).map((item) => ({
+        id: item.id,
+        title: item.title,
+        path: item.path,
+        stale: item.stale === true,
+        hit: item.hit === true,
+        body: item.body,
+      }))
       pagesText = items.length > 0
         ? composeHierarchySections(items, pagePayloadCeiling(plan.recallBudget)).join('\n\n')
         : null
-      pages.splice(0, pages.length, ...items)
+      pages = items
     } else {
       const recall = await recallMemories({ ...auth, query, maxTokens: plan.recallBudget, budget: 'low' })
       if (!recall.ok) continue
@@ -185,7 +212,11 @@ async function main(argv = process.argv.slice(2)) {
     process.stderr.write('preview: Hindsight is disabled for this directory\n')
     return 2
   }
-  const plan = planHierarchyRetrieval({ promptText: args.query, grain: args.grain })
+  const plan = planHierarchyRetrieval({
+    promptText: args.query,
+    grain: args.grain,
+    pageLimit: target.effective.pageSearchLimit ?? 5,
+  })
   const grain = plan.grain
   const read = await readBank(target, args.query, grain, plan)
   const view = read.text

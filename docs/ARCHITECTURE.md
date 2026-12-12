@@ -416,6 +416,7 @@ changing the memory backend.
 | 0.155 | the preview is documented | README's development list and `docs/UPGRADE.md`'s quick verify both name it, with the two command shapes |
 | 0.156 | the preview's loopback guard is tested | a child process with a public `apiUrl` in its config exits 2 and names both the refusal and the URL, before any read |
 | 0.157 | the payload ceiling is one function, not two expressions | `pagePayloadCeiling` is exported by the lane and used by the preview, so the bound cannot drift; the preview now composes with the lane's real ceiling instead of 200k |
+| 0.158 | the preview reads the bank the way the lane does | configured `pageSearchLimit`, snippet fallback for an unreadable page, and `retainExpandedPages` version/acl gating are mirrored, so a preview cannot show content the turn would drop |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1605,6 +1606,14 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.158 makes the preview read the bank exactly as the lane does. It had hard-coded
+a search limit of five, skipped a page the daemon would not return, and never ran
+`retainExpandedPages` — so it could show an expanded neighbour the turn would
+have dropped for a version or acl mismatch. All three now mirror the lane, and the
+configured `pageSearchLimit` feeds the plan. Real runs still agree with the lane's
+numbers (fact: 19 bullets, 19 attached, 2,383 of 2,400 tokens; summary at 800:
+leaf recall halved to 1,000, 767 of 800 tokens).
 
 v0.157 shares the payload ceiling. The lane computed it inline and the preview
 hard-coded 200,000 characters, so a preview could compose a payload the lane
