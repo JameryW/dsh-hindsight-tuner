@@ -1468,6 +1468,16 @@ await check('eval needle set: arguments, profiles and hidden checks are generate
   assert.equal(existsSync(join(out, 'memories', `${task.id}.json`)), true, 'the profile is a memory document outside the checkout')
   assert.equal(existsSync(join(out, task.id, '.git')), true, 'the fixture is a git checkout so arms get worktrees')
   const memories = JSON.parse(readFileSync(join(out, 'memories', `${task.id}.json`), 'utf8'))
+  // The bulk-page variant makes the page bigger than one turn's budget so the
+  // compiler has to choose; its docs still carry no deployment values.
+  const bulkOut = mkdtempSync(join(tmpdir(), 'needle-bulk-'))
+  const bulkRun = spawnSync(process.execPath, ['eval/make-needle-set.mjs', '--out', bulkOut, '--count', '1', '--bulk-docs', '3'], { cwd: ROOT, encoding: 'utf8' })
+  assert.equal(bulkRun.status, 0, bulkRun.stderr)
+  const bulkTask = JSON.parse(readFileSync(join(bulkOut, 'tasks.json'), 'utf8')).tasks[0]
+  assert.equal(existsSync(join(bulkOut, bulkTask.id, 'docs', 'ops-0.md')), true, 'bulk docs exist')
+  assert.equal(existsSync(join(bulkOut, bulkTask.id, 'memories.json')), false, 'bulk repo still has no profile file')
+  const bulkPage = JSON.parse(readFileSync(join(bulkOut, 'pages', `${bulkTask.id}.json`), 'utf8'))
+  assert.match(bulkPage.source_query, /long operations guide/, 'the page is asked to cover every section')
   assert.equal(memories.filter((entry) => entry.role === 'needle').length, 1)
   assert.ok(memories.filter((entry) => entry.role === 'distractor').length >= 2, 'distractor profiles exist')
   // The checker must fail on the untouched repo and pass once the values are applied.

@@ -31,7 +31,7 @@ const DISTRACTORS = [
 ]
 
 export function parseArgs(argv = []) {
-  const args = { out: '', count: DEFAULT_COUNT, distractors: 0, prefix: 's-needle-profile' }
+  const args = { out: '', count: DEFAULT_COUNT, distractors: 0, bulkDocs: 0, prefix: 's-needle-profile' }
   for (let index = 0; index < argv.length; index += 1) {
     const raw = String(argv[index])
     if (raw === '--out') {
@@ -54,6 +54,14 @@ export function parseArgs(argv = []) {
       const value = raw.slice('--prefix='.length)
       if (!/^[a-z0-9][a-z0-9-]{1,40}$/.test(value)) throw new Error('--prefix must be lowercase alphanumeric with dashes')
       args.prefix = value
+    } else if (raw === '--bulk-docs') {
+      const value = Number(argv[++index])
+      if (!Number.isInteger(value) || value < 0 || value > 200) throw new Error('--bulk-docs must be 0..200')
+      args.bulkDocs = value
+    } else if (raw.startsWith('--bulk-docs=')) {
+      const value = Number(raw.slice('--bulk-docs='.length))
+      if (!Number.isInteger(value) || value < 0 || value > 200) throw new Error('--bulk-docs must be 0..200')
+      args.bulkDocs = value
     } else if (raw === '--distractors') {
       const value = Number(argv[++index])
       if (!Number.isInteger(value) || value < 0 || value > 200) throw new Error('--distractors must be 0..200')
@@ -182,11 +190,26 @@ async function main(argv = process.argv.slice(2)) {
     writeFileSync(join(out, 'memories', `${id}.json`), `${JSON.stringify(memoryDocs(profile, index, args.distractors), null, 2)}\n`)
     // A page built from the repository files only (source:fixture-files): it must
     // NOT contain the deployment profile, which is tagged source:fixture-profile.
+    // Bulk documentation: the page built from these files is bigger than one
+    // turn's inject budget, so the compiler has to choose what survives. None of
+    // it contains the deployment values.
+    if (args.bulkDocs > 0) {
+      mkdirSync(join(repo, 'docs'), { recursive: true })
+      for (let doc = 0; doc < args.bulkDocs; doc += 1) {
+        const lines = [`# Operations section ${doc}`, '']
+        for (let paragraph = 0; paragraph < 6; paragraph += 1) {
+          lines.push(`Section ${doc}.${paragraph}: the service keeps a bounded worker queue, retries transient writes, records structured logs and drains the queue before shutdown. This paragraph exists to make the operations guide long enough that injecting all of it would exceed the turn budget.`, '')
+        }
+        writeFileSync(join(repo, 'docs', `ops-${doc}.md`), `${lines.join('\n')}\n`)
+      }
+    }
     rmSync(join(repo, 'memories.json'), { force: true })
     rmSync(join(repo, 'page.json'), { force: true })
     writeFileSync(join(out, 'pages', `${id}.json`), `${JSON.stringify({
       name: `service-${index} overview`,
-      source_query: `Summarize the tiny service repository service-${index}: its module structure, configuration file and purpose.`,
+      source_query: args.bulkDocs > 0
+        ? `Write a long operations guide for service-${index}: cover every docs/ops-*.md section, the module structure and the configuration file. Include one short section titled 'Deployment profile' that states the service's deployment values exactly as recorded in project memory, and keep the rest of the guide verbose.`
+        : `Summarize the tiny service repository service-${index}: its module structure, configuration file and purpose.`,
       tags: ['source:fixture-files'],
     }, null, 2)}\n`)
     // A git checkout is what lets the harness give each arm its own worktree; a

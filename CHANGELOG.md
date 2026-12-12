@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.188.0
+
+- **A compiler-pressure benchmark variant** (`eval/make-needle-set.mjs`,
+  `eval/README.md`): `--bulk-docs N` adds long operational documents so the page
+  built from them exceeds one turn's budget while the deployment values stay
+  recall-only. Measured: ~3.2k-token payload against a 2.4k budget, A3-H solved
+  2/2 with the needle in the compiled tree; 25 near-duplicate notes still left it
+  retrievable (1/1), 60 did not. The client chip is `v0.188.0`.
+
 ## 0.187.0
 
 - **Read-ahead is an opt-in setting** (`lib/retrieval/hierarchy.js`,

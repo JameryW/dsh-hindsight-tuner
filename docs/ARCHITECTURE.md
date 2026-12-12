@@ -446,6 +446,7 @@ changing the memory backend.
 | 0.185 | a sensitive needle set is generated, seeded and piloted | hidden checkers outside the checkout, deployment profiles only in memory plus distractors; 3-task pilot passes 3/3 both arms with A3-H 3,577 vs A3-T 8,715 tokens, and the set currently separates memory from no memory rather than hierarchy from truncation |
 | 0.186 | the needle set is made leak-proof and starts discriminating | profiles live outside the checkout and are deleted after seeding, checkers store a hash, and fixtures are git checkouts so arms get worktrees; 3-task pilot: A3-H 3/3 at 23,879 tokens, A3-T 0/3 after 203,281 |
 | 0.187 | read-ahead is an opt-in setting and a recorded null result | `hierarchyReadAhead` lets a fact question read up to twice its recall budget (cap 4,000) before compiling; on a 60-distractor set A3-H and A3-HR both solved 1/3, because the local retriever stops ranking the profile into the read — the bottleneck is retrieval, not the compiler |
+| 0.188 | a compiler-pressure variant exists and its window is measured | `--bulk-docs` makes the page exceed the turn budget while the needle stays in recall; A3-H solved 2/2 with the needle in the compiled tree, 25 distractors still retrieved it, 60 did not |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1635,6 +1636,14 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.188 builds the compiler-pressure variant. `--bulk-docs N` adds long
+operational documents so the page built from them exceeds one turn's budget while
+the deployment values remain a recall-only fact. On this machine the payload was
+about 3.2k tokens against 2.4k and A3-H solved both tasks with the needle present
+in the compiled tree; 25 near-duplicate profile notes still left the needle
+retrievable (1/1, 37 evidence candidates), while 60 made the retriever drop it.
+The benchmark now has both ends of the usable pressure window pinned.
 
 v0.187 adds the read-ahead knob and records why it did not help. `hierarchyReadAhead`
 lets a fact question request up to twice its recall budget (capped at 4,000

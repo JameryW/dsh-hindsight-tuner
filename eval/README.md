@@ -225,6 +225,23 @@ the right section.
 `HINDSIGHT_EVAL_DEBUG_DIR` makes the wrapper dump the exact governed block and the
 resolved agent config per run, which is how the leaks above were found.
 
+### Compiler-pressure variant (`--bulk-docs`)
+
+`--bulk-docs N` writes `N` long operational documents into the checkout and asks
+the page to cover all of them, so the page-sized payload exceeds one turn's
+budget while the deployment values still live only in the (deleted) profile
+document. That is the shape a compiler benchmark needs: retrieval delivers both
+the needle as recall evidence and a page too big to inject whole.
+
+Measured on this machine (two tasks, 30 bulk docs, no extra distractors): the
+payload was ~3.2k tokens against a 2.4k budget, and A3-H solved 2/2 at 24,019
+tokens, with the needle present in the compiled tree. Adding 25 near-duplicate
+profile notes kept the needle retrievable — 1/1 solved at 22,963 tokens, ~10k
+characters of payload, 37 evidence candidates — while 60 such notes made the
+retriever drop it altogether (see the section below). The usable pressure window
+is therefore between "the needle still surfaces" and "the retriever gives up";
+both ends are worth pinning for any evidence-admission change.
+
 ### When the retriever, not the compiler, is the bottleneck
 
 `make-needle-set.mjs --distractors N` adds near-duplicate operational notes that
