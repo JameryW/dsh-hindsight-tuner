@@ -394,6 +394,7 @@ changing the memory backend.
 | 0.133 | a missing bank degrades to no injection | every read 404s, the plan is still journaled, nothing is delivered, nothing throws, and no injection row is written |
 | 0.134 | a stale flag is parsed, not coerced | `staleFlag` accepts booleans, `1` and the strings `true`/`yes`/`是`, so a server that sends `"false"` no longer marks every page stale; the tree index uses the same parser |
 | 0.135 | a CRLF page body renders the same tree | headings, `证据：` and the summary parse with Windows line endings and no carriage return reaches the model |
+| 0.136 | selection is bounded on a pathological payload | `MAX_CANDIDATE_NODES` caps the greedy scan at 256 nodes ranked by the zero-redundancy joint; 4,801 nodes went from 117 s to 1.4 s and the test suite from 20 s to 2.4 s |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1583,6 +1584,17 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.136 bounds the greedy selection. Scoring is linear but selection is not:
+every round rescans candidates and every candidate measures its redundancy
+against everything already selected, so a body with 4,801 blocks took 117
+seconds to compile. Inside a turn with a seven-second read deadline that is a
+hang, not slowness. The scan is now capped at `MAX_CANDIDATE_NODES` (256),
+ranked by the same joint score with zero redundancy — an upper bound on what a
+node can reach — and a payload below the cap is scanned in full, so ordinary
+turns are untouched. The worst case measured 1.4 s afterwards, and the
+suite-wide effect was incidental: the 1,080-block governor fixture had been
+paying the same cost, so `test/hierarchy-view.mjs` went from 20 s to 2.4 s.
 
 v0.135 pins CRLF bodies. A Windows checkout produces `\r\n` markdown, and the
 composer passes the body through without normalising it: headings, the

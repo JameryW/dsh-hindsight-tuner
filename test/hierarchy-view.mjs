@@ -897,6 +897,25 @@ check('a merged line survives parentheses inside its groups', () => {
   }
 })
 
+check('a pathological payload stays inside the read deadline', () => {
+  // Selection is not linear: each round rescans candidates and each candidate
+  // measures redundancy against everything selected. A 4,801-node body took 117
+  // seconds before the candidate ceiling existed, which is fatal inside a turn
+  // with a seven-second read deadline. This is a blow-up guard, not a benchmark:
+  // the bound is deliberately loose so a slow machine does not fail it.
+  const paragraphs = []
+  for (let index = 0; index < 2000; index += 1) {
+    paragraphs.push(`### 段 ${index}`, '', `迁移需要传输块表，第 ${index} 段补充说明，附带足够长的填充文字。`, '')
+  }
+  const text = ['## Big (pageId: p1)', '', ...paragraphs].join('\n')
+  const startedAt = Date.now()
+  const view = hierarchyView({ text, contextText: '迁移需要传输哪些数据', budget: 2400, count: estimateTokens })
+  const elapsed = Date.now() - startedAt
+  assert.ok(view, 'the payload still renders')
+  assert.ok(view.tokens <= 2400, `the ceiling holds (got ${view.tokens})`)
+  assert.ok(elapsed < 10_000, `the view stays bounded (took ${elapsed}ms)`)
+})
+
 check('random payloads never break the ceiling or leak a marker', () => {
   // Real page bodies are not written for a compiler: they carry stray markers,
   // half-open parentheses, fenced blocks and very long paragraphs. This walks a

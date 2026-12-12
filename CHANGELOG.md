@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.136.0
+
+- **Greedy selection is bounded on a pathological payload**
+  (`lib/retrieval/hierarchy.js`, `test/hierarchy-view.mjs`): scoring is linear
+  but selection is not — every round rescans candidates and every candidate
+  measures redundancy against everything already selected, so a body with 4,801
+  blocks took 117 seconds to compile, which is a hang inside a seven-second read
+  deadline. The scan is capped at `MAX_CANDIDATE_NODES` (256), ranked by the same
+  joint score with zero redundancy. A payload below the cap is scanned in full,
+  so ordinary turns are untouched. Worst case measured 1.4 s afterwards; the
+  1,080-block governor fixture had been paying the same cost, so
+  `test/hierarchy-view.mjs` dropped from 20 s to 2.4 s. The client chip is
+  `v0.136.0`.
+
 ## 0.135.0
 
 - **A CRLF page body renders the same tree** (`test/hierarchy-view.mjs`): a
