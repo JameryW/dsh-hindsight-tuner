@@ -1449,6 +1449,59 @@ await checkAsync('the internal hit marker never reaches the model', async () => 
   }
 })
 
+await checkAsync('a later, overlapping turn compiles under the light tier', async () => {
+  // The A3-H arm runs the adaptive tiers, so the view is not always compiled at
+  // 2400. A repeat recall drops to the light ceiling and the tree has to fit
+  // there; the first turn of a session always takes the deep ceiling.
+  const stats = makeStats()
+  const governor = createGovernor({
+    maxInjectTokens: 2400,
+    budgetPolicy: 'adaptive',
+    budgetTiers: { light: 800, normal: 1400, deep: 2400 },
+    repeatPolicy: 'inject',
+    repeatThreshold: 0.99,
+    verifyReminder: false,
+    viewPolicy: 'hierarchy',
+    viewContextMessages: 8,
+    sourceKind: 'plugin:hindsight',
+    decisionTrace: false,
+  }, stats, METER, {})
+  const blocks = []
+  for (let index = 0; index < 60; index += 1) {
+    blocks.push(`### 段 ${index}`, '', `迁移需要传输块表，第 ${index} 段补充说明。`, '')
+  }
+  const recall = ['## P (pageId: p1)', '', ...blocks].join('\n')
+  const ask = async (turn) => {
+    const decision = await governor.onPreStep(
+      { agent: { session: { header: { id: 'tier-gov', cwd: scratch } } } },
+      async () => ({
+        kind: 'enter',
+        messages: [
+          { id: `tier-${turn}-u`, role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '迁移需要传输哪些数据' }] },
+          { id: `tier-${turn}-r`, role: 'user', source: { kind: 'plugin:hindsight', form: 'recall' }, content: [{ type: 'text', text: recall }] },
+        ],
+      }),
+    )
+    const message = decision.messages.find((entry) => entry?.source?.kind === 'plugin:hindsight')
+    return Array.isArray(message?.content)
+      ? (message.content.find((block) => block?.type === 'text')?.text ?? '')
+      : String(message?.content ?? '')
+  }
+  try {
+    const first = await ask(1)
+    assert.equal(stats.tiers.deep, 1, 'the first recall of a session takes the deep ceiling')
+    assert.ok(estimateTokens(first) <= 2400, 'the first turn stays inside the deep ceiling')
+    assert.equal(stats.viewTurns, 0, 'the first turn fits, so nothing is compiled')
+    const second = await ask(2)
+    assert.equal(stats.tiers.light, 1, 'a repeated recall drops to the light ceiling')
+    assert.equal(stats.viewTurns, 1, 'the view runs at that ceiling')
+    assert.ok(estimateTokens(second) <= 800, `the tree fits the light ceiling (got ${estimateTokens(second)})`)
+    assert.match(second, /^(主题|子主题)：/m)
+  } finally {
+    governor.dispose()
+  }
+})
+
 await checkAsync('a hierarchy view keeps the envelope framing intact', async () => {
   const { GLOBAL_PREF_OPEN, GLOBAL_PREF_CLOSE, MEMORY_ENVELOPE_CLOSE, VERIFY_REMINDER } = await import('../lib/envelope.js')
   const recall = [

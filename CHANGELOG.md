@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.137.0
+
+- **The adaptive tiers are tested with the view** (`test/hierarchy-view.mjs`):
+  `A3-H` keeps `budgetPolicy: adaptive` with 800/1400/2400, so the view is not
+  always compiled at 2400. The first recall of a session takes the deep ceiling
+  and fits without compiling; a repeated recall drops to the light tier and the
+  compiled tree has to fit 800 tokens. The check drives both turns on one
+  governor and asserts the tier, the view count and the delivered size. The
+  client chip is `v0.137.0`.
+
 ## 0.136.0
 
 - **Greedy selection is bounded on a pathological payload**

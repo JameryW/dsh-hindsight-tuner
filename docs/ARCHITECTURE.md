@@ -395,6 +395,7 @@ changing the memory backend.
 | 0.134 | a stale flag is parsed, not coerced | `staleFlag` accepts booleans, `1` and the strings `true`/`yes`/`是`, so a server that sends `"false"` no longer marks every page stale; the tree index uses the same parser |
 | 0.135 | a CRLF page body renders the same tree | headings, `证据：` and the summary parse with Windows line endings and no carriage return reaches the model |
 | 0.136 | selection is bounded on a pathological payload | `MAX_CANDIDATE_NODES` caps the greedy scan at 256 nodes ranked by the zero-redundancy joint; 4,801 nodes went from 117 s to 1.4 s and the test suite from 20 s to 2.4 s |
+| 0.137 | the adaptive tiers are tested with the view | the first recall of a session takes the deep ceiling and is not compiled; a repeated recall drops to the light ceiling and the tree has to fit 800 tokens |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1584,6 +1585,13 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.137 pins the tier interaction the candidate arm actually runs. `A3-H` keeps
+`budgetPolicy: adaptive` with 800/1400/2400, so the view is not always compiled
+at 2400: the first recall of a session takes the deep ceiling, and a repeated
+recall drops to the light one. The check drives two turns on one governor and
+asserts the first fits without compiling and the second compiles a tree inside
+800 tokens.
 
 v0.136 bounds the greedy selection. Scoring is linear but selection is not:
 every round rescans candidates and every candidate measures its redundancy
