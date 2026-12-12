@@ -319,7 +319,26 @@ withTempRepo((dir) => {
     new RegExp(`^\\| ${pkg.version.split('.').slice(0, 2).join('\\.')} \\|`, 'm').test(architecture),
     `docs/ARCHITECTURE.md has a roadmap row for ${pkg.version}`,
   )
-  ok('the shipped version is in CHANGELOG.md and the ARCHITECTURE roadmap')
+  // The roadmap is the release index: oldest first, one row per version.
+  const roadmapVersions = [...architecture.matchAll(/^\| (\d+\.\d+) \|/gm)].map((match) => match[1])
+  assert.ok(roadmapVersions.length > 20, `the roadmap lists releases (got ${roadmapVersions.length})`)
+  assert.equal(
+    new Set(roadmapVersions).size,
+    roadmapVersions.length,
+    'no version appears twice in the roadmap',
+  )
+  // Compare major/minor as integers: `0.100` is the hundredth minor, not 0.1.
+  const order = (value) => value.split('.').map((part) => Number(part))
+  for (let index = 1; index < roadmapVersions.length; index += 1) {
+    const [prevMajor, prevMinor] = order(roadmapVersions[index - 1])
+    const [major, minor] = order(roadmapVersions[index])
+    const ascending = prevMajor < major || (prevMajor === major && prevMinor <= minor)
+    assert.ok(
+      ascending,
+      `the roadmap is ordered: ${roadmapVersions[index - 1]} then ${roadmapVersions[index]}`,
+    )
+  }
+  ok('the shipped version is in CHANGELOG.md and the ARCHITECTURE roadmap, and the roadmap is ordered')
 }
 
 // The committed README passes the CLI unchanged, and bad arguments are a usage

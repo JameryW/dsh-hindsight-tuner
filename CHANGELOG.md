@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.148.0
+
+- **The roadmap is asserted to be an ordered index** (`test/config-docs.mjs`):
+  the architecture table is oldest-first with one row per release, and a
+  mis-sorted or duplicated row would quietly break the only place that lists
+  every version next to its rationale. `config-docs` checks no duplicate and
+  ascending order, comparing major and minor as integers because `0.100` is the
+  hundredth minor and a plain numeric compare reads it as 0.1. The client chip
+  is `v0.148.0`.
+
 ## 0.147.0
 
 - **Every documented constant has a reader** (`test/hierarchy-view.mjs`): a scan

@@ -406,6 +406,7 @@ changing the memory backend.
 | 0.145 | the README index points at the opt-in compilers and routers | one paragraph names `utility`, `hierarchy`, `adaptive` and the hierarchy retrieval policy so a reader can find them from the governor section |
 | 0.146 | the gates CLI is tested for the exploratory-arm report | `--json` carries `exploratoryArms` and the text mode names the arm; the extra arm does not change the gate result |
 | 0.147 | every documented constant has a reader | `MAX_CANDIDATE_NODES`, `CHILD_SUPPORT_MIN_COUNT` and `COMPONENT_KEYS` join the pinned set; a scan found no leftover debug code, no removed-symbol references and no unread export outside `linkNodes` |
+| 0.148 | the roadmap is asserted to be one ordered row per release | `config-docs` checks no duplicate and ascending major/minor; the comparison is by integer parts, because `0.100` is the hundredth minor and not 0.1 |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1595,6 +1596,12 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.148 asserts the roadmap is an index. The table is oldest-first with one row
+per release; a mis-sorted or duplicated row would quietly break the only place
+that lists every version next to its rationale. `config-docs` now checks both,
+comparing major and minor as integers — `0.100` is the hundredth minor, and a
+plain numeric compare reads it as 0.1.
 
 v0.147 finishes the constants sweep. A scan of the library found no
 `console.log`, no `debugger`, no TODO and no reference to code that was removed

@@ -3708,7 +3708,7 @@ try {
 
 // --- package contract -------------------------------------------------------
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-assert.equal(pkg.version, '0.147.0', 'version matches this release')
+assert.equal(pkg.version, '0.148.0', 'version matches this release')
 assert.ok(pkg.engines?.node?.includes('>=22'), 'declares a Node floor the tests can rely on')
 assert.equal(pkg.license, 'MIT')
 assert.ok(pkg.files.includes('docs'), 'docs ship with the bundle')
@@ -3730,7 +3730,7 @@ assert.ok(!uiBundle.includes('MEMORY INSIGHTS'), 'the header has no English kick
 assert.ok(!uiBundle.includes('ht-eyebrow'), 'the header is a single title row')
 assert.ok(uiBundle.includes('记忆系统总览'), 'left overview has the explicit overview title')
 assert.ok(uiBundle.includes('搜索会话'), 'left overview can search the session board')
-assert.ok(uiBundle.includes("const UI_VERSION = '0.147.0'"), 'left overview exposes the client version chip')
+assert.ok(uiBundle.includes("const UI_VERSION = '0.148.0'"), 'left overview exposes the client version chip')
 assert.ok(uiBundle.includes('.ht-heat-board .ht-heat-cell { width: 26px; height: auto; min-height: 26px; }'), 'activity cells keep a 26px width and can grow taller')
 assert.ok(uiBundle.includes('repeat(${columns.length}, 26px)'), 'activity cells do not grow with the page width')
 assert.ok(uiBundle.includes('.ht-left-heat > :first-child .ht-heat-board { flex: 1; grid-template-rows: auto repeat(7, minmax(26px, 1fr)); }'), 'the activity grid fills the space beside the composition cards')
