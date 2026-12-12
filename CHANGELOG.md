@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.146.0
+
+- **The gates CLI report is tested for an exploratory arm**
+  (`eval/gates.selftest.mjs`): the unit check covered `ungatedArms` alone. A
+  report carrying `A3-H` now runs through `eval/gates.mjs`: the gate result is
+  unchanged, `--json` carries `exploratoryArms: ['A3-H']`, and the text output
+  says the arm was reported, not gated. The client chip is `v0.146.0`.
+
 ## 0.145.0
 
 - **The README index points at the opt-in compilers** (`README.md`): the

@@ -888,6 +888,21 @@ function cliChecks(fixtures, tempRoot) {
   equal(happyPayload.reasons.length, 0, 'promote has no reasons')
   equal(happyPayload.options.midrThreshold, DEFAULT_GATE_OPTIONS.midrThreshold, 'JSON echoes resolved options')
 
+  equal(Array.isArray(happyPayload.exploratoryArms), true, 'JSON carries the exploratory arm list')
+  equal(happyPayload.exploratoryArms.length, 0, 'a report of the gate matrix has no exploratory arms')
+
+  // A report carrying an arm the matrix does not judge must say so.
+  const withCandidate = writeJsonReport(directory, 'p2-exploratory.json', {
+    ...fixtures.p2Happy,
+    arms: [...fixtures.p2Happy.arms, { arm: 'A3-H' }],
+  })
+  const candidateJson = runCli(['--p2', withCandidate, '--baseline-report', files.p1Happy, '--json'])
+  equal(candidateJson.status, 0, 'the extra arm does not change the gate result')
+  deepEqual(parseCliJson(candidateJson, 'exploratory arm').exploratoryArms, ['A3-H'], 'the arm is named in JSON')
+  const candidateText = runCli(['--p2', withCandidate, '--baseline-report', files.p1Happy])
+  includes(candidateText.stdout, 'exploratory arms outside the gate matrix: A3-H', 'the text report names it too')
+  includes(candidateText.stdout, 'reported, not gated', 'and says it was not judged')
+
   const happyText = runCli(['--p1', files.p1Happy, '--p2', files.p2Happy, '--baseline-report', files.p1Happy])
   equal(happyText.status, 0, 'text happy path exits 0')
   includes(happyText.stdout, 'PASS', 'text report has check marks')

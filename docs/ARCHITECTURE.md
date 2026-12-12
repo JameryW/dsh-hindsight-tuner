@@ -404,6 +404,7 @@ changing the memory backend.
 | 0.143 | fused evidence is inserted after the control lines and one block per fact | the 0.102 placement hid `路径`/`过期` behind the evidence and a long multi-line block lost its prefix on every line after the first |
 | 0.144 | the README states the structural invariants | evidence order, the control-line rule and the forged-heading escape are user-facing now, not only in this record |
 | 0.145 | the README index points at the opt-in compilers and routers | one paragraph names `utility`, `hierarchy`, `adaptive` and the hierarchy retrieval policy so a reader can find them from the governor section |
+| 0.146 | the gates CLI is tested for the exploratory-arm report | `--json` carries `exploratoryArms` and the text mode names the arm; the extra arm does not change the gate result |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1593,6 +1594,12 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.146 tests the exploratory-arm report through the CLI. The unit check covered
+`ungatedArms` alone; a report carrying `A3-H` now runs through `eval/gates.mjs`
+and is asserted in both modes — the gate result is unchanged, `--json` carries
+`exploratoryArms: ['A3-H']`, and the text output says it was reported, not
+gated.
 
 v0.145 points the README index at the opt-in compilers. The governor paragraph
 described `viewPolicy: budgeted` only, while `utility`, `hierarchy` and the two
