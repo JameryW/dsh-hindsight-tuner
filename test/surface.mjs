@@ -297,6 +297,25 @@ assert.equal(snapshot.injection.maxInjectTokens, 4321, 'the governor-owned cap s
 assert.equal(snapshot.injection.budgetPolicy, 'off', 'the governor policy still comes from settings')
 assert.deepEqual(snapshot.injection.budgetTiers, { light: 100, normal: 200, deep: 300 }, 'governor tiers still come from settings')
 
+// The panel's hierarchy block reads these counters; they must exist even when
+// the journal has no hierarchy row, or the client cannot tell "never ran" from
+// "ran and found nothing".
+assert.deepEqual(
+  snapshot.retrieval,
+  {
+    hierarchy: {
+      turns: 0,
+      views: 0,
+      hits: 0,
+      attached: 0,
+      unattached: 0,
+      evidenceKept: 0,
+      evidenceDropped: 0,
+    },
+  },
+  'the snapshot always carries the hierarchy counters',
+)
+
 // --- nested page tree -------------------------------------------------------
 assert.equal(snapshot.pages.ok, true, 'pages read from the fixture tree')
 assert.equal(snapshot.pages.count, 4, 'every nested page is counted at any depth')

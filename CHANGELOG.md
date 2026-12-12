@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.153.0
+
+- **The snapshot's hierarchy counters are asserted** (`test/surface.mjs`): the
+  zero shape is part of the panel contract, so the client can tell "the policy
+  never ran" from "it ran and delivered nothing". The check runs against the
+  mock daemon that already exercises the snapshot. Also verified on the live
+  bank this round: `buildDashboardSnapshot` returns in 416 ms with the zero
+  shape (the live config is legacy), and the offline rehearsal plus a three-arm
+  dry run (`A3-VH,A3-H,A3-T`, 5 fixtures) both pass. The client chip is
+  `v0.153.0`.
+
 ## 0.152.0
 
 - **The README explains a declined compile** (`README.md`): the section said
