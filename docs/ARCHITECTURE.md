@@ -447,6 +447,7 @@ changing the memory backend.
 | 0.186 | the needle set is made leak-proof and starts discriminating | profiles live outside the checkout and are deleted after seeding, checkers store a hash, and fixtures are git checkouts so arms get worktrees; 3-task pilot: A3-H 3/3 at 23,879 tokens, A3-T 0/3 after 203,281 |
 | 0.187 | read-ahead is an opt-in setting and a recorded null result | `hierarchyReadAhead` lets a fact question read up to twice its recall budget (cap 4,000) before compiling; on a 60-distractor set A3-H and A3-HR both solved 1/3, because the local retriever stops ranking the profile into the read — the bottleneck is retrieval, not the compiler |
 | 0.188 | a compiler-pressure variant exists and its window is measured | `--bulk-docs` makes the page exceed the turn budget while the needle stays in recall; A3-H solved 2/2 with the needle in the compiled tree, 25 distractors still retrieved it, 60 did not |
+| 0.189 | admission knobs exist and hit the lexical ceiling | `hierarchyEvidenceFloorPct` reserves ceiling for evidence and `hierarchyEvidenceRank: idf` reweights rare terms; at a mid ceiling neither changed the payload, and at 800 tokens both failed because the compiler delivered the *wrong* near-duplicate profiles — a semantic gap, not a budget one |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1636,6 +1637,16 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.189 adds the admission knobs and measures their ceiling.
+`hierarchyEvidenceFloorPct` reserves up to 60% of the ceiling for evidence before
+the tree competes (with a fallback so a reserve can never empty the payload), and
+`hierarchyEvidenceRank: idf` weights rare query terms in the candidate pool. Both
+ship off and `A3-EF`/`A3-EFI` pin them. On the mid-pressure task at 2,400 tokens
+neither changed the payload; at an 800-token ceiling `A3-HL` and `A3-EFL` both
+failed, and six governed payloads were identical with ten evidence lines — none of
+them the deployment profile. The compiler delivered evidence; it delivered the
+wrong near-identical profiles, which needs meaning rather than more knobs.
 
 v0.188 builds the compiler-pressure variant. `--bulk-docs N` adds long
 operational documents so the page built from them exceeds one turn's budget while

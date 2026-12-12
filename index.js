@@ -158,6 +158,9 @@ export const TUNER_ENV_KEYS = Object.freeze({
   // v0.187 read-ahead: a fact question may read more recall than it injects,
   // because the compiler decides what reaches the model.
   hierarchyReadAhead: 'HINDSIGHT_TUNER_HIERARCHY_READ_AHEAD',
+  // v0.189: evidence-admission knobs for the hierarchy compiler. Both ship off.
+  hierarchyEvidenceFloorPct: 'HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_FLOOR_PCT',
+  hierarchyEvidenceRank: 'HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_RANK',
   decisionTrace: 'HINDSIGHT_TUNER_DECISION_TRACE',
   // v0.31: retention bound for the decision-trace writer. A long real
   // experiment keeps more attribution evidence than the 5 MB default, and an
@@ -337,6 +340,8 @@ export function normalizeConfig(input, env = process.env) {
   const envRetrievalPolicy = envString(env, TUNER_ENV_KEYS.retrievalPolicy)
   const envUnifiedDeadline = envString(env, TUNER_ENV_KEYS.unifiedDeadline)
   const envReadAhead = envString(env, TUNER_ENV_KEYS.hierarchyReadAhead)
+  const envEvidenceFloor = envString(env, TUNER_ENV_KEYS.hierarchyEvidenceFloorPct)
+  const envEvidenceRank = envString(env, TUNER_ENV_KEYS.hierarchyEvidenceRank)
   const envDecisionTrace = envString(env, TUNER_ENV_KEYS.decisionTrace)
   const envDecisionTraceSegments = envString(env, TUNER_ENV_KEYS.decisionTraceSegments)
   const envFactRegistry = envString(env, TUNER_ENV_KEYS.factRegistry)
@@ -416,6 +421,12 @@ export function normalizeConfig(input, env = process.env) {
     hierarchyReadAhead: envReadAhead === undefined
       ? (raw.hierarchyReadAhead === undefined ? false : Boolean(raw.hierarchyReadAhead))
       : envBoolean(envReadAhead),
+    hierarchyEvidenceFloorPct: envEvidenceFloor === undefined
+      ? (raw.hierarchyEvidenceFloorPct === undefined ? 0 : raw.hierarchyEvidenceFloorPct)
+      : (Number.isInteger(Number(envEvidenceFloor)) ? Number(envEvidenceFloor) : envEvidenceFloor),
+    hierarchyEvidenceRank: envEvidenceRank === undefined
+      ? (raw.hierarchyEvidenceRank === undefined ? 'overlap' : raw.hierarchyEvidenceRank)
+      : envEvidenceRank,
     // Consumed by the memory-view / decision-trace workstream (PR-12); the lane
     // only normalizes and validates it here so both features ship one config
     // surface instead of two competing spellings.

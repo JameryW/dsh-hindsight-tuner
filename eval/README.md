@@ -225,6 +225,26 @@ the right section.
 `HINDSIGHT_EVAL_DEBUG_DIR` makes the wrapper dump the exact governed block and the
 resolved agent config per run, which is how the leaks above were found.
 
+### Evidence admission at a light ceiling (null result)
+
+`A3-HL` pins the hierarchy arm to an 800-token ceiling (`maxInjectTokens: 800`,
+tiers off) so structure and evidence compete for a third of the usual budget;
+`A3-EFL` adds `hierarchyEvidenceFloorPct=30` to the same arm. On the
+mid-pressure task both failed 0/1, and the governed payloads (six runs) were
+identical: ten evidence lines, none of them the deployment profile.
+
+The reason is not the budget. The compiler does deliver evidence at that ceiling;
+it delivers the *wrong* lines. The bank holds three near-identical profiles —
+“service 0 deployment profile: timeoutMs=4000…”, “the legacy profile… is not the
+deployment profile”, “the canary profile… is not the deployment profile” — and a
+length-normalised lexical score ranks the ones that repeat the most query words.
+An evidence floor reserves room for facts, and an IDF ranking cannot separate
+“legacy” from “deployment”; distinguishing them needs the meaning, not the words.
+
+That is the measured ceiling of the lexical compiler: more admission knobs do not
+fix near-duplicate distractors. Any further gain needs semantic scoring (the
+deferred embedding work) or a retrieval query that carries the discriminator.
+
 ### Compiler-pressure variant (`--bulk-docs`)
 
 `--bulk-docs N` writes `N` long operational documents into the checkout and asks

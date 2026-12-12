@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.189.0
+
+- **Evidence-admission knobs** (`lib/retrieval/hierarchy.js`,
+  `lib/governor.js`, `lib/validate.js`, `index.js`, `eval/arms.example.json`):
+  `hierarchyEvidenceFloorPct` reserves up to 60% of the view ceiling for evidence
+  (with a fallback so the reserve never empties the payload) and
+  `hierarchyEvidenceRank: idf` weights rare query terms. Both ship off; `A3-EF`,
+  `A3-EFI`, `A3-HL` and `A3-EFL` pin them for ablation.
+- **A null result marks the lexical ceiling** (`eval/README.md`): at 2,400 tokens
+  neither knob changed the payload; at an 800-token ceiling both arms failed with
+  identical payloads and ten evidence lines, none of them the deployment profile.
+  The compiler delivered evidence — the wrong near-identical profiles. Further
+  gain needs semantic scoring, not more admission knobs. The client chip is
+  `v0.189.0`.
+
 ## 0.188.0
 
 - **A compiler-pressure benchmark variant** (`eval/make-needle-set.mjs`,

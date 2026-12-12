@@ -173,6 +173,16 @@ export const CONFIG_REFERENCE = Object.freeze([
     meaning: 'Share one absolute deadline across every turn-time read (page search/tree/read, recall fallback, daemon wake, reflection) so the per-mode ceilings cannot accumulate; `false` restores the pre-0.24 per-request timeouts.',
   },
   {
+    field: 'hierarchyEvidenceFloorPct',
+    group: 'injection',
+    meaning: 'Reserve this share (0..60%) of the hierarchy view ceiling for evidence lines before the tree competes for the rest. Off by default; a reserve never empties the payload because the selection falls back to the whole ceiling.',
+  },
+  {
+    field: 'hierarchyEvidenceRank',
+    group: 'injection',
+    meaning: 'How the hierarchy view ranks evidence lines: `overlap` (shipped, length-normalised lexical overlap) or `idf` (query terms weighted by how rare they are in this candidate pool). Off by default.',
+  },
+  {
     field: 'hierarchyReadAhead',
     group: 'injection',
     meaning: 'Under `retrievalPolicy: hierarchy`, let a fact question read up to twice its recall budget (capped at 4,000 tokens) before the compiler chooses what to inject. Opt-in: it costs a larger recall read and does not change the inject ceiling.',

@@ -2792,6 +2792,17 @@ async function abChecks(repoDir, tempRoot) {
     equal(readAheadArm.tunerSettings['raw.hierarchyReadAhead'], true, 'the profile pin matches')
     equal(p2.arms.includes('A3-HR'), true, 'A3-HR is measured beside the pinned arms')
 
+    // The admission candidates pin the two knobs and nothing else.
+    const floorArm = resolved.arms.find((entry) => entry.name === 'A3-EF')
+    if (!floorArm) throw new Error('A3-EF is missing from the example arms')
+    equal(floorArm.env.HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_FLOOR_PCT, '30', 'A3-EF pins the floor')
+    equal(floorArm.tunerSettings['raw.hierarchyEvidenceFloorPct'], 30, 'the profile pin matches')
+    const idfArm = resolved.arms.find((entry) => entry.name === 'A3-EFI')
+    if (!idfArm) throw new Error('A3-EFI is missing from the example arms')
+    equal(idfArm.env.HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_RANK, 'idf', 'A3-EFI pins the ranking')
+    equal(idfArm.tunerSettings['raw.hierarchyEvidenceRank'], 'idf', 'the profile pin matches')
+    equal(p2.arms.includes('A3-EF') && p2.arms.includes('A3-EFI'), true, 'both candidates are measured')
+
     // Every arm carries the same settings twice: `env` is what the harness
     // applies, `tunerSettings` is what an operator pins in the profile. They
     // must not drift apart, or a run silently uses a different configuration

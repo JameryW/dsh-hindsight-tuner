@@ -33,6 +33,8 @@ const {
   HIT_SEMANTIC_FLOOR,
   MAX_CANDIDATE_NODES,
   READ_AHEAD_CAP,
+  MAX_EVIDENCE_FLOOR_PCT,
+  EVIDENCE_RANKS,
   MAX_EXPANSION_NODES,
   STALE_PENALTY,
   HIERARCHY_RETRIEVAL_VERSION,
@@ -166,6 +168,15 @@ check('hierarchy retrieval plans both altitudes and does not override an opt-out
     1000,
     'read-ahead does not change the summary halving',
   )
+  // Admission knobs: both ship off, and the reserve never empties the payload.
+  assert.equal(MAX_EVIDENCE_FLOOR_PCT, 60)
+  assert.deepEqual(EVIDENCE_RANKS, ['overlap', 'idf'])
+  const reservedText = ['## Page (pageId: p1)', '', '路径：Root/Page', '', '证据：迁移需要传输块表。', '', '迁移需要传输块表，正文说明。'].join('\n')
+  const full = hierarchyView({ text: reservedText, contextText: '迁移需要传输哪些数据', budget: 300, count: estimateTokens })
+  const reserved = hierarchyView({ text: reservedText, contextText: '迁移需要传输哪些数据', budget: 300, count: estimateTokens, evidenceFloorPct: 40 })
+  assert.equal(full.text, reserved.text, 'the reserve does not change a payload that already fits')
+  const tight = hierarchyView({ text: reservedText, contextText: '迁移需要传输哪些数据', budget: 120, count: estimateTokens, evidenceFloorPct: 40 })
+  assert.ok(tight && tight.evidence.kept >= 1, 'a tight reserve still delivers its evidence')
   const summary = planHierarchyRetrieval({ promptText: '概括推理优化的整体技术方向' })
   assert.equal(summary.grain, 'summary')
   assert.equal(summary.recallBudget, 1000, 'a summary question halves a large recall budget')

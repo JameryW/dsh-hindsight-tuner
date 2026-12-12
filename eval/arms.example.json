@@ -52,7 +52,11 @@
         "A3-R",
         "A3-H",
         "A3-VH",
-        "A3-HR"
+        "A3-HR",
+        "A3-EF",
+        "A3-EFI",
+        "A3-HL",
+        "A3-EFL"
       ],
       "notes": "Preregistered primary comparison is A3-V vs A3-T (budgeted view vs truncation at the same ceiling). A3-V vs A3 is the secondary upper-bound check: same success without the unbounded payload, and at least 15% lower cost per solved node. Gate thresholds are enforced by eval/gates.mjs: MIDR <= 5% against A1 and A3, success non-inferiority (CI low >= -2%), attempts improved, cost per solved node >= 15% below A3 and <= 1.05x A3-T, plus per-category MIDR <= 5% on stale-trap and no-memory. A3-R (adaptive retrieval router), A3-U (utility-ranked context compiler) and A3-H (hierarchy retrieval) are exploratory candidates and do not change the preregistered primary; report them next to A3-T/A3-V and judge them with costPerAssigned/latency as well as success. A3-U can ablate alpha/weights through HINDSIGHT_TUNER_UTILITY_ALPHA and HINDSIGHT_TUNER_UTILITY_WEIGHTS without editing the arm file.",
       "secondary": "A3-V:A3"
@@ -408,6 +412,170 @@
         "raw.unifiedDeadline": true,
         "raw.hierarchyReadAhead": true
       }
+    },
+    {
+      "name": "A3-EF",
+      "gate": "P2",
+      "label": "hierarchy + evidence floor (candidate)",
+      "description": "A3-H with hierarchyEvidenceFloorPct=30: 30% of the view ceiling is reserved for evidence before the tree competes for the rest. Candidate for the fact-delivery question the needle set raised; default stays 0.",
+      "hypothesis": "Reserving part of the ceiling for evidence raises fact delivery without hurting success on a frozen set.",
+      "env": {
+        "HINDSIGHT_AUTO_INJECT": "pages",
+        "HINDSIGHT_PAGE_SEARCH_LIMIT": "12",
+        "HINDSIGHT_TUNER_MAX_INJECT_TOKENS": "2400",
+        "HINDSIGHT_TUNER_BUDGET_POLICY": "adaptive",
+        "HINDSIGHT_TUNER_BUDGET_TIERS": "800,1400,2400",
+        "HINDSIGHT_TUNER_TOKEN_MODE": "calibrated",
+        "HINDSIGHT_TUNER_VIEW_POLICY": "truncate",
+        "HINDSIGHT_TUNER_REPEAT_POLICY": "skip",
+        "HINDSIGHT_TUNER_VERIFY_REMINDER": "true",
+        "HINDSIGHT_TUNER_RETRIEVAL_POLICY": "hierarchy",
+        "HINDSIGHT_TUNER_UNIFIED_DEADLINE": "true",
+        "HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_FLOOR_PCT": "30"
+      },
+      "hint": "hierarchy retrieval; evidence gets a floor share",
+      "tunerSettings": {
+        "raw.autoInject": "pages",
+        "raw.pageSearchLimit": 12,
+        "raw.maxInjectTokens": 2400,
+        "raw.budgetPolicy": "adaptive",
+        "raw.budgetTiers": {
+          "light": 800,
+          "normal": 1400,
+          "deep": 2400
+        },
+        "raw.tokenBudgetMode": "calibrated",
+        "raw.viewPolicy": "truncate",
+        "raw.repeatPolicy": "skip",
+        "raw.verifyReminder": true,
+        "raw.retrievalPolicy": "hierarchy",
+        "raw.unifiedDeadline": true,
+        "raw.hierarchyEvidenceFloorPct": 30
+      },
+      "requires": []
+    },
+    {
+      "name": "A3-EFI",
+      "gate": "P2",
+      "label": "hierarchy + floor + idf ranking (candidate)",
+      "description": "A3-H with hierarchyEvidenceFloorPct=30 and hierarchyEvidenceRank=idf: rare query terms weigh more when ranking evidence lines. Exploratory; both settings ship off.",
+      "hypothesis": "IDF-weighted admission puts a distinctive identifier line ahead of lines that repeat common words, raising fact delivery without hurting success.",
+      "env": {
+        "HINDSIGHT_AUTO_INJECT": "pages",
+        "HINDSIGHT_PAGE_SEARCH_LIMIT": "12",
+        "HINDSIGHT_TUNER_MAX_INJECT_TOKENS": "2400",
+        "HINDSIGHT_TUNER_BUDGET_POLICY": "adaptive",
+        "HINDSIGHT_TUNER_BUDGET_TIERS": "800,1400,2400",
+        "HINDSIGHT_TUNER_TOKEN_MODE": "calibrated",
+        "HINDSIGHT_TUNER_VIEW_POLICY": "truncate",
+        "HINDSIGHT_TUNER_REPEAT_POLICY": "skip",
+        "HINDSIGHT_TUNER_VERIFY_REMINDER": "true",
+        "HINDSIGHT_TUNER_RETRIEVAL_POLICY": "hierarchy",
+        "HINDSIGHT_TUNER_UNIFIED_DEADLINE": "true",
+        "HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_FLOOR_PCT": "30",
+        "HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_RANK": "idf"
+      },
+      "hint": "hierarchy retrieval; evidence floor + idf ranking",
+      "tunerSettings": {
+        "raw.autoInject": "pages",
+        "raw.pageSearchLimit": 12,
+        "raw.maxInjectTokens": 2400,
+        "raw.budgetPolicy": "adaptive",
+        "raw.budgetTiers": {
+          "light": 800,
+          "normal": 1400,
+          "deep": 2400
+        },
+        "raw.tokenBudgetMode": "calibrated",
+        "raw.viewPolicy": "truncate",
+        "raw.repeatPolicy": "skip",
+        "raw.verifyReminder": true,
+        "raw.retrievalPolicy": "hierarchy",
+        "raw.unifiedDeadline": true,
+        "raw.hierarchyEvidenceFloorPct": 30,
+        "raw.hierarchyEvidenceRank": "idf"
+      },
+      "requires": []
+    },
+    {
+      "name": "A3-HL",
+      "gate": "P2",
+      "label": "hierarchy at a light ceiling (candidate)",
+      "description": "A3-H pinned to an 800-token inject ceiling with the tier table off, so the compiler must fit structure and evidence in a third of the usual budget. The pressure case where evidence admission is scarce.",
+      "hypothesis": "At a light ceiling the hierarchy compiler keeps the single decisive fact, which is what an evidence floor is for.",
+      "env": {
+        "HINDSIGHT_AUTO_INJECT": "pages",
+        "HINDSIGHT_PAGE_SEARCH_LIMIT": "12",
+        "HINDSIGHT_TUNER_MAX_INJECT_TOKENS": "800",
+        "HINDSIGHT_TUNER_BUDGET_POLICY": "off",
+        "HINDSIGHT_TUNER_BUDGET_TIERS": "800,1400,2400",
+        "HINDSIGHT_TUNER_TOKEN_MODE": "calibrated",
+        "HINDSIGHT_TUNER_VIEW_POLICY": "truncate",
+        "HINDSIGHT_TUNER_REPEAT_POLICY": "skip",
+        "HINDSIGHT_TUNER_VERIFY_REMINDER": "true",
+        "HINDSIGHT_TUNER_RETRIEVAL_POLICY": "hierarchy",
+        "HINDSIGHT_TUNER_UNIFIED_DEADLINE": "true"
+      },
+      "hint": "hierarchy retrieval; 800-token ceiling",
+      "tunerSettings": {
+        "raw.autoInject": "pages",
+        "raw.pageSearchLimit": 12,
+        "raw.maxInjectTokens": 800,
+        "raw.budgetPolicy": "off",
+        "raw.budgetTiers": {
+          "light": 800,
+          "normal": 1400,
+          "deep": 2400
+        },
+        "raw.tokenBudgetMode": "calibrated",
+        "raw.viewPolicy": "truncate",
+        "raw.repeatPolicy": "skip",
+        "raw.verifyReminder": true,
+        "raw.retrievalPolicy": "hierarchy",
+        "raw.unifiedDeadline": true
+      },
+      "requires": []
+    },
+    {
+      "name": "A3-EFL",
+      "gate": "P2",
+      "label": "hierarchy + evidence floor at a light ceiling (candidate)",
+      "description": "A3-HL plus hierarchyEvidenceFloorPct=30: a third of the 800-token ceiling is reserved for evidence before the tree competes. Compare against A3-HL to isolate the floor.",
+      "hypothesis": "The floor raises fact delivery at a light ceiling without dropping the page context that answers the question.",
+      "env": {
+        "HINDSIGHT_AUTO_INJECT": "pages",
+        "HINDSIGHT_PAGE_SEARCH_LIMIT": "12",
+        "HINDSIGHT_TUNER_MAX_INJECT_TOKENS": "800",
+        "HINDSIGHT_TUNER_BUDGET_POLICY": "off",
+        "HINDSIGHT_TUNER_BUDGET_TIERS": "800,1400,2400",
+        "HINDSIGHT_TUNER_TOKEN_MODE": "calibrated",
+        "HINDSIGHT_TUNER_VIEW_POLICY": "truncate",
+        "HINDSIGHT_TUNER_REPEAT_POLICY": "skip",
+        "HINDSIGHT_TUNER_VERIFY_REMINDER": "true",
+        "HINDSIGHT_TUNER_RETRIEVAL_POLICY": "hierarchy",
+        "HINDSIGHT_TUNER_UNIFIED_DEADLINE": "true",
+        "HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_FLOOR_PCT": "30"
+      },
+      "hint": "hierarchy retrieval; 800-token ceiling; evidence floor",
+      "tunerSettings": {
+        "raw.autoInject": "pages",
+        "raw.pageSearchLimit": 12,
+        "raw.maxInjectTokens": 800,
+        "raw.budgetPolicy": "off",
+        "raw.budgetTiers": {
+          "light": 800,
+          "normal": 1400,
+          "deep": 2400
+        },
+        "raw.tokenBudgetMode": "calibrated",
+        "raw.viewPolicy": "truncate",
+        "raw.repeatPolicy": "skip",
+        "raw.verifyReminder": true,
+        "raw.retrievalPolicy": "hierarchy",
+        "raw.unifiedDeadline": true,
+        "raw.hierarchyEvidenceFloorPct": 30
+      },
+      "requires": []
     },
     {
       "name": "A3-VH",
