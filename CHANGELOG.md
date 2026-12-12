@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.168.0
+
+- **The preview resolves the lane's plan inputs from the profile**
+  (`lib/retrieval/preview.js`): `recallOptions.max_tokens` and `pageSearchLimit`
+  live in the shared profile and win over the bundle row, so a profile with
+  `max_tokens: 777` produced a lane read of 777 tokens while the preview reported
+  2,000. Both are read from `target.effective` now, and the fake-bank check
+  asserts the reported budget follows the profile. The client chip is
+  `v0.168.0`.
+
 ## 0.167.0
 
 - **The README explains initiative pages** (`README.md`): captured pages read

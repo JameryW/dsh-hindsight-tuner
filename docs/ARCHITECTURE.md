@@ -426,6 +426,7 @@ changing the memory backend.
 | 0.165 | the preview is a command too | the core moved to `lib/retrieval/preview.js` and `/hindsight preview <query> [--json]` prints the same report; the retry test's timing slack was widened after a flake under load |
 | 0.166 | the help line is asserted to name every action | `COMMAND_ACTIONS` and `COMMAND_DESCRIPTION` are exported, and the smoke test fails if a dispatcher action is missing from the text a user reads |
 | 0.167 | initiative pages cannot be given a body, and the README says so | the daemon's `PATCH /pages/nodes/{node_id}` accepts name/parent/source_query/tags/max_tokens only; the body is generated when the capture is processed, and the marker memory carries the summary meanwhile |
+| 0.168 | the preview resolves the lane's plan inputs from the profile | `recallOptions.max_tokens` and `pageSearchLimit` come from the shared profile like the lane reads them, so the reported plan cannot describe a read the lane never made |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1615,6 +1616,13 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.168 makes the preview resolve its plan inputs the way the lane does.
+`recallOptions.max_tokens` and `pageSearchLimit` live in the shared profile and
+win over the bundle row, so a profile with `max_tokens: 777` produced a lane read
+of 777 tokens while the preview reported 2,000. Both are read from
+`target.effective` now, and the fake-bank check asserts the reported recall
+budget follows the profile.
 
 v0.167 closes the initiative-page question with evidence instead of an offer.
 Captured pages read `No content yet.` because Hindsight generates the body from

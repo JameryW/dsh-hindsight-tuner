@@ -1171,7 +1171,7 @@ await check('the page payload ceiling is shared, not duplicated', async () => {
 })
 
 await check('preview-hierarchy: the shared builder reads the lane and leaves no journal row', async () => {
-  writeConfig({ autoInject: 'pages' })
+  writeConfig({ autoInject: 'pages', pageSearchLimit: 7, recallOptions: { max_tokens: 777 } })
   invalidatePagesCache()
   requests.length = 0
   setHandler((entry, send) => {
@@ -1192,6 +1192,7 @@ await check('preview-hierarchy: the shared builder reads the lane and leaves no 
   assert.equal(preview.payload, true, 'the lane produced a payload')
   assert.equal(preview.grain, 'fact')
   assert.deepEqual(preview.channels, ['recall', 'pages'])
+  assert.equal(preview.recallBudget, 777, 'the profile recall ceiling is reported, not the bundle default')
   assert.ok(preview.pages >= 1, 'the page section is counted')
   assert.equal(preview.unattached, 1, 'the facts are unattached, so the section is reported')
   assert.ok(preview.bullets >= 1, 'the facts are counted as bullets')
