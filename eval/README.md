@@ -225,6 +225,27 @@ the right section.
 `HINDSIGHT_EVAL_DEBUG_DIR` makes the wrapper dump the exact governed block and the
 resolved agent config per run, which is how the leaks above were found.
 
+### When the retriever, not the compiler, is the bottleneck
+
+`make-needle-set.mjs --distractors N` adds near-duplicate operational notes that
+share the topic words without the real values, so evidence admission and recall
+ranking are under pressure. At `--distractors 60` the benchmark stops measuring
+the compiler:
+
+- A3-H solved 1/3 tasks (344,680 tokens on the solved one);
+- A3-HR (the same arm with `hierarchyReadAhead`, a 2× read capped at 4,000 tokens)
+  also solved 1/3 (388,965 tokens), so reading more did not recover the fact;
+- payload inspection explains why: with four neighbours the profile line reaches
+  the payload, but among sixty notes the bank's recall no longer ranks it into the
+  2,000- or 4,000-token read, and only a query that already contains the value
+  surfaces it.
+
+That is a limit of the local retriever's ranking, not of any compiler under test.
+Use the set to study recall behaviour (e.g. read-ahead), not to claim a compiler
+improvement; the compiler benchmark needs a page-sized payload whose needle lives
+inside the page. `hierarchyReadAhead` therefore ships **off** by default and `A3-HR`
+stays an exploratory arm with a null result recorded.
+
 ### Exploratory sample-pack runs (2026-12-12, not gate evidence)
 
 **The first matrix was invalid, and the fix matters.** It ran `A3-H, A3-VH, A3-T`

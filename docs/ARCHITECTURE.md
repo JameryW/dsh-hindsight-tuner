@@ -445,6 +445,7 @@ changing the memory backend.
 | 0.184 | the eval isolation strips the operator's `retrievalPolicy`, and the first valid comparison finds no saving | the 0.183 matrix was contaminated (every arm inherited the profile's hierarchy policy); the valid 5×2×3 run has A3-H at 22,802 vs A3-T 21,617 tokens per solved task, +1,185 [−158.6, +2,310.8], p=0.069, success equal |
 | 0.185 | a sensitive needle set is generated, seeded and piloted | hidden checkers outside the checkout, deployment profiles only in memory plus distractors; 3-task pilot passes 3/3 both arms with A3-H 3,577 vs A3-T 8,715 tokens, and the set currently separates memory from no memory rather than hierarchy from truncation |
 | 0.186 | the needle set is made leak-proof and starts discriminating | profiles live outside the checkout and are deleted after seeding, checkers store a hash, and fixtures are git checkouts so arms get worktrees; 3-task pilot: A3-H 3/3 at 23,879 tokens, A3-T 0/3 after 203,281 |
+| 0.187 | read-ahead is an opt-in setting and a recorded null result | `hierarchyReadAhead` lets a fact question read up to twice its recall budget (cap 4,000) before compiling; on a 60-distractor set A3-H and A3-HR both solved 1/3, because the local retriever stops ranking the profile into the read — the bottleneck is retrieval, not the compiler |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1634,6 +1635,16 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.187 adds the read-ahead knob and records why it did not help. `hierarchyReadAhead`
+lets a fact question request up to twice its recall budget (capped at 4,000
+tokens) before the compiler chooses what to inject; it ships off. `A3-HR` pins it
+for an ablation. On a set whose banks carry sixty near-duplicate operational
+notes, A3-H and A3-HR both solved 1 of 3 tasks — reading more did not recover the
+profile, because the local retriever no longer ranks it into the read at all.
+The measurement locates the bottleneck in retrieval ranking, not in the compiler,
+and the compiler benchmark still needs a page-sized payload with the needle
+inside the page.
 
 v0.186 makes the needle benchmark actually discriminate. Three leaks had to be
 closed first: the profile document was sitting in the checkout (the agent read

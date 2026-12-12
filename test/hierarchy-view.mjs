@@ -32,6 +32,7 @@ const {
   DEFAULT_PARENT_DECAY,
   HIT_SEMANTIC_FLOOR,
   MAX_CANDIDATE_NODES,
+  READ_AHEAD_CAP,
   MAX_EXPANSION_NODES,
   STALE_PENALTY,
   HIERARCHY_RETRIEVAL_VERSION,
@@ -146,6 +147,25 @@ check('hierarchy retrieval plans both altitudes and does not override an opt-out
   assert.equal(fact.budgetTokens, 1500)
   assert.equal(fact.recallBudget, 1500, 'a fact question keeps the full recall budget')
   assert.equal(planHierarchyRetrieval({ promptText: '概括一下', recallMaxTokens: 600 }).recallBudget, 600, 'a small recall budget is not raised to 400')
+  // Read-ahead is opt-in: a fact question may read more than it injects, and the
+  // cap keeps a large configured budget from turning one read into many.
+  assert.equal(READ_AHEAD_CAP, 4000)
+  assert.equal(planHierarchyRetrieval({ promptText: 'KV Cache 迁移需要传输哪些数据' }).recallBudget, 2000, 'off by default')
+  assert.equal(
+    planHierarchyRetrieval({ promptText: 'KV Cache 迁移需要传输哪些数据', readAhead: true }).recallBudget,
+    4000,
+    'read-ahead doubles a fact read',
+  )
+  assert.equal(
+    planHierarchyRetrieval({ promptText: 'KV Cache 迁移需要传输哪些数据', recallMaxTokens: 3000, readAhead: true }).recallBudget,
+    4000,
+    'the read-ahead cap holds',
+  )
+  assert.equal(
+    planHierarchyRetrieval({ promptText: '概括推理优化的整体技术方向', readAhead: true }).recallBudget,
+    1000,
+    'read-ahead does not change the summary halving',
+  )
   const summary = planHierarchyRetrieval({ promptText: '概括推理优化的整体技术方向' })
   assert.equal(summary.grain, 'summary')
   assert.equal(summary.recallBudget, 1000, 'a summary question halves a large recall budget')

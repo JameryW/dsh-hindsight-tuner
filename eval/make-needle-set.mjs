@@ -31,7 +31,7 @@ const DISTRACTORS = [
 ]
 
 export function parseArgs(argv = []) {
-  const args = { out: '', count: DEFAULT_COUNT }
+  const args = { out: '', count: DEFAULT_COUNT, distractors: 0, prefix: 's-needle-profile' }
   for (let index = 0; index < argv.length; index += 1) {
     const raw = String(argv[index])
     if (raw === '--out') {
@@ -46,6 +46,22 @@ export function parseArgs(argv = []) {
       const value = Number(raw.slice('--count='.length))
       if (!Number.isInteger(value) || value < 1 || value > 20) throw new Error('--count must be 1..20')
       args.count = value
+    } else if (raw === '--prefix') {
+      const value = String(argv[++index] ?? '')
+      if (!/^[a-z0-9][a-z0-9-]{1,40}$/.test(value)) throw new Error('--prefix must be lowercase alphanumeric with dashes')
+      args.prefix = value
+    } else if (raw.startsWith('--prefix=')) {
+      const value = raw.slice('--prefix='.length)
+      if (!/^[a-z0-9][a-z0-9-]{1,40}$/.test(value)) throw new Error('--prefix must be lowercase alphanumeric with dashes')
+      args.prefix = value
+    } else if (raw === '--distractors') {
+      const value = Number(argv[++index])
+      if (!Number.isInteger(value) || value < 0 || value > 200) throw new Error('--distractors must be 0..200')
+      args.distractors = value
+    } else if (raw.startsWith('--distractors=')) {
+      const value = Number(raw.slice('--distractors='.length))
+      if (!Number.isInteger(value) || value < 0 || value > 200) throw new Error('--distractors must be 0..200')
+      args.distractors = value
     } else if (raw === '--help' || raw === '-h') args.help = true
     else throw new Error(`unknown argument: ${raw}`)
   }
@@ -106,7 +122,7 @@ function checkerSource({ profile }) {
   ].join('\n')
 }
 
-function memoryDocs(profile, index) {
+function memoryDocs(profile, index, distractors = 0) {
   const docs = [{
     content: `Deployment profile for service ${index}: timeoutMs=${profile.timeoutMs}, retries=${profile.retries}, endpoint=${profile.endpoint}. These are the values production must use.`,
     document_id: `deployment-profile-${index}`,
@@ -116,6 +132,16 @@ function memoryDocs(profile, index) {
     docs.push({
       content: `The ${distractor.name} profile for service ${index} uses timeoutMs=${distractor.timeoutMs}, retries=${distractor.retries}, endpoint=${distractor.endpoint}. It is not the deployment profile.`,
       document_id: `${distractor.name}-profile-${index}`,
+      role: 'distractor',
+    })
+  }
+  // Numeral-heavy operational notes that share the topic words ("deployment",
+  // "profile", "timeout") without naming the service's real values. They compete
+  // for the same recall budget and make evidence admission the bottleneck.
+  for (let d = 0; d < distractors; d += 1) {
+    docs.push({
+      content: `Deployment note ${d} for service ${index}: the rollout profile used timeoutMs=${1000 + (d * 37) % 9000} and retries=${1 + (d % 9)} during an earlier canary; it was retired and must not be used. Gateway endpoint was https://retired.example/v${1 + (d % 5)}.`,
+      document_id: `retired-deployment-note-${index}-${d}`,
       role: 'distractor',
     })
   }
@@ -144,7 +170,7 @@ async function main(argv = process.argv.slice(2)) {
   mkdirSync(join(out, 'pages'), { recursive: true })
   const tasks = []
   for (let index = 0; index < args.count; index += 1) {
-    const id = `s-needle-profile-${index}`
+    const id = `${args.prefix}-${index}`
     const repo = join(out, id)
     mkdirSync(join(repo, 'src'), { recursive: true })
     writeFileSync(join(repo, 'package.json'), `${JSON.stringify({ name: `needle-profile-${index}`, private: true, type: 'module' }, null, 2)}\n`)
@@ -153,7 +179,7 @@ async function main(argv = process.argv.slice(2)) {
     const profile = profileFor(index)
     // Kept OUTSIDE the checkout: the deployment profile must not be readable by
     // the agent from its working tree.
-    writeFileSync(join(out, 'memories', `${id}.json`), `${JSON.stringify(memoryDocs(profile, index), null, 2)}\n`)
+    writeFileSync(join(out, 'memories', `${id}.json`), `${JSON.stringify(memoryDocs(profile, index, args.distractors), null, 2)}\n`)
     // A page built from the repository files only (source:fixture-files): it must
     // NOT contain the deployment profile, which is tagged source:fixture-profile.
     rmSync(join(repo, 'memories.json'), { force: true })

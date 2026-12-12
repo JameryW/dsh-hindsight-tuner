@@ -2783,6 +2783,15 @@ async function abChecks(repoDir, tempRoot) {
     equal(viewArm.gate, 'P2', 'A3-VH belongs to the P2 gate')
     equal(p2.arms.includes('A3-VH'), true, 'A3-VH is measured beside the pinned arms')
 
+    // A3-HR is A3-H plus the opt-in read-ahead: same retrieval policy, larger
+    // factual read, unchanged inject ceiling.
+    const readAheadArm = resolved.arms.find((entry) => entry.name === 'A3-HR')
+    if (!readAheadArm) throw new Error('A3-HR is missing from the example arms')
+    equal(readAheadArm.env.HINDSIGHT_TUNER_HIERARCHY_READ_AHEAD, 'true', 'A3-HR pins read-ahead')
+    equal(readAheadArm.env.HINDSIGHT_TUNER_RETRIEVAL_POLICY, 'hierarchy', 'A3-HR keeps hierarchy retrieval')
+    equal(readAheadArm.tunerSettings['raw.hierarchyReadAhead'], true, 'the profile pin matches')
+    equal(p2.arms.includes('A3-HR'), true, 'A3-HR is measured beside the pinned arms')
+
     // Every arm carries the same settings twice: `env` is what the harness
     // applies, `tunerSettings` is what an operator pins in the profile. They
     // must not drift apart, or a run silently uses a different configuration

@@ -153,16 +153,26 @@ async function main(argv = process.argv.slice(2)) {
       failures += 1
       continue
     }
-    const result = await retainMemories({
-      apiUrl: target.server.apiUrl,
-      apiToken: target.server.token,
-      bankId: target.resolution.bank,
-      items,
-      async: false,
-      strategy: 'document',
-      tags: ['source:fixture', 'harness:eval'],
-      timeoutMs: 120_000,
-    })
+    // Extraction is per-chunk LLM work; a bank with dozens of documents needs
+    // batches, or one call times out before it reaches the per-item level.
+    const BATCH = 8
+    let result = { ok: true, status: 200, error: null }
+    for (let offset = 0; offset < items.length && result.ok; offset += BATCH) {
+      const batch = items.slice(offset, offset + BATCH)
+      result = await retainMemories({
+        apiUrl: target.server.apiUrl,
+        apiToken: target.server.token,
+        bankId: target.resolution.bank,
+        items: batch,
+        async: false,
+        strategy: 'document',
+        tags: ['source:fixture', 'harness:eval'],
+        timeoutMs: 180_000,
+      })
+      if (!result.ok) {
+        process.stderr.write(`seed: ${entry.task}: batch ${offset / BATCH + 1} failed (${result.status} ${result.error})\n`)
+      }
+    }
     if (!result.ok) {
       failures += 1
       process.stderr.write(`seed: ${entry.task}: bank ${target.resolution.bank}: ${result.status} ${result.error}\n`)

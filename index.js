@@ -155,6 +155,9 @@ export const TUNER_ENV_KEYS = Object.freeze({
   // shared config the other legs read.
   retrievalPolicy: 'HINDSIGHT_TUNER_RETRIEVAL_POLICY',
   unifiedDeadline: 'HINDSIGHT_TUNER_UNIFIED_DEADLINE',
+  // v0.187 read-ahead: a fact question may read more recall than it injects,
+  // because the compiler decides what reaches the model.
+  hierarchyReadAhead: 'HINDSIGHT_TUNER_HIERARCHY_READ_AHEAD',
   decisionTrace: 'HINDSIGHT_TUNER_DECISION_TRACE',
   // v0.31: retention bound for the decision-trace writer. A long real
   // experiment keeps more attribution evidence than the 5 MB default, and an
@@ -333,6 +336,7 @@ export function normalizeConfig(input, env = process.env) {
   const envTiers = envString(env, TUNER_ENV_KEYS.budgetTiers)
   const envRetrievalPolicy = envString(env, TUNER_ENV_KEYS.retrievalPolicy)
   const envUnifiedDeadline = envString(env, TUNER_ENV_KEYS.unifiedDeadline)
+  const envReadAhead = envString(env, TUNER_ENV_KEYS.hierarchyReadAhead)
   const envDecisionTrace = envString(env, TUNER_ENV_KEYS.decisionTrace)
   const envDecisionTraceSegments = envString(env, TUNER_ENV_KEYS.decisionTraceSegments)
   const envFactRegistry = envString(env, TUNER_ENV_KEYS.factRegistry)
@@ -409,6 +413,9 @@ export function normalizeConfig(input, env = process.env) {
       ? 'legacy'
       : (typeof retrievalPolicyRaw === 'string' ? retrievalPolicyRaw.trim().toLowerCase() : retrievalPolicyRaw),
     unifiedDeadline: unifiedDeadlineRaw === undefined ? true : unifiedDeadlineRaw,
+    hierarchyReadAhead: envReadAhead === undefined
+      ? (raw.hierarchyReadAhead === undefined ? false : Boolean(raw.hierarchyReadAhead))
+      : envBoolean(envReadAhead),
     // Consumed by the memory-view / decision-trace workstream (PR-12); the lane
     // only normalizes and validates it here so both features ship one config
     // surface instead of two competing spellings.

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.187.0
+
+- **Read-ahead is an opt-in setting** (`lib/retrieval/hierarchy.js`,
+  `lib/memory-lane.js`, `lib/validate.js`, `index.js`, `eval/arms.example.json`):
+  `hierarchyReadAhead` lets a fact question read up to twice its recall budget
+  (capped at 4,000 tokens) before the compiler chooses what to inject. It ships
+  off, `A3-HR` pins it as a candidate arm, and the planner value is tested.
+- **A null result is recorded** (`eval/README.md`): on a 60-distractor set, A3-H
+  and A3-HR both solved 1/3; read-ahead recovered nothing because the local
+  retriever stops ranking the profile into the read. The bottleneck is retrieval
+  ranking, not the compiler, and the hard set is documented as unsuitable for
+  compiler claims. The client chip is `v0.187.0`.
+
 ## 0.186.0
 
 - **The needle set is leak-proof and finally discriminates**
