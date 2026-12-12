@@ -111,6 +111,7 @@ import { resolveGitBranchFs, resolveGitHeadFs } from './lib/git-fs.js'
 import { DEFAULT_TRACE_MAX_SEGMENTS, summarizeTraceStorage } from './lib/observability/trace.js'
 import { isLoopbackUrl } from './lib/local-api.js'
 import { buildDashboardSnapshot } from './lib/dashboard.js'
+import { buildPreview, formatPreview } from './lib/retrieval/preview.js'
 import { flushJournal, record, summarizeTunerJournal } from './lib/log.js'
 import {
   createMemoryLane,
@@ -131,7 +132,7 @@ import { DEFAULT_VIEW_CONTEXT_MESSAGES } from './lib/view.js'
 const PLUGIN = 'hindsight-tuner'
 const ACTIONS = ['status', 'tune', 'revert', 'probe', 'suggest', 'enable', 'disable']
 const READ_ACTIONS = ['status', 'probe', 'suggest']
-const COMMAND_ACTIONS = [...ACTIONS, 'config', 'init', 'sync', 'survey', 'docs', 'forget', 'consolidate', 'ops', 'export', 'import', 'daemon', 'seed', 'pages', 'read', 'recall', 'reflect', 'retain', 'stats', 'facts']
+const COMMAND_ACTIONS = [...ACTIONS, 'config', 'init', 'sync', 'survey', 'docs', 'forget', 'consolidate', 'ops', 'export', 'import', 'daemon', 'seed', 'pages', 'read', 'recall', 'reflect', 'retain', 'stats', 'facts', 'preview']
 
 export const TUNER_ENV_KEYS = Object.freeze({
   viewPolicy: 'HINDSIGHT_TUNER_VIEW_POLICY',
@@ -1716,6 +1717,31 @@ export function apply(ctx, rawConfig) {
         ...items.map((item) => `- [${item.type}] ${item.text}${item.context ? ` (context: ${item.context})` : ''}`),
       ].join('\n')
     }
+    if (action === 'preview') {
+      const query = String(options.query ?? '').trim()
+      if (!query) return 'Refused: provide a question, e.g. /hindsight preview 为什么保留 recall 而不是 pages.'
+      const lane = resolveActiveLane(settings, findIntegration())
+      if (lane === 'off') return 'Refused: memory governance is disabled (memoryLane: off).'
+      if (lane === 'missing-external') {
+        return 'Refused: memoryLane is set to external and @vectorize-io/hindsight-coding-agents is not installed.'
+      }
+      const target = resolveRuntimeTarget(cwd)
+      if (target.server.disabled) {
+        return target.isOptedOut
+          ? 'Refused: this directory is outside optInOnly/optInPaths.'
+          : 'Refused: Hindsight is disabled in the shared config (disabled: true).'
+      }
+      try {
+        // Read-only: the lane reads are journal-muted inside buildPreview, so a
+        // preview never looks like a governed turn in status, insights or the panel.
+        const preview = await buildPreview({ query, cwd, settings })
+        preview.policyForced = preview.policy === 'hierarchy'
+        return options.json === true ? JSON.stringify(preview, null, 2) : formatPreview(preview)
+      } catch (error) {
+        return `Preview failed: ${String(error?.message ?? error)}`
+      }
+    }
+
     if (action === 'retain') {
       if (settings.allowMemoryRetain === false) {
         return 'Refused: memory retention is disabled in bundle settings (allowMemoryRetain: false).'
@@ -2658,14 +2684,14 @@ export function apply(ctx, rawConfig) {
     try {
       commandCtx.commands.register({
         name: 'hindsight',
-        description: 'Hindsight memory: status [--json] | stats [--json] | facts [list [--project <id>]|show <id>|stale|stats|scope|prune [--days N] [--confirm]|seed [reconcile|upsert] [--dry-run] [--project <id>] [--all-projects]|seed-status] [--json] | config [key [val]] [--unset] [--dry-run] [--json] | init [--limit N] | sync [--limit N] [--json] | survey [--dry-run] [--json] | docs [query] [--limit N] [--json] | forget <doc_id|page:id> [--json] | consolidate [--json] | ops [status|active] [--limit N] [--json] | export <file> [--json] | import <file> [--json] | daemon [status|start|stop] [--json] | pages [query] [--limit N] | read <page_id|title|path> [--json] | recall <query> [--limit N] | reflect <query> | retain <note> [--global] | seed [--limit N] | tune [--dry-run] [--overwrite] [--cap N] | revert [--dry-run] | probe | suggest | enable | disable',
+        description: 'Hindsight memory: status [--json] | stats [--json] | facts [list [--project <id>]|show <id>|stale|stats|scope|prune [--days N] [--confirm]|seed [reconcile|upsert] [--dry-run] [--project <id>] [--all-projects]|seed-status] [--json] | config [key [val]] [--unset] [--dry-run] [--json] | init [--limit N] | sync [--limit N] [--json] | survey [--dry-run] [--json] | docs [query] [--limit N] [--json] | forget <doc_id|page:id> [--json] | consolidate [--json] | ops [status|active] [--limit N] [--json] | export <file> [--json] | import <file> [--json] | daemon [status|start|stop] [--json] | pages [query] [--limit N] | read <page_id|title|path> [--json] | recall <query> [--limit N] | preview <query> [--json] | reflect <query> | retain <note> [--global] | seed [--limit N] | tune [--dry-run] [--overwrite] [--cap N] | revert [--dry-run] | probe | suggest | enable | disable',
         async handler(invocation) {
           const parts = String(invocation?.rawInput ?? '').trim().split(/\s+/).filter(Boolean)
           const action = parts.shift() || 'status'
           if (!COMMAND_ACTIONS.includes(action)) {
             return { kind: 'error', text: `Unknown action "${action}". Use ${COMMAND_ACTIONS.join(', ')}.` }
           }
-          const acceptsQuery = ['config', 'docs', 'forget', 'ops', 'pages', 'read', 'recall', 'reflect', 'retain', 'export', 'import', 'daemon', 'facts'].includes(action)
+          const acceptsQuery = ['config', 'docs', 'forget', 'ops', 'pages', 'read', 'recall', 'reflect', 'retain', 'export', 'import', 'daemon', 'facts', 'preview'].includes(action)
           const flags = parseCommandFlags(parts, { allowPositional: acceptsQuery })
           if (flags.unknown) {
             return { kind: 'error', text: `Unknown option "${flags.unknown}". Use --dry-run, --overwrite, --unset, --cap N, --limit N, --project <id>, --days N, --confirm, --current-scope, --all-projects, or --json.` }
@@ -2700,7 +2726,7 @@ export function apply(ctx, rawConfig) {
           if (flags.dryRun && !['tune', 'revert', 'survey', 'config', 'facts'].includes(action)) {
             return { kind: 'error', text: 'Option --dry-run is only valid for tune, revert, survey, config, or facts seed.' }
           }
-          if (flags.json && !['status', 'stats', 'config', 'sync', 'survey', 'docs', 'forget', 'consolidate', 'ops', 'read', 'export', 'import', 'daemon', 'facts'].includes(action)) {
+          if (flags.json && !['status', 'stats', 'config', 'sync', 'survey', 'docs', 'forget', 'consolidate', 'ops', 'read', 'export', 'import', 'daemon', 'facts', 'preview'].includes(action)) {
             return { kind: 'error', text: 'Option --json is only valid for status, stats, config, sync, survey, docs, forget, consolidate, ops, read, export, import, daemon, or facts.' }
           }
           try {
@@ -2721,7 +2747,7 @@ export function apply(ctx, rawConfig) {
               query: flags.positional.join(' '),
               json: flags.json === true,
             })
-            const isError = /^(?:Refused:|Config failed:|Init failed|Sync failed|Survey failed|Docs failed|Forget failed|Consolidate failed|Ops failed|Read failed|Export failed|Import failed|Daemon failed|Seed failed:|Pages failed|Recall failed|Reflect failed|Retain failed|Stats failed|Facts failed|fact prune failed|fact seed (?:reconcile )?failed)/.test(text)
+            const isError = /^(?:Refused:|Config failed:|Init failed|Sync failed|Survey failed|Docs failed|Forget failed|Consolidate failed|Ops failed|Read failed|Export failed|Import failed|Daemon failed|Seed failed:|Pages failed|Recall failed|Reflect failed|Preview failed|Retain failed|Stats failed|Facts failed|fact prune failed|fact seed (?:reconcile )?failed)/.test(text)
             return { kind: isError ? 'error' : 'success', text }
           } catch (error) {
             return { kind: 'error', text: String(error?.message ?? error) }

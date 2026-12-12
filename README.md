@@ -36,7 +36,8 @@ is installed and enabled (`memoryLane: auto`, design rationale and evidence gate
      `/hindsight forget <doc_id|page:id> [--json]`, `/hindsight export <file>`,
      `/hindsight import <file>`, `/hindsight daemon [status|start|stop]`,
      `/hindsight stats`, `/hindsight pages [query]`,
-     `/hindsight recall <query>`, `/hindsight reflect <query>`,
+     `/hindsight recall <query>`, `/hindsight preview <query>` (read-only: what a
+     turn would inject, compiled), `/hindsight reflect <query>`,
      `/hindsight retain <note>`, and `/hindsight seed [--limit N]` (plus opt-in
      `autoSeed: true`, `gitIngest: true`, pure-FS Git object/pack/index reading
      (`lib/git-fs.js`), and zero-LLM `codebaseSurvey` backed by per-bank
@@ -1090,6 +1091,10 @@ the next DSH restart; the profile keeps its own copy of the row config.
   auto-tune opt-out, so a restart does not refill them.
 - `/hindsight pages [query] [--limit N]` — list the bank's page tree, or run
   hybrid search across pages when `query` is provided.
+- `/hindsight preview <query> [--json]` — read-only: read the bank the way the
+  hierarchy policy does, compile the payload into a tree and print the plan, the
+  counts and the result. No profile write, no journal row, no default change; the
+  header names the policy and whether the shared profile pinned it.
 - `/hindsight recall <query> [--limit N]` — recall atomic facts and experiences
   directly from the resolved bank (a tool-side deadline, not the turn deadline,
   because recall is a heavier read than a page lookup).
@@ -1140,7 +1145,7 @@ the next DSH restart; the profile keeps its own copy of the row config.
   browser half, it contributes a **记忆系统** conversation tab, a **记忆系统**
   left-sidebar overview, and a matching right-sidebar panel. All three fill
   their pane instead of sitting in a centered column, and each header shows a
-  `v0.164.0` client chip on a one-line page heading. The activity heatmap stays 26px wide and grows down to meet the composition cards, and the page uses the same inset as `dsh-context` (7px dark, 9px light) plus 10px 12px card padding. The left overview
+  `v0.165.0` client chip on a one-line page heading. The activity heatmap stays 26px wide and grows down to meet the composition cards, and the page uses the same inset as `dsh-context` (7px dark, 9px light) plus 10px 12px card padding. The left overview
   follows the **Context Insights** page design of `dsh-context`: a `MEMORY
   INSIGHTS` header with full panel width, a short reading of the busiest
   day (click it to filter sessions to that day), the main failure group, and

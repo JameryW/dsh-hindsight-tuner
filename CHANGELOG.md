@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.165.0
+
+- **The preview is a command too** (`index.js`, `lib/retrieval/preview.js`): the
+  core moved out of the script and `/hindsight preview <query> [--json]` prints
+  the same report, with the lane checks every command makes and the journal
+  muted. Both the command and the script share one implementation.
+- **The transient-retry test has more slack** (`test/retrieval.mjs`): it failed
+  once under load because the retry had not been scheduled before the 1 s
+  deadline lapsed and the check saw one attempt instead of two; the deadline is
+  1.5 s and the hang 3 s now. The client chip is `v0.165.0`.
+
 ## 0.164.0
 
 - **The preview names the compiler and its condition**

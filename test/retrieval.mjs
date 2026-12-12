@@ -533,7 +533,7 @@ setHandler((entry, send) => {
   if (entry.path === '/retry-then-hang') {
     const attempts = requests.filter((row) => row.path === '/retry-then-hang').length
     if (attempts === 1) return send(502, { detail: 'bad gateway' })
-    return later(1500, () => send(200, { ok: true }))
+    return later(3000, () => send(200, { ok: true }))
   }
   if (entry.path === '/singleflight-shared') return later(150, () => send(200, { ok: true }))
   if (entry.path === '/singleflight-deadlines') return later(300, () => send(200, { ok: true }))
@@ -583,16 +583,18 @@ await check('http-client: a fired absolute deadline aborts in flight and does no
 
 await check('http-client: the transient retry budget is clipped by the absolute deadline', async () => {
   requests.length = 0
-  // 1 s leaves CI scheduling ample room for the immediate 502 and the 50 ms
-  // retry delay while still being far below the server's 1.5 s hang, so the
-  // retry always starts and the second attempt is always deadline-bound.
-  const deadline = createDeadline(1000)
+  // 1.5 s leaves ample room for the immediate 502 and the 50 ms retry delay while
+  // staying far below the server's 3 s hang, so the retry always starts and the
+  // second attempt is always deadline-bound. The slack matters: at 1 s a busy
+  // machine could let the deadline lapse before the retry was scheduled, and the
+  // check then saw one attempt instead of two.
+  const deadline = createDeadline(1500)
   try {
     const startedAt = Date.now()
     const res = await requestHindsight({ apiUrl: baseUrl, path: '/retry-then-hang', timeoutMs: 5000, deadline })
     const elapsed = Date.now() - startedAt
     assert.equal(res.errorCode, 'DEADLINE')
-    assert.ok(elapsed <= 1000 + 1500, `the retry could not spend a second full budget (got ${elapsed}ms)`)
+    assert.ok(elapsed <= 1500 + 3000, `the retry could not spend a second full budget (got ${elapsed}ms)`)
     assert.equal(requests.length, 2, 'one transient retry was attempted, then the deadline stopped it')
   } finally {
     deadline.dispose()
@@ -1168,8 +1170,42 @@ await check('the page payload ceiling is shared, not duplicated', async () => {
   assert.equal(pagePayloadCeiling(-5), 64_000, 'a nonsense budget falls back too')
 })
 
+await check('preview-hierarchy: the shared builder reads the lane and leaves no journal row', async () => {
+  writeConfig({ autoInject: 'pages' })
+  invalidatePagesCache()
+  requests.length = 0
+  setHandler((entry, send) => {
+    if (entry.method === 'POST' && entry.path === bankPath('/memories/recall')) return send(200, { results: FACT_RESULTS })
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/search')) {
+      return send(200, { results: [{ id: 'p1', name: 'KV Cache', path: 'inference/kv', content: 'Parent page: cache lives above the chunk.' }] })
+    }
+    send(404, { detail: 'Not Found' })
+  })
+  const { buildPreview, formatPreview } = await import('../lib/retrieval/preview.js')
+  const settings = settingsFor({}, { HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'hierarchy' })
+  const { result: preview, rows } = await withJournal(() => buildPreview({
+    query: 'KV Cache 迁移需要传输哪些数据',
+    cwd: scratch,
+    settings,
+  }))
+  assert.equal(rows.length, 0, 'a preview writes no journal row')
+  assert.equal(preview.payload, true, 'the lane produced a payload')
+  assert.equal(preview.grain, 'fact')
+  assert.deepEqual(preview.channels, ['recall', 'pages'])
+  assert.ok(preview.pages >= 1, 'the page section is counted')
+  assert.equal(preview.unattached, 1, 'the facts are unattached, so the section is reported')
+  assert.ok(preview.bullets >= 1, 'the facts are counted as bullets')
+  assert.ok(preview.view, 'the payload compiles into a view')
+  assert.ok(preview.view.tokens <= preview.budget, 'the view respects the ceiling')
+  assert.match(preview.view.text, /主题：/)
+  const rendered = formatPreview({ ...preview, policyForced: true })
+  assert.match(rendered, /policy {4}hierarchy \(forced for this preview\)/)
+  assert.match(rendered, /view {6}\d+ of \d+ tokens/)
+})
+
 await check('preview-hierarchy: arguments and rendering are pinned', async () => {
-  const { parseArgs, formatPreview, resolveBudget, PREVIEW_VERSION } = await import('../scripts/preview-hierarchy.mjs')
+  const { parseArgs } = await import('../scripts/preview-hierarchy.mjs')
+  const { formatPreview, resolveBudget, PREVIEW_VERSION } = await import('../lib/retrieval/preview.js')
   const { planHierarchyRetrieval } = await import('../lib/retrieval/hierarchy.js')
   assert.equal(PREVIEW_VERSION, 'dsh-hindsight-tuner/hierarchy-preview@1')
 
