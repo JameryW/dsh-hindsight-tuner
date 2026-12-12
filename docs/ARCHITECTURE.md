@@ -413,6 +413,7 @@ changing the memory backend.
 | 0.152 | the README explains a declined compile | the compiler declines when nothing overlaps and truncation follows; check `inject_view` for `policy: hierarchy` to know whether it ran |
 | 0.153 | the snapshot's hierarchy counters are asserted against the mock daemon | the zero shape is part of the panel contract, so the client can tell "never ran" from "ran and found nothing" |
 | 0.154 | a read-only preview answers "what would the model receive?" | `scripts/preview-hierarchy.mjs` runs the planner, composer, fusion and compiler against the local bank with no profile write, no journal row and no default change; `planHierarchyRetrieval` accepts an explicit grain so a preview cannot report one grain and plan another |
+| 0.155 | the preview is documented | README's development list and `docs/UPGRADE.md`'s quick verify both name it, with the two command shapes |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1602,6 +1603,10 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.155 documents the preview. The script shipped without a mention in README or
+`docs/UPGRADE.md`, so nobody would find it; both now list it among the commands
+that need no model and no network.
 
 v0.154 adds a read-only preview. The opt-in policies are hard to judge from a
 config diff, so `scripts/preview-hierarchy.mjs --query "…"` reads the bank the

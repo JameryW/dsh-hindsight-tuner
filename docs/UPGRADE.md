@@ -68,6 +68,7 @@ node eval/selftest.mjs
 node eval/rehearsal.mjs        # 真实 ab.mjs + mock agent 的离线管线演练
 node scripts/verify-live.mjs   # 可选：检查本机 Hindsight/DSH 实际状态
 node eval/make-fixtures.mjs --out /tmp/eval-fixtures --verify   # 生成可跑的 fixture 包
+node scripts/preview-hierarchy.mjs --query "为什么保留 recall 而不是 pages"  # 只读预览：这一轮会注入什么
 DSH_EVAL_FIXTURE_ROOT=/tmp/eval-fixtures \
   node eval/ab.mjs --tasks /tmp/eval-fixtures/tasks.json --arms A3-H,A3-T --dry-run
 ```

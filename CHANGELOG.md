@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.155.0
+
+- **The preview is documented** (`README.md`, `docs/UPGRADE.md`): the script
+  shipped without a mention in either, so nobody would find it. Both now list
+  `scripts/preview-hierarchy.mjs` among the commands that need no model and no
+  network, with the two command shapes. The client chip is `v0.155.0`.
+
 ## 0.154.0
 
 - **A read-only preview of the compiled payload** (`scripts/preview-hierarchy.mjs`,

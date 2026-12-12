@@ -1140,7 +1140,7 @@ the next DSH restart; the profile keeps its own copy of the row config.
   browser half, it contributes a **记忆系统** conversation tab, a **记忆系统**
   left-sidebar overview, and a matching right-sidebar panel. All three fill
   their pane instead of sitting in a centered column, and each header shows a
-  `v0.154.0` client chip on a one-line page heading. The activity heatmap stays 26px wide and grows down to meet the composition cards, and the page uses the same inset as `dsh-context` (7px dark, 9px light) plus 10px 12px card padding. The left overview
+  `v0.155.0` client chip on a one-line page heading. The activity heatmap stays 26px wide and grows down to meet the composition cards, and the page uses the same inset as `dsh-context` (7px dark, 9px light) plus 10px 12px card padding. The left overview
   follows the **Context Insights** page design of `dsh-context`: a `MEMORY
   INSIGHTS` header with full panel width, a short reading of the busiest
   day (click it to filter sessions to that day), the main failure group, and
@@ -1495,6 +1495,17 @@ node test/config-docs.mjs  # README Configuration table vs schema defaults vs sh
 node eval/selftest.mjs     # A/B harness orchestration, with a fake runner
 node scripts/check-config-docs.mjs  # the same drift guard as a CLI (npm run docs:check)
 node scripts/verify-live.mjs  # this machine, after a restart (not part of npm test)
+node scripts/preview-hierarchy.mjs --query "…"  # read-only: what a turn would inject
+```
+
+`preview-hierarchy` prints the plan, the read counts and the compiled tree for one
+question, using the same planner, composer, fusion and compiler the opt-in
+policies use. It writes no profile and no journal row, changes no default, and
+refuses a non-loopback API URL — so it is safe to run against the live bank:
+
+```sh
+node scripts/preview-hierarchy.mjs --query "为什么保留 recall 而不是 pages"
+node scripts/preview-hierarchy.mjs --query "…" --budget 800 --grain relation --json
 ```
 
 `npm test` runs the unit, smoke, integration, surface and regression suites
