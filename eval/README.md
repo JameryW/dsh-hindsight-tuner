@@ -165,7 +165,46 @@ run meaningful, and it is constrained:
   noise. `--fresh-bank` only derives a new bank id — it does not seed anything.
 
 The generated pack ships empty banks on purpose, so its memory arms will behave
-like `no-memory` tasks until you do this. `test/make-fixtures.mjs` additionally runs the generated
+like `no-memory` tasks until you do this. Two helpers make it concrete:
+
+```sh
+node eval/seed-fixtures.mjs --fixtures /tmp/eval-fixtures --dry-run   # plan + bank ids
+node eval/seed-fixtures.mjs --fixtures /tmp/eval-fixtures             # one document per file, from the fixture only
+```
+
+`eval/agents/memory-lane.mjs` is the agent wrapper for memory arms: it reads the
+task prompt from stdin, asks the plugin's lane for that repository's memory, runs
+it through the governor exactly as a session would (so the arm's
+`retrievalPolicy` / `viewPolicy` / tiers apply), prepends the governed block, and
+then runs the real CLI (`HINDSIGHT_EVAL_AGENT_BIN`, default `claude`). It refuses
+a non-loopback API URL:
+
+```sh
+node eval/ab.mjs --tasks /tmp/eval-fixtures/tasks.json --arms A3-VH,A3-H,A3-T \
+  --primary A3-VH:A3-T \
+  --agent-command '["node","<repo>/eval/agents/memory-lane.mjs"]' \
+  --report /tmp/eval-fixtures/report.json
+```
+
+Treat anything from the generated pack as exploratory: one task per category, no
+preregistered statistics, and a single model family.
+
+### Exploratory sample-pack run (2026-12-12, not gate evidence)
+
+Each fixture bank was seeded from its own files and the arms were driven through
+`eval/agents/memory-lane.mjs` with the local `claude` CLI (one model family):
+
+| arm | success | attempts | cost/solved (tokens) | p50 | p95 |
+| --- | --- | --- | --- | --- | --- |
+| A3-H | 5/5 | 1.00 | 22,836 | 23,891 | 27,511 |
+| A3-VH | 5/5 | 1.00 | 23,373 | 21,339 | 31,894 |
+| A3-T | 5/5 | 1.00 | 23,700 | 28,534 | 29,456 |
+
+Paired `A3-VH − A3-T`: −326.8 tokens, 95% CI [−1,874.8, +1,243.0], p=0.62; success
+and attempts identical. Five tasks, one per category, one model family, no
+preregistered statistics — an exercise, not evidence of a gain. It does show the
+pipeline works end to end with real project memory; it is also a reminder that a
+short prompt is not automatically a saving. `test/make-fixtures.mjs` additionally runs the generated
 pack end-to-end through the real `ab.mjs` with a deterministic solver agent
 (`EVAL_FIXTURE_SOLVER=1`), so the generated tasks are proven runnable as a set,
 not just individually solvable.

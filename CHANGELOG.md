@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.183.0
+
+- **The memory arms are runnable, and the first real run is recorded**
+  (`eval/seed-fixtures.mjs`, `eval/agents/memory-lane.mjs`, `eval/README.md`):
+  the seeder writes each fixture's own files into its bank (never the expected
+  answer), and the wrapper injects the governed memory before the real CLI.
+- **First sample-pack run**: 5 tasks × 3 arms, one model family; every run passed
+  on the first attempt. Cost per solved: A3-H 22,836, A3-VH 23,373, A3-T 23,700
+  tokens; paired `A3-VH − A3-T` −326.8 tokens, 95% CI [−1,874.8, +1,243.0],
+  p=0.62. Exploratory, not gate evidence; the honest reading is "no measured gain
+  on this pack". The client chip is `v0.183.0`.
+
 ## 0.182.0
 
 - **The eval docs say how to prepare the memory bank** (`eval/README.md`): one

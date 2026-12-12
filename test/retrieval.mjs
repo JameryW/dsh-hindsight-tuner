@@ -1441,6 +1441,56 @@ await check('preview-hierarchy: a public API URL is refused before any read', as
   assert.match(run.stderr, /api\.hindsight\.vectorize\.io/, 'and the URL it refused')
 })
 
+await check('eval memory-lane wrapper: stdin, loopback guard and prompt assembly', async () => {
+  const { readStdin, governedMemory } = await import('../eval/agents/memory-lane.mjs')
+  const { PassThrough } = await import('node:stream')
+  const stream = new PassThrough()
+  const reading = readStdin(stream)
+  stream.end('task prompt text')
+  assert.equal(await reading, 'task prompt text', 'the prompt is read from stdin')
+
+  // A non-loopback profile is refused before any read, like the rest of the plugin.
+  const { mkdtempSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = mkdtempSync(join(tmpdir(), 'wrapper-guard-'))
+  const configPath = join(dir, 'coding-agent.json')
+  writeFileSync(configPath, JSON.stringify({ serverMode: 'self-hosted', apiUrl: 'https://api.hindsight.vectorize.io', bankId: 'x', dynamicBankId: false }))
+  const previous = process.env.HINDSIGHT_CONFIG
+  process.env.HINDSIGHT_CONFIG = configPath
+  try {
+    await assert.rejects(
+      () => governedMemory({ prompt: 'q', cwd: scratch }),
+      /refuses a non-loopback API URL/,
+      'the wrapper refuses a public API URL',
+    )
+  } finally {
+    if (previous === undefined) delete process.env.HINDSIGHT_CONFIG
+    else process.env.HINDSIGHT_CONFIG = previous
+  }
+})
+
+await check('eval seed-fixtures: arguments and file collection are bounded', async () => {
+  const { parseArgs, collectFixtureFiles } = await import('../eval/seed-fixtures.mjs')
+  assert.equal(parseArgs(['--fixtures', '/tmp/x']).fixtures, '/tmp/x')
+  assert.equal(parseArgs(['--fixtures=/tmp/x', '--dry-run']).dryRun, true)
+  assert.throws(() => parseArgs(['--bogus']), /unknown argument/)
+  assert.throws(() => parseArgs(['--fixtures']), /requires a directory/)
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const root = mkdtempSync(join(tmpdir(), 'seed-collect-'))
+  mkdirSync(join(root, 'src'))
+  mkdirSync(join(root, 'node_modules'))
+  writeFileSync(join(root, 'README.md'), '# fixture')
+  writeFileSync(join(root, 'src', 'index.js'), 'export const x = 1')
+  writeFileSync(join(root, 'node_modules', 'skip.js'), 'ignored')
+  writeFileSync(join(root, 'binary.bin'), Buffer.from([0, 1, 2]))
+  const files = collectFixtureFiles(root)
+  assert.deepEqual(files.map((file) => file.relative).sort(), ['README.md', 'src/index.js'], 'only allowed files outside skipped dirs')
+  assert.ok(files.every((file) => !file.path.includes('node_modules')))
+})
+
 await check('the /hindsight preview command runs through the plugin surface', async () => {
   // The command is user-facing and was only covered through buildPreview. This
   // assembles the plugin with a fake host and invokes the registered handler.

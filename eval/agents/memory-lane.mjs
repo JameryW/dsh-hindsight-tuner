@@ -1,0 +1,143 @@
+#!/usr/bin/env node
+/**
+ * Memory-lane agent wrapper for the evaluation harness.
+ *
+ * The harness spawns an agent with the task prompt on stdin. This wrapper asks
+ * the plugin's own lane for the turn-time memory of the task's repository, runs
+ * it through the governor (so the arm's `retrievalPolicy`, `viewPolicy`,
+ * `budgetPolicy` and tiers apply exactly as they would in a session), prepends
+ * the governed block to the prompt, and then runs the real agent CLI.
+ *
+ *   --agent-command '["node","<repo>/eval/agents/memory-lane.mjs"]'
+ *
+ * The agent CLI is `HINDSIGHT_EVAL_AGENT_BIN` (default `claude`) plus
+ * `HINDSIGHT_EVAL_AGENT_ARGS` (JSON array, default `["-p","--output-format","json",
+ * "--permission-mode","acceptEdits"]`). Stdout/stderr are inherited so the
+ * harness sees the agent's JSON usage exactly as without this wrapper.
+ *
+ * Everything is local: the lane reads the daemon at the configured loopback URL,
+ * and the wrapper refuses a non-loopback URL before it reads anything.
+ */
+import { spawn } from 'node:child_process'
+import { isLoopbackUrl } from '../../lib/local-api.js'
+import { normalizeConfig } from '../../index.js'
+import { createGovernor } from '../../lib/governor.js'
+import { createMemoryLane, resolveRuntimeTarget } from '../../lib/memory-lane.js'
+import { estimateTokens } from '../../lib/tokens.js'
+
+/** Read all of stdin as text (the harness writes the prompt then closes it). */
+export function readStdin(stream = process.stdin) {
+  return new Promise((resolve, reject) => {
+    const chunks = []
+    stream.setEncoding('utf8')
+    stream.on('data', (chunk) => chunks.push(chunk))
+    stream.on('end', () => resolve(chunks.join('')))
+    stream.on('error', reject)
+  })
+}
+
+/** The message the governor would inject for this memory text. */
+function memoryMessage(text) {
+  return {
+    id: 'memory-lane-eval',
+    role: 'user',
+    source: { kind: 'plugin:hindsight', form: 'recall' },
+    content: [{ type: 'text', text }],
+  }
+}
+
+function messageText(message) {
+  const content = message?.content
+  if (typeof content === 'string') return content
+  if (Array.isArray(content)) {
+    return content.filter((block) => block?.type === 'text').map((block) => block.text).join('\n')
+  }
+  return ''
+}
+
+/**
+ * Build the governed memory block for a prompt.
+ *
+ * @param {object} options
+ * @param {string} options.prompt
+ * @param {string} options.cwd
+ * @param {object} [options.settings]
+ * @returns {Promise<{text: string | null, tokens: number}>}
+ */
+export async function governedMemory({ prompt, cwd = process.cwd(), settings = null } = {}) {
+  const base = settings ?? normalizeConfig({}, process.env)
+  const target = resolveRuntimeTarget(cwd)
+  if (!isLoopbackUrl(target.server.apiUrl)) {
+    throw new Error(`memory-lane wrapper refuses a non-loopback API URL (${target.server.apiUrl})`)
+  }
+  if (target.server.disabled) return { text: null, tokens: 0 }
+  const lane = createMemoryLane({
+    ...base,
+    autoSeed: false,
+    retainSessions: false,
+    manageBankConfig: false,
+    autoReflect: false,
+  })
+  const recall = await lane.fetchTurnRecall({ cwd, promptText: prompt })
+  if (!recall) return { text: null, tokens: 0 }
+  const stats = {
+    sources: {}, stackTurns: 0, preSteps: 0, prestepErrors: 0, totalChars: 0, totalTokens: 0,
+    turns: 0, seen: 0, lastTurnTokens: 0, maxTurnTokens: 0, scenarios: {}, tiers: {}, capped: 0,
+    dropped: 0, trimmedTokens: 0, viewTurns: 0, viewKept: 0, viewOmitted: 0, reentered: 0,
+    deltas: 0, deltaSaved: 0, repeatSkips: 0, savedTokens: 0, lastRepeat: 0,
+  }
+  const meter = { mode: 'fast', measure: estimateTokens, count: estimateTokens, fastCount: estimateTokens }
+  const governor = createGovernor(base, stats, meter, {})
+  try {
+    const decision = await governor.onPreStep(
+      { agent: { session: { header: { id: `eval-${process.pid}`, cwd } } } },
+      async () => ({ kind: 'enter', messages: [memoryMessage(recall)] }),
+    )
+    const message = (decision.messages ?? []).find((entry) => entry?.source?.kind === 'plugin:hindsight')
+    const text = messageText(message)
+    return { text: text || null, tokens: text ? estimateTokens(text) : 0 }
+  } finally {
+    governor.dispose()
+  }
+}
+
+async function main() {
+  const prompt = await readStdin()
+  const governed = await governedMemory({ prompt, cwd: process.cwd() })
+  const banner = governed.text
+    ? `## Project memory (injected by the plugin)\n\n${governed.text}\n\n---\n\n`
+    : ''
+  const bin = process.env.HINDSIGHT_EVAL_AGENT_BIN?.trim() || 'claude'
+  const args = process.env.HINDSIGHT_EVAL_AGENT_ARGS
+    ? JSON.parse(process.env.HINDSIGHT_EVAL_AGENT_ARGS)
+    : ['-p', '--output-format', 'json', '--permission-mode', 'acceptEdits']
+  if (!Array.isArray(args) || args.some((part) => typeof part !== 'string')) {
+    process.stderr.write('memory-lane wrapper: HINDSIGHT_EVAL_AGENT_ARGS must be a JSON string array\n')
+    process.exit(2)
+  }
+  const child = spawn(bin, args, { stdio: ['pipe', 'inherit', 'inherit'], env: process.env })
+  child.stdin.end(`${banner}${prompt}`)
+  child.on('error', (error) => {
+    process.stderr.write(`memory-lane wrapper: cannot start ${bin}: ${error.message}\n`)
+    process.exit(1)
+  })
+  child.on('exit', (code, signal) => {
+    if (signal) process.kill(process.pid, signal)
+    else process.exit(code ?? 1)
+  })
+}
+
+const invokedDirectly = (() => {
+  try {
+    return import.meta.url === new URL(`file://${process.argv[1]}`).href
+  } catch {
+    return false
+  }
+})()
+
+if (invokedDirectly) {
+  main().catch((error) => {
+    process.stderr.write(`memory-lane wrapper: ${String(error?.message ?? error)}\n`)
+    process.exit(1)
+  })
+}

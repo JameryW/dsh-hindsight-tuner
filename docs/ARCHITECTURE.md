@@ -441,6 +441,7 @@ changing the memory backend.
 | 0.180 | absolute-weight evidence ranking was tried and rejected | on the five-question probe it scored 0/1/0 at 800/1,400/2,400 against the baseline's 0/1/1, so it was reverted rather than kept as a plausible knob |
 | 0.181 | the eval docs say to probe the agent before a run | `claude -p "Reply with exactly: PROBE-OK"` (or the chosen `--agent-command`); an unauthenticated CLI records a model failure in every row |
 | 0.182 | the eval docs say how to prepare the memory bank | one bank per fixture from its own history at `asOf`, never the expected answer; reused across arms and fingerprinted; `--fresh-bank` derives an id but seeds nothing |
+| 0.183 | the memory arms have a seeder and a wrapper, and a first real run is recorded | `eval/seed-fixtures.mjs` seeds each fixture from its own files; `eval/agents/memory-lane.mjs` injects the governed memory; 5 tasks × 3 arms all passed, `A3-VH − A3-T` cost −327 tokens with a CI crossing zero — exploratory, not gate evidence |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1630,6 +1631,17 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.183 makes the memory arms runnable and records the first run. Two helpers:
+`eval/seed-fixtures.mjs` seeds each fixture's bank from that repository's own
+files (never the expected answer), and `eval/agents/memory-lane.mjs` reads the
+task prompt from stdin, asks the lane for the repository's memory, runs it
+through the governor with the arm's policies and prepends the governed block
+before the real CLI. The first sample-pack run — 5 tasks × 3 arms, one model
+family — had every run pass on the first attempt; cost per solved was 22,836
+(A3-H), 23,373 (A3-VH) and 23,700 (A3-T), with the paired A3-VH − A3-T interval
+crossing zero (p=0.62). Exploratory only, and the honest reading is "no measured
+gain on this pack", not "promote".
 
 v0.182 documents the missing half of a memory ablation: preparing the bank. One
 bank per fixture, built from the repository's own history cut at the task's
