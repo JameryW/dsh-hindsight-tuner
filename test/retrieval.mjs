@@ -1157,6 +1157,59 @@ await check('config: v0.24 keys have the documented defaults, env overrides and 
 // Cleanup
 // ---------------------------------------------------------------------------
 
+await check('preview-hierarchy: arguments and rendering are pinned', async () => {
+  const { parseArgs, formatPreview, PREVIEW_VERSION } = await import('../scripts/preview-hierarchy.mjs')
+  const { planHierarchyRetrieval } = await import('../lib/retrieval/hierarchy.js')
+  assert.equal(PREVIEW_VERSION, 'dsh-hindsight-tuner/hierarchy-preview@1')
+
+  assert.equal(parseArgs(['--query', 'q']).budget, 2400, 'default ceiling')
+  assert.equal(parseArgs(['--query', 'q', '--budget', '800']).budget, 800)
+  // An explicit grain has to move the channel order with it, or the preview
+  // would report one grain and plan another.
+  assert.deepEqual(planHierarchyRetrieval({ grain: 'relation' }).channels, ['pages', 'recall'], 'explicit grain drives the plan')
+  assert.equal(planHierarchyRetrieval({ grain: 'relation' }).grain, 'relation')
+  assert.equal(parseArgs(['--query=q', '--grain=relation']).grain, 'relation', 'equals form')
+  assert.equal(parseArgs(['--query', 'q', '--json']).json, true)
+  assert.equal(parseArgs([]).query, '')
+  assert.equal(parseArgs(['-h']).help, true)
+  assert.throws(() => parseArgs(['--bogus']), /unknown argument/, 'unknown flag')
+  assert.throws(() => parseArgs(['--query']), /requires a value/, 'missing value')
+  assert.throws(() => parseArgs(['--query', 'q', '--budget', '0']), /positive number/, 'bad budget')
+  assert.throws(() => parseArgs(['--query', 'q', '--grain', 'nope']), /fact, summary or relation/, 'bad grain')
+
+  const base = {
+    grain: 'fact',
+    channels: ['recall', 'pages'],
+    recallBudget: 2000,
+    pages: 2,
+    bullets: 3,
+    attached: 2,
+    unattached: 1,
+    deduped: 0,
+    budget: 800,
+    view: null,
+  }
+  const declined = formatPreview(base)
+  assert.match(declined, /grain fact · channels recall then pages · leaf recall 2000 tokens/)
+  assert.match(declined, /attached 2 · unattached 1/)
+  assert.match(declined, /declined/, 'a declined compile says so instead of printing nothing')
+
+  const rendered = formatPreview({
+    ...base,
+    view: {
+      text: '主题：P\n  证据：一条事实',
+      tokens: 120,
+      kept: 2,
+      blocks: 9,
+      hits: 1,
+      evidence: { kept: 1, rescued: 0, dropped: 2 },
+      reasons: { seed: 2 },
+    },
+  })
+  assert.match(rendered, /120 of 800 tokens · kept 2 of 9 sections · hits 1 · evidence 1 \(2 did not fit\)/)
+  assert.match(rendered, /主题：P/)
+})
+
 cleanup()
 console.log(`retrieval: ${checks} check groups passed`)
 console.log('retrieval: all checks passed')

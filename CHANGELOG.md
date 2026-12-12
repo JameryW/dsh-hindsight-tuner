@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.154.0
+
+- **A read-only preview of the compiled payload** (`scripts/preview-hierarchy.mjs`,
+  `lib/retrieval/hierarchy.js`): `--query` runs the planner, page search and
+  tree walk, leaf recall, fusion and the compiler against the local bank and
+  prints the plan, the counts and the tree. No profile write, no journal row, no
+  default change, and a non-loopback URL is refused.
+- Writing it exposed a hole: `planHierarchyRetrieval` classified its own grain
+  and ignored a caller that already knew it, so the preview reported `relation`
+  while planning the fact channel order. The planner takes an optional `grain`
+  now and the two cannot disagree. The client chip is `v0.154.0`.
+
 ## 0.153.0
 
 - **The snapshot's hierarchy counters are asserted** (`test/surface.mjs`): the
