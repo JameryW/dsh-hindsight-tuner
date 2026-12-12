@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.186.0
+
+- **The needle set is leak-proof and finally discriminates**
+  (`eval/make-needle-set.mjs`, `eval/seed-fixtures.mjs`,
+  `eval/agents/memory-lane.mjs`, `test/retrieval.mjs`): three leaks were closed —
+  the profile document no longer lives in the checkout, it is deleted after
+  seeding (an agent can read any path), and fixtures are committed git repos so
+  each arm gets its own worktree instead of inheriting the previous arm's edit.
+  The checker stores only a SHA-256 of the expected values.
+- **Pilot**: A3-H passed 3/3 at 23,879 tokens per solved task; A3-T failed 3/3
+  after 203,281 tokens per task. First outcome-changing comparison in the repo;
+  it measures reading recall as well as pages, not the compiler alone. The client
+  chip is `v0.186.0`.
+
 ## 0.185.0
 
 - **A sensitive needle set** (`eval/make-needle-set.mjs`, `eval/seed-fixtures.mjs`,

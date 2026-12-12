@@ -444,6 +444,7 @@ changing the memory backend.
 | 0.183 | the memory arms have a seeder and a wrapper, and a first real run is recorded | `eval/seed-fixtures.mjs` seeds each fixture from its own files; `eval/agents/memory-lane.mjs` injects the governed memory; 5 tasks × 3 arms all passed, `A3-VH − A3-T` cost −327 tokens with a CI crossing zero — exploratory, not gate evidence |
 | 0.184 | the eval isolation strips the operator's `retrievalPolicy`, and the first valid comparison finds no saving | the 0.183 matrix was contaminated (every arm inherited the profile's hierarchy policy); the valid 5×2×3 run has A3-H at 22,802 vs A3-T 21,617 tokens per solved task, +1,185 [−158.6, +2,310.8], p=0.069, success equal |
 | 0.185 | a sensitive needle set is generated, seeded and piloted | hidden checkers outside the checkout, deployment profiles only in memory plus distractors; 3-task pilot passes 3/3 both arms with A3-H 3,577 vs A3-T 8,715 tokens, and the set currently separates memory from no memory rather than hierarchy from truncation |
+| 0.186 | the needle set is made leak-proof and starts discriminating | profiles live outside the checkout and are deleted after seeding, checkers store a hash, and fixtures are git checkouts so arms get worktrees; 3-task pilot: A3-H 3/3 at 23,879 tokens, A3-T 0/3 after 203,281 |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1633,6 +1634,15 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.186 makes the needle benchmark actually discriminate. Three leaks had to be
+closed first: the profile document was sitting in the checkout (the agent read
+it), it was left on disk after seeding (any path is readable), and the fixture
+was not a git repository, so the harness could not give arms separate worktrees
+and the treatment's edit became the control's answer. Profiles now live outside
+the checkout and are deleted after seeding, the checker stores a SHA-256 only, and
+fixtures are committed git repos. The pilot then separated the arms for the first
+time: A3-H 3/3 at 23,879 tokens per solved task, A3-T 0/3 after 203,281 tokens.
 
 v0.185 builds the benchmark the earlier attempts lacked. The sample pack is too
 easy for any retrieval change to matter, so `eval/make-needle-set.mjs` generates

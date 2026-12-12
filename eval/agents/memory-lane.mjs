@@ -18,7 +18,8 @@
  * Everything is local: the lane reads the daemon at the configured loopback URL,
  * and the wrapper refuses a non-loopback URL before it reads anything.
  */
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { isLoopbackUrl } from '../../lib/local-api.js'
 import { normalizeConfig } from '../../index.js'
@@ -120,6 +121,22 @@ async function main() {
       tokens: governed.tokens,
     })}\n`)
   }
+  const debugDir = process.env.HINDSIGHT_EVAL_DEBUG_DIR
+  if (debugDir) {
+    try {
+      mkdirSync(debugDir, { recursive: true })
+      const configPath = process.env.HINDSIGHT_CONFIG ?? null
+      writeFileSync(join(debugDir, `${process.env.__DSH_EVAL_TASK ?? 'task'}-${process.pid}.json`), JSON.stringify({
+        configPath,
+        config: configPath ? JSON.parse(readFileSync(configPath, 'utf8')) : null,
+        autoInjectEnv: process.env.HINDSIGHT_AUTO_INJECT ?? null,
+        retrievalPolicyEnv: process.env.HINDSIGHT_TUNER_RETRIEVAL_POLICY ?? null,
+        governed: governed.text,
+      }, null, 2))
+    } catch {
+      // Debug output must never break a run.
+    }
+  }
   const banner = governed.text
     ? `## Project memory (injected by the plugin)\n\n${governed.text}\n\n---\n\n`
     : ''
@@ -131,7 +148,14 @@ async function main() {
     process.stderr.write('memory-lane wrapper: HINDSIGHT_EVAL_AGENT_ARGS must be a JSON string array\n')
     process.exit(2)
   }
-  const child = spawn(bin, args, { stdio: ['pipe', 'inherit', 'inherit'], env: process.env })
+  // Never hand the evaluation's own bookkeeping to the agent: a task's needle
+  // value and id belong to the harness, and an agent that could read them would
+  // bypass memory entirely.
+  const childEnv = { ...process.env }
+  delete childEnv.HINDSIGHT_EVAL_NEEDLE
+  delete childEnv.HINDSIGHT_EVAL_TASK_ID
+  delete childEnv.HINDSIGHT_EVAL_FACT_LOG
+  const child = spawn(bin, args, { stdio: ['pipe', 'inherit', 'inherit'], env: childEnv })
   child.stdin.end(`${banner}${prompt}`)
   child.on('error', (error) => {
     process.stderr.write(`memory-lane wrapper: cannot start ${bin}: ${error.message}\n`)

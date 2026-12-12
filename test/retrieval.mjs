@@ -1464,13 +1464,19 @@ await check('eval needle set: arguments, profiles and hidden checks are generate
   const task = tasks.tasks[0]
   assert.equal(task.category, 'needle')
   assert.ok(task.check.args[0] && existsSync(task.check.args[0]), 'the checker lives outside the repository')
-  assert.equal(existsSync(join(out, task.id, 'memories.json')), true, 'the deployment profile is a memory document')
-  const memories = JSON.parse(readFileSync(join(out, task.id, 'memories.json'), 'utf8'))
+  assert.equal(existsSync(join(out, task.id, 'memories.json')), false, 'the profile is not in the checkout')
+  assert.equal(existsSync(join(out, 'memories', `${task.id}.json`)), true, 'the profile is a memory document outside the checkout')
+  assert.equal(existsSync(join(out, task.id, '.git')), true, 'the fixture is a git checkout so arms get worktrees')
+  const memories = JSON.parse(readFileSync(join(out, 'memories', `${task.id}.json`), 'utf8'))
   assert.equal(memories.filter((entry) => entry.role === 'needle').length, 1)
   assert.ok(memories.filter((entry) => entry.role === 'distractor').length >= 2, 'distractor profiles exist')
   // The checker must fail on the untouched repo and pass once the values are applied.
   const before = spawnSync(process.execPath, [task.check.args[0]], { cwd: join(out, task.id), encoding: 'utf8' })
   assert.equal(before.status, 1, 'the default config does not pass')
+  const checkerSource = readFileSync(task.check.args[0], 'utf8')
+  const needleValues = memories.find((entry) => entry.role === 'needle').content
+  const needleEndpoint = /endpoint=([^\s;]+)/.exec(needleValues)[1].replace(/\.+$/, '')
+  assert.equal(checkerSource.includes(needleEndpoint), false, 'the checker stores a hash, not the values')
   const source = readFileSync(join(out, task.id, 'src', 'config.js'), 'utf8')
   const needle = memories.find((entry) => entry.role === 'needle').content
   const timeout = Number(/timeoutMs=(\d+)/.exec(needle)[1])

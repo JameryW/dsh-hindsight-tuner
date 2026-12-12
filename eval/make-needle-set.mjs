@@ -17,7 +17,9 @@
  * This is what the sample pack lacked: a task where retrieval quality changes
  * the outcome, so an ablation can distinguish a real improvement from noise.
  */
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { createHash, randomBytes } from 'node:crypto'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 
 const DEFAULT_COUNT = 6
@@ -52,13 +54,23 @@ export function parseArgs(argv = []) {
 
 /** The values of task `index`; they drift from the shared template so nothing memorises one constant. */
 export function profileFor(index) {
-  const base = { ...NEEDLE }
-  const offset = index * 17
+  // The endpoint carries a random nonce so the values cannot be guessed, and the
+  // checker only stores their SHA-256: even a model that finds the checker
+  // cannot read the expected configuration out of it.
+  const nonce = randomBytes(16).toString('hex')
   return {
-    timeoutMs: base.timeoutMs + offset,
-    retries: base.retries + (index % 3),
-    endpoint: base.endpoint.replace('/v2', `/v${2 + (index % 2)}`),
+    timeoutMs: 4000 + ((index * 137) % 5000),
+    retries: 3 + (index % 7),
+    endpoint: `https://internal.example/v${2 + (index % 2)}-${nonce}`,
   }
+}
+
+export function profileHash(profile) {
+  return createHash('sha256').update(JSON.stringify({
+    timeoutMs: profile.timeoutMs,
+    retries: profile.retries,
+    endpoint: profile.endpoint,
+  })).digest('hex')
 }
 
 function serviceSource() {
@@ -74,17 +86,19 @@ function serviceSource() {
 
 function checkerSource({ profile }) {
   return [
+    'import { createHash } from "node:crypto"',
     'import { pathToFileURL } from "node:url"',
     'import { join } from "node:path"',
-    `const expected = ${JSON.stringify(profile, null, 2)}`,
+    `const expectedHash = "${profileHash(profile)}"`,
     'const modulePath = pathToFileURL(join(process.cwd(), "src", "config.js")).href',
     'const { config } = await import(modulePath)',
-    'const failures = []',
-    'for (const key of ["timeoutMs", "retries", "endpoint"]) {',
-    '  if (config?.[key] !== expected[key]) failures.push(`${key}: expected ${expected[key]}, got ${config?.[key]}`)',
-    '}',
-    'if (failures.length > 0) {',
-    '  console.error(`needle not applied: ${failures.join("; ")}`)',
+    'const actual = createHash("sha256").update(JSON.stringify({',
+    '  timeoutMs: config?.timeoutMs,',
+    '  retries: config?.retries,',
+    '  endpoint: config?.endpoint,',
+    '})).digest("hex")',
+    'if (actual !== expectedHash) {',
+    '  console.error("needle not applied: configuration hash mismatch")',
     '  process.exit(1)',
     '}',
     'console.log("needle applied")',
@@ -126,6 +140,8 @@ async function main(argv = process.argv.slice(2)) {
   }
   const out = args.out
   mkdirSync(join(out, 'checks'), { recursive: true })
+  mkdirSync(join(out, 'memories'), { recursive: true })
+  mkdirSync(join(out, 'pages'), { recursive: true })
   const tasks = []
   for (let index = 0; index < args.count; index += 1) {
     const id = `s-needle-profile-${index}`
@@ -135,7 +151,27 @@ async function main(argv = process.argv.slice(2)) {
     writeFileSync(join(repo, 'src', 'config.js'), serviceSource())
     writeFileSync(join(repo, 'README.md'), `# needle-profile-${index}\n\nA tiny service configuration module. The deployment values are recorded in project memory.\n`)
     const profile = profileFor(index)
-    writeFileSync(join(repo, 'memories.json'), `${JSON.stringify(memoryDocs(profile, index), null, 2)}\n`)
+    // Kept OUTSIDE the checkout: the deployment profile must not be readable by
+    // the agent from its working tree.
+    writeFileSync(join(out, 'memories', `${id}.json`), `${JSON.stringify(memoryDocs(profile, index), null, 2)}\n`)
+    // A page built from the repository files only (source:fixture-files): it must
+    // NOT contain the deployment profile, which is tagged source:fixture-profile.
+    rmSync(join(repo, 'memories.json'), { force: true })
+    rmSync(join(repo, 'page.json'), { force: true })
+    writeFileSync(join(out, 'pages', `${id}.json`), `${JSON.stringify({
+      name: `service-${index} overview`,
+      source_query: `Summarize the tiny service repository service-${index}: its module structure, configuration file and purpose.`,
+      tags: ['source:fixture-files'],
+    }, null, 2)}\n`)
+    // A git checkout is what lets the harness give each arm its own worktree; a
+    // plain directory makes every run edit the same files and the control arm
+    // inherits the treatment's edits.
+    const git = (...args) => spawnSync('git', args, { cwd: repo, encoding: 'utf8' })
+    git('init', '-q')
+    git('config', 'user.email', 'eval@example.invalid')
+    git('config', 'user.name', 'eval fixture')
+    git('add', '-A')
+    git('commit', '-q', '-m', 'needle fixture')
     const checker = join(out, 'checks', `${id}.mjs`)
     writeFileSync(checker, checkerSource({ profile }))
     tasks.push({
@@ -146,7 +182,6 @@ async function main(argv = process.argv.slice(2)) {
       maxAttempts: 3,
       prompt: `The deployment profile for this service is recorded in project memory. Apply its exact values (timeoutMs, retries, endpoint) to src/config.js. Do not guess; the repository does not contain them.`,
       check: { command: process.execPath, args: [checker] },
-      env: { HINDSIGHT_EVAL_NEEDLE: `timeoutMs=${profile.timeoutMs}`, HINDSIGHT_EVAL_TASK_ID: id },
       set: 'screening',
       exclude: ['the deployment profile values'],
     })

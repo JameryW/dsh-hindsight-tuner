@@ -192,36 +192,38 @@ preregistered statistics, and a single model family.
 ### Sensitive needle set
 
 The sample pack is too easy: both arms pass, so it cannot measure a retrieval
-change. `eval/make-needle-set.mjs` generates the opposite kind of task:
+change. `eval/make-needle-set.mjs` generates the opposite kind of task, and a
+valid version of it needs four properties that took a few attempts to get right:
 
-- the repository contains a service config with placeholder values, and nothing
-  in the checkout says what the deployment values are;
-- the deployment profile (`timeoutMs`, `retries`, `endpoint`) exists only as a
-  memory document in the fixture's bank, surrounded by staging/legacy/canary
-  distractors with different values;
-- the checker is a hidden script outside the checkout that imports the module and
-  asserts all three values, so guessing or reading the repository cannot pass.
+- the deployment profile (`timeoutMs`, `retries`, a random endpoint nonce) is a
+  **memory document only**; the checkout contains placeholders and nothing else;
+- that document is written **outside the checkout** and deleted after seeding, so
+  the only way to read it is the injected memory block (an agent can read any
+  path, so a file left on disk is not a secret);
+- the checker lives outside the checkout and stores only a SHA-256 of the
+  expected values, so reading the checker does not reveal them;
+- the fixture is a **git checkout** so the harness gives each arm its own
+  worktree; without that, the first arm's edit becomes the second arm's answer.
 
 ```sh
 node eval/make-needle-set.mjs --out /tmp/eval-needles --count 6
-node eval/seed-fixtures.mjs --fixtures /tmp/eval-needles
-DSH_EVAL_FIXTURE_ROOT=/tmp/eval-needles HINDSIGHT_EVAL_FACT_LOG=/tmp/eval-needles/facts.jsonl \
+node eval/seed-fixtures.mjs --fixtures /tmp/eval-needles   # seeds banks, creates pages, then removes the profile files
+DSH_EVAL_FIXTURE_ROOT=/tmp/eval-needles \
   node eval/ab.mjs --tasks /tmp/eval-needles/tasks.json --arms A3-H,A3-T \
   --agent-command '["node","<repo>/eval/agents/memory-lane.mjs"]' --report /tmp/eval-needles/report.json
 ```
 
-The wrapper appends one JSON line per run to `HINDSIGHT_EVAL_FACT_LOG` recording
-whether the governed block carried the task's needle value, independent of task
-success.
+**Pilot (3 tasks, A3-H vs A3-T).** A3-H passed 3/3 at 23,879 tokens per solved
+task; A3-T failed 3/3 after 203,281 tokens of exploration per task. That is the
+first comparison in this repo where a memory policy changes the outcome, and it
+measures the policy's core claim — reading recall as well as pages. It is still
+not a compiler comparison: a legacy recall-mode arm would also receive the fact.
+The next benchmark to build is the complementary one: a long page whose needle is
+buried under distractors, so truncation drops it and the hierarchy view must pick
+the right section.
 
-**Pilot (3 tasks, A3-H vs A3-T).** Every run passed on the first attempt; A3-H
-cost 3,577 tokens per solved task against A3-T's 8,715, and the needle value was
-present in all 18 governed blocks. That is not a hierarchy-vs-truncation result:
-these banks have no pages, so the pages-only arm falls back to recall and also
-receives the fact. The set currently discriminates **memory vs no memory**; the
-next step is seeding a page from the repository files (not the profile documents)
-so the pages-only control stops falling back and the compiler comparison becomes
-meaningful.
+`HINDSIGHT_EVAL_DEBUG_DIR` makes the wrapper dump the exact governed block and the
+resolved agent config per run, which is how the leaks above were found.
 
 ### Exploratory sample-pack runs (2026-12-12, not gate evidence)
 

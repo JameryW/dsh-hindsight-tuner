@@ -22,8 +22,9 @@
  * that — check the daemon profile's `HINDSIGHT_API_LLM_*` settings first.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { basename, join, relative } from 'node:path'
-import { retainMemories } from '../lib/http-client.js'
+import { basename, dirname, join, relative } from 'node:path'
+import { rmSync } from 'node:fs'
+import { listPages, readPage, requestHindsight, retainMemories } from '../lib/http-client.js'
 import { resolveRuntimeTarget } from '../lib/memory-lane.js'
 
 const MAX_FILE_BYTES = 64 * 1024
@@ -31,6 +32,7 @@ const MAX_FILES = 40
 const ALLOWED = /\.(?:md|mjs|c?js|json|txt|ya?ml)$/i
 const SKIP_DIRS = new Set(['node_modules', '.git', '.pnpm', 'dist', 'coverage'])
 const MEMORY_FILE = 'memories.json'
+const PAGE_FILE = 'page.json'
 
 /**
  * Collect the files worth seeding, deterministically.
@@ -50,7 +52,7 @@ export function collectFixtureFiles(root) {
         continue
       }
       if (files.length >= MAX_FILES) return
-      if (name === MEMORY_FILE) continue
+      if (name === MEMORY_FILE || name === PAGE_FILE) continue
       if (!ALLOWED.test(name) || stat.size > MAX_FILE_BYTES) continue
       files.push({ path: full, relative: relative(root, full), content: readFileSync(full, 'utf8') })
     }
@@ -60,11 +62,12 @@ export function collectFixtureFiles(root) {
 }
 
 export function parseArgs(argv = []) {
-  const args = { fixtures: '', dryRun: false, json: false }
+  const args = { fixtures: '', dryRun: false, json: false, keepMemories: false }
   for (let index = 0; index < argv.length; index += 1) {
     const raw = String(argv[index])
     if (raw === '--dry-run') args.dryRun = true
     else if (raw === '--json') args.json = true
+    else if (raw === '--keep-memories') args.keepMemories = true
     else if (raw === '--fixtures') {
       const value = argv[++index]
       if (!value) throw new Error('--fixtures requires a directory')
@@ -124,10 +127,15 @@ async function main(argv = process.argv.slice(2)) {
       content: `Fixture file ${file.relative} of ${basename(entry.cwd)}:\n\n${file.content}`,
       document_id: `fixture-${basename(entry.cwd)}-${file.relative.replace(/[^A-Za-z0-9._-]+/g, '-')}`,
       context: `fixture ${basename(entry.cwd)} · ${file.relative}`,
+      tags: ['source:fixture-files', 'harness:eval'],
     }))
     // A generated needle fixture keeps its deployment profile here, outside the
     // checkout on purpose: the only way to learn the values is project memory.
-    const memoryPath = join(entry.cwd, MEMORY_FILE)
+    // Memory documents live outside the checkout (a sibling `memories/<id>.json`)
+    // so the agent cannot read them from its working tree; an in-repo file is
+    // still accepted for hand-written fixtures.
+    const externalMemoryPath = join(dirname(entry.cwd), 'memories', `${basename(entry.cwd)}.json`)
+    const memoryPath = existsSync(externalMemoryPath) ? externalMemoryPath : join(entry.cwd, MEMORY_FILE)
     if (existsSync(memoryPath)) {
       const memories = JSON.parse(readFileSync(memoryPath, 'utf8'))
       for (const memory of Array.isArray(memories) ? memories : []) {
@@ -136,6 +144,7 @@ async function main(argv = process.argv.slice(2)) {
           content: memory.content,
           document_id: memory.document_id ?? `memory-${items.length}`,
           context: memory.role === 'needle' ? 'deployment profile' : 'profile variant',
+          tags: ['source:fixture-profile', 'harness:eval'],
         })
       }
     }
@@ -156,9 +165,61 @@ async function main(argv = process.argv.slice(2)) {
     })
     if (!result.ok) {
       failures += 1
-      process.stderr.write(`seed: ${entry.task}: bank ${entry.resolution?.bank ?? target.resolution.bank}: ${result.status} ${result.error}\n`)
-    } else {
-      process.stdout.write(`seeded ${entry.task}: ${items.length} file(s) → ${target.resolution.bank}\n`)
+      process.stderr.write(`seed: ${entry.task}: bank ${target.resolution.bank}: ${result.status} ${result.error}\n`)
+      continue
+    }
+    process.stdout.write(`seeded ${entry.task}: ${items.length} file(s) → ${target.resolution.bank}\n`)
+    // A secret that stays on disk is not a secret: the agent can read any path.
+    // Once the profile documents are in the bank, the file is removed, so the
+    // only way to learn the values is the injected memory block.
+    if (memoryPath === externalMemoryPath && existsSync(memoryPath) && args.keepMemories !== true) {
+      rmSync(memoryPath, { force: true })
+      process.stdout.write(`seeded ${entry.task}: profile documents removed from disk (bank only)\n`)
+    }
+    const externalPagePath = join(dirname(entry.cwd), 'pages', `${basename(entry.cwd)}.json`)
+    const pagePath = existsSync(externalPagePath) ? externalPagePath : join(entry.cwd, PAGE_FILE)
+    if (existsSync(pagePath)) {
+      const page = JSON.parse(readFileSync(pagePath, 'utf8'))
+      const created = await requestHindsight({
+        apiUrl: target.server.apiUrl,
+        apiToken: target.server.token,
+        bankId: target.resolution.bank,
+        path: '/pages',
+        method: 'POST',
+        body: {
+          name: String(page.name ?? `${basename(entry.cwd)} overview`),
+          source_query: String(page.source_query ?? 'Summarize this repository.'),
+          tags: Array.isArray(page.tags) ? page.tags : ['source:fixture-files'],
+          max_tokens: 1200,
+        },
+        timeoutMs: 60_000,
+      })
+      let pageId = String(created.data?.page_id ?? created.data?.id ?? '')
+      if (!created.ok || !pageId) {
+        // A rerun finds the page from the previous seed: reuse it when its name
+        // matches, so seeding stays idempotent.
+        if (created.status === 409) {
+          const tree = await listPages({ apiUrl: target.server.apiUrl, apiToken: target.server.token, bankId: target.resolution.bank, useCache: false })
+          const wanted = String(page.name ?? `${basename(entry.cwd)} overview`)
+          const found = (tree.pages ?? []).find((candidate) => candidate.name === wanted)
+          pageId = found?.id ? String(found.id) : ''
+        }
+        if (!pageId) {
+          failures += 1
+          process.stderr.write(`seed: ${entry.task}: page failed ${created.status} ${created.error}\n`)
+          continue
+        }
+      }
+      // Page bodies are generated asynchronously; wait until it has text so the
+      // pages-only arm cannot fall back to recall on an empty page.
+      let ready = false
+      for (let attempt = 0; attempt < 30 && !ready; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 3000))
+        const read = await readPage({ apiUrl: target.server.apiUrl, apiToken: target.server.token, bankId: target.resolution.bank, pageId, useCache: false })
+        ready = Boolean(read.ok && read.content.trim().length > 0)
+      }
+      process.stdout.write(`seeded ${entry.task}: page ${pageId} ${ready ? 'ready' : 'still generating'}\n`)
+      if (!ready) failures += 1
     }
   }
   return failures === 0 ? 0 : 1
