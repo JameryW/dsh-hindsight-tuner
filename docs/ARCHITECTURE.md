@@ -407,6 +407,7 @@ changing the memory backend.
 | 0.146 | the gates CLI is tested for the exploratory-arm report | `--json` carries `exploratoryArms` and the text mode names the arm; the extra arm does not change the gate result |
 | 0.147 | every documented constant has a reader | `MAX_CANDIDATE_NODES`, `CHILD_SUPPORT_MIN_COUNT` and `COMPONENT_KEYS` join the pinned set; a scan found no leftover debug code, no removed-symbol references and no unread export outside `linkNodes` |
 | 0.148 | the roadmap is asserted to be one ordered row per release | `config-docs` checks no duplicate and ascending major/minor; the comparison is by integer parts, because `0.100` is the hundredth minor and not 0.1 |
+| 0.149 | a view-only candidate arm separates the compiler from the double read | `A3-VH` pins `viewPolicy: hierarchy` with retrieval unchanged, so `A3-VH:A3-T` and `A3-H:A3-T` answer different questions |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1596,6 +1597,15 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.149 adds a view-only candidate arm. `A3-H` turns on hierarchy retrieval and
+receives the hierarchy compiler only because retrieval selected it
+(`inferred: true`), so its result mixes two changes: reading both altitudes and
+compiling a tree. `A3-VH` keeps A3-T's governance and pins
+`viewPolicy: hierarchy` with retrieval left at the default, so `A3-VH:A3-T`
+measures the compiler and `A3-H:A3-T` measures the double read. Both stay
+candidates; the preregistered primary is unchanged and `eval/selftest.mjs`
+pins the new arm's shape.
 
 v0.148 asserts the roadmap is an index. The table is oldest-first with one row
 per release; a mis-sorted or duplicated row would quietly break the only place

@@ -305,7 +305,7 @@ that file, a custom arms JSON file, or an inline JSON array. Default arms are
 | --- | --- | --- | --- |
 | P0 | Failure-feedback protocol: does structured failure information reduce attempts? | R0 no hint, R1 raw error, R2 structured pitfall | `R2:R0` |
 | P1 | Memory source: do Hindsight Pages beat no memory and handwritten conventions? | A0 no memory, A1 handwritten conventions, A2 reflect, A3 pages. A3-C is a later ablation, not the primary | `A3:A1` (A3-C vs A3 only after the screening preflight) |
-| P2 | Injection view/budget: truncation vs Budgeted View at equal memory and equal pinned budget | A3 unbounded native pages, A3-T tuner truncation, A3-V Budgeted View; A3-U (utility compile), A3-R (adaptive router) and A3-H (hierarchy retrieval) are exploratory candidates | `A3-V:A3-T` (secondary `A3-V:A3`; A3-U/A3-R/A3-H are reported next to A3-T/A3-V, no gate yet) |
+| P2 | Injection view/budget: truncation vs Budgeted View at equal memory and equal pinned budget | A3 unbounded native pages, A3-T tuner truncation, A3-V Budgeted View; A3-U (utility compile), A3-R (adaptive router), A3-H (hierarchy retrieval) and A3-VH (hierarchy view pinned, retrieval unchanged) are exploratory candidates | `A3-V:A3-T` (secondary `A3-V:A3`; A3-U/A3-R/A3-H/A3-VH are reported next to A3-T/A3-V, no gate yet) |
 | P3 | Fact provenance: oracle-promoted facts vs raw session facts | A4 oracle-promoted facts, A5 raw session facts | `A4:A5` |
 
 `--primary TREATMENT:BASELINE` is preregistration: the report always shows the
@@ -468,6 +468,13 @@ Two preregistered causal questions decide whether the memory governor ships:
   degrading tasks?** `A3-V` (budgeted view) versus `A3-T` (truncate) at the same
   pinned ceiling, with `A3` (unbounded) as the upper bound. Primary
   `A3-V:A3-T`, secondary `A3-V:A3`.
+
+**A3-VH separates the compiler from the double read.** A3-H turns on hierarchy
+retrieval and gets the hierarchy compiler only because retrieval selected it
+(`inferred: true`); A3-VH pins `viewPolicy: hierarchy` with retrieval left at
+the default, so `A3-VH:A3-T` measures the tree compiler and `A3-H:A3-T`
+measures reading both altitudes. Run them together when you want to know which
+of the two moved cost or success.
 
 **A3-H is a candidate, not a primary.** It keeps the A3-T governance and turns on
 hierarchy retrieval. Run it beside A3-T. A win has to show up in success and

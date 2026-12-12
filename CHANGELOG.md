@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.149.0
+
+- **A view-only candidate arm** (`eval/arms.example.json`, `eval/README.md`,
+  `eval/selftest.mjs`): `A3-H` turns on hierarchy retrieval and gets the
+  hierarchy compiler only because retrieval selected it, so its result mixes two
+  changes. `A3-VH` keeps A3-T's governance and pins `viewPolicy: hierarchy` with
+  retrieval left at the default: `A3-VH:A3-T` measures the compiler,
+  `A3-H:A3-T` measures the double read. Both stay candidates, the preregistered
+  primary is unchanged, and the selftest pins the new arm's shape. The client
+  chip is `v0.149.0`.
+
 ## 0.148.0
 
 - **The roadmap is asserted to be an ordered index** (`test/config-docs.mjs`):

@@ -2768,6 +2768,21 @@ async function abChecks(repoDir, tempRoot) {
     equal(arm.tunerSettings['raw.viewPolicy'], 'truncate', 'the stored view policy stays truncate')
     equal(arm.gate, 'P2', 'A3-H belongs to the P2 gate')
 
+    // The compiler and the two-altitude read are separate questions. A3-H turns
+    // both on; A3-VH pins only the compiler, so an ablation can tell which one
+    // moved the cost.
+    const viewArm = resolved.arms.find((entry) => entry.name === 'A3-VH')
+    if (!viewArm) throw new Error('A3-VH is missing from the example arms')
+    equal(viewArm.env.HINDSIGHT_TUNER_VIEW_POLICY, 'hierarchy', 'A3-VH pins the hierarchy view')
+    equal(
+      viewArm.env.HINDSIGHT_TUNER_RETRIEVAL_POLICY,
+      undefined,
+      'A3-VH leaves retrieval at its default',
+    )
+    equal(viewArm.tunerSettings['raw.viewPolicy'], 'hierarchy', 'the profile pin matches')
+    equal(viewArm.gate, 'P2', 'A3-VH belongs to the P2 gate')
+    equal(p2.arms.includes('A3-VH'), true, 'A3-VH is measured beside the pinned arms')
+
     // Every arm carries the same settings twice: `env` is what the harness
     // applies, `tunerSettings` is what an operator pins in the profile. They
     // must not drift apart, or a run silently uses a different configuration
