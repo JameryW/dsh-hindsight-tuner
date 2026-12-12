@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.180.0
+
+- **Absolute-weight evidence ranking was tried and rejected** (`eval/README.md`):
+  the earlier probe suggested admission drops a specific fact, so ranking by
+  `overlap × √tokens` was tried on the same five questions — 0/5, 1/5, 0/5 at
+  800/1,400/2,400 against the baseline's 0/5, 1/5, 1/5. No better, worse at the
+  deepest tier, so it was reverted and the negative result recorded. The client
+  chip is `v0.180.0`.
+
 ## 0.179.0
 
 - **`npm run preview -- --query …`** (`package.json`, `README.md`): a short form

@@ -489,6 +489,12 @@ not a sample, but this is the opposite of a reason to promote the tree on shape
 alone: the ablation has to measure success, and evidence admission is the first
 thing to look at if it loses.
 
+One candidate fix was tried and rejected: ranking evidence by absolute matched
+weight (`overlap × √tokens`) instead of the length-normalised score. On the same
+five-question probe it carried the target in 0/5, 1/5 and 0/5 at 800/1,400/2,400,
+against the baseline's 0/5, 1/5 and 1/5 — no better, and worse at the deepest
+tier. It was reverted rather than kept as a plausible-looking knob.
+
 **A declined compile is not a compile.** The compiler returns nothing when no
 candidate shares a word with the question, and the governor then falls back to
 ordinary truncation — the same output A3-T would have produced. This is easy to

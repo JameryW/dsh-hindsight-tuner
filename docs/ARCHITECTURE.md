@@ -438,6 +438,7 @@ changing the memory backend.
 | 0.177 | the preview splits the preference block, and a negative probe is recorded | the governor reserves the cross-project block before any view, so the preview must too; a crude exact-phrase probe found the tree carrying the target in 0–1/3 cases vs truncation's 1–2/3 |
 | 0.178 | a preference-only payload is not a declined compile | when the lane returns only the cross-project block the preview says so, rather than blaming the compiler for a payload it never saw |
 | 0.179 | the preview has an npm script, and the tarball is checked | `npm run preview -- --query …`; `npm pack --dry-run` lists 145 files (1.1 MB) including the script and `lib/retrieval/preview.js`, with no node_modules |
+| 0.180 | absolute-weight evidence ranking was tried and rejected | on the five-question probe it scored 0/1/0 at 800/1,400/2,400 against the baseline's 0/1/1, so it was reverted rather than kept as a plausible knob |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1627,6 +1628,14 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.180 records a rejected change. Evidence admission ranks lines by a
+length-normalised lexical score, and the earlier probe suggested it drops a
+specific fact. Ranking by absolute matched weight (`overlap × √tokens`) was tried
+on the same five questions: 0/5, 1/5, 0/5 at 800/1,400/2,400 against the
+baseline's 0/5, 1/5, 1/5 — no better and worse at the deepest tier. It was
+reverted, and `eval/README.md` says so, so the next attempt starts from evidence
+rather than from a plausible knob.
 
 v0.179 adds `npm run preview -- --query "…"` as a short form and checks the
 published tarball. The pack listing was blocked by a root-owned npm cache in this
