@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.184.0
+
+- **The eval isolation strips the operator's `retrievalPolicy`**
+  (`eval/ab.mjs`, `eval/selftest.mjs`): the 0.183 matrix was contaminated —
+  every arm inherited `retrievalPolicy: hierarchy` from the operator's profile,
+  so the "truncation" control read hierarchy too. The key is now stripped
+  unconditionally, with a selftest assertion that it never leaks into a run.
+- **The first valid comparison finds no saving** (`eval/README.md`): 5 tasks ×
+  2 arms × 3 repeats, all runs passing on the first attempt. A3-H costs 22,802
+  tokens per solved task against A3-T's 21,617: +1,185, 95% CI [−158.6,
+  +2,310.8], p=0.069, 4 of 5 task clusters signed toward the control. Exploratory,
+  not gate evidence; the earlier −327 reading is withdrawn. The client chip is
+  `v0.184.0`.
+
 ## 0.183.0
 
 - **The memory arms are runnable, and the first real run is recorded**

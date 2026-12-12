@@ -189,25 +189,31 @@ node eval/ab.mjs --tasks /tmp/eval-fixtures/tasks.json --arms A3-VH,A3-H,A3-T \
 Treat anything from the generated pack as exploratory: one task per category, no
 preregistered statistics, and a single model family.
 
-### Exploratory sample-pack run (2026-12-12, not gate evidence)
+### Exploratory sample-pack runs (2026-12-12, not gate evidence)
 
-Each fixture bank was seeded from its own files and the arms were driven through
-`eval/agents/memory-lane.mjs` with the local `claude` CLI (one model family):
+**The first matrix was invalid, and the fix matters.** It ran `A3-H, A3-VH, A3-T`
+once per task while the operator's `~/.hindsight/coding-agent.json` carried
+`retrievalPolicy: hierarchy` — a setting the harness copied into the isolated
+config for every arm. The control arm was therefore reading hierarchy too, and
+the "no difference" result compared three hierarchy variants. `eval/ab.mjs` now
+strips `retrievalPolicy` from the base config unconditionally (an arm that wants
+it must set it), and `eval/selftest.mjs` asserts the operator's value never leaks
+into a run.
+
+The valid comparison is `A3-H` (hierarchy retrieval) against `A3-T` (truncation),
+5 tasks × 2 arms × 3 repeats = 30 runs, one model family:
 
 | arm | success | attempts | cost/solved (tokens) | p50 | p95 |
 | --- | --- | --- | --- | --- | --- |
-| A3-H | 5/5 | 1.00 | 22,836 | 23,891 | 27,511 |
-| A3-VH | 5/5 | 1.00 | 23,373 | 21,339 | 31,894 |
-| A3-T | 5/5 | 1.00 | 23,700 | 28,534 | 29,456 |
+| A3-H | 15/15 | 1.00 | 22,802 | 23,470 | 34,509 |
+| A3-T | 15/15 | 1.00 | 21,617 | 21,074 | 40,182 |
 
-Paired `A3-VH − A3-T`: −326.8 tokens, 95% CI [−1,874.8, +1,243.0], p=0.62; success
-and attempts identical. Five tasks, one per category, one model family, no
-preregistered statistics — an exercise, not evidence of a gain. It does show the
-pipeline works end to end with real project memory; it is also a reminder that a
-short prompt is not automatically a saving. `test/make-fixtures.mjs` additionally runs the generated
-pack end-to-end through the real `ab.mjs` with a deterministic solver agent
-(`EVAL_FIXTURE_SOLVER=1`), so the generated tasks are proven runnable as a set,
-not just individually solvable.
+Paired `A3-H − A3-T`: **+1,185 tokens**, 95% CI [−158.6, +2,310.8], p=0.069;
+success and attempts identical, 4 of 5 task clusters signed toward A3-T. So on
+this pack hierarchy retrieval does not save tokens; it may cost slightly more.
+That is an exercise, not gate evidence — five tasks, one model family, no
+preregistered statistics — but it is the opposite of a promotion signal, and the
+earlier "−327 tokens" reading must not be quoted.
 
 ## Randomized assignment planning (experimental P2R)
 

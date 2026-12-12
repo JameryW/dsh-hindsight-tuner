@@ -442,6 +442,7 @@ changing the memory backend.
 | 0.181 | the eval docs say to probe the agent before a run | `claude -p "Reply with exactly: PROBE-OK"` (or the chosen `--agent-command`); an unauthenticated CLI records a model failure in every row |
 | 0.182 | the eval docs say how to prepare the memory bank | one bank per fixture from its own history at `asOf`, never the expected answer; reused across arms and fingerprinted; `--fresh-bank` derives an id but seeds nothing |
 | 0.183 | the memory arms have a seeder and a wrapper, and a first real run is recorded | `eval/seed-fixtures.mjs` seeds each fixture from its own files; `eval/agents/memory-lane.mjs` injects the governed memory; 5 tasks × 3 arms all passed, `A3-VH − A3-T` cost −327 tokens with a CI crossing zero — exploratory, not gate evidence |
+| 0.184 | the eval isolation strips the operator's `retrievalPolicy`, and the first valid comparison finds no saving | the 0.183 matrix was contaminated (every arm inherited the profile's hierarchy policy); the valid 5×2×3 run has A3-H at 22,802 vs A3-T 21,617 tokens per solved task, +1,185 [−158.6, +2,310.8], p=0.069, success equal |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1631,6 +1632,16 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.184 corrects the first run. Its matrix was contaminated: the operator's
+profile had `retrievalPolicy: hierarchy`, and the harness copied that key into
+every arm's isolated config, so the "truncation" control was reading hierarchy as
+well. The isolation now strips `retrievalPolicy` unconditionally and the selftest
+asserts it. The valid comparison — 5 tasks × 2 arms × 3 repeats — has every run
+passing on the first attempt, with A3-H at 22,802 tokens per solved task against
+A3-T's 21,617: +1,185, CI [−158.6, +2,310.8], p=0.069, 4 of 5 clusters toward the
+control. No saving, possibly a small penalty; the earlier −327 reading is
+withdrawn.
 
 v0.183 makes the memory arms runnable and records the first run. Two helpers:
 `eval/seed-fixtures.mjs` seeds each fixture's bank from that repository's own

@@ -1342,7 +1342,10 @@ function stripOverriddenKeys(section, keys) {
 }
 
 function prepareIsolatedConfigKeys(baseEnv, overrideEnv) {
-  const overriddenKeys = new Set()
+  // `retrievalPolicy` is an experiment knob the operator may have turned on in
+  // their profile. An arm that does not name it must run the default, not the
+  // operator's current choice, or the control arm silently becomes a treatment.
+  const overriddenKeys = new Set(['retrievalPolicy'])
   for (const [envName, value] of Object.entries(overrideEnv ?? {})) {
     if (value === undefined) continue
     const configKey = ENV_TO_CONFIG_KEY[envName]

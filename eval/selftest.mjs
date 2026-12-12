@@ -3307,6 +3307,7 @@ async function abChecks(repoDir, tempRoot) {
       cfgFile,
       JSON.stringify({
         apiToken: 'keep-secret',
+        retrievalPolicy: 'hierarchy',
         autoInject: 'pages',
         injectTimeoutMs: 7000,
         harnesses: { dsh: { autoInject: 'recall', pageSearchLimit: 6 } },
@@ -3356,6 +3357,7 @@ async function abChecks(repoDir, tempRoot) {
       equal(seen.cfg.apiToken, 'keep-secret', 'non-overridden top-level key kept')
       equal(seen.cfg.injectTimeoutMs, 7000, 'non-overridden injectTimeoutMs kept')
       equal('autoInject' in seen.cfg, false, 'top-level autoInject stripped')
+      equal('retrievalPolicy' in seen.cfg, false, "the operator's retrievalPolicy never leaks into an arm")
       equal('autoInject' in seen.cfg.harnesses.dsh, false, 'harnesses.dsh.autoInject stripped')
       equal(seen.cfg.harnesses.dsh.pageSearchLimit, 6, 'non-overridden harness key kept')
       equal('autoInject' in seen.cfg.paths[repoDir], false, 'paths.*.autoInject stripped')
