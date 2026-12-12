@@ -689,6 +689,36 @@ check('a page bought for its evidence is dropped when no line of it fits', () =>
   assert.equal(view.text.includes('无关的长证据'), false)
 })
 
+check('a quoted marker line does not mark a subsection as a hit', () => {
+  // The marker is this compiler's own line. A page body that documents the
+  // format would otherwise smuggle its own subsection into the payload with the
+  // search prior, even for an unrelated question.
+  const quoted = [
+    '## 文档页 (pageId: p1)',
+    '',
+    '### 本插件的标记',
+    '',
+    '命中：是',
+    '',
+    '这段讲的是标记本身，和检索无关。',
+  ].join('\n')
+  assert.equal(nodesFromMarkdown(quoted).filter((node) => node.hit).length, 0)
+  assert.equal(
+    hierarchyView({ text: quoted, contextText: '完全不相关的查询', budget: 300, count: estimateTokens }),
+    null,
+    'nothing is seeded by a quoted line',
+  )
+  // A real page heading still carries the prior.
+  const real = [
+    '## Architecture (pageId: p1)',
+    '',
+    '命中：是',
+    '',
+    'The retrieval pipeline keeps a parent chain and a decayed score.',
+  ].join('\n')
+  assert.equal(nodesFromMarkdown(real).filter((node) => node.hit).length, 2)
+})
+
 check('a page the bank returned survives a question that shares no word with it', () => {
   const text = [
     '## Architecture (pageId: p1)',

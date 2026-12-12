@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.139.0
+
+- **A quoted marker line marks nothing** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): a page body that quotes `命中：是` — the
+  documentation for this format does — marked its own subsection as a bank
+  search hit, so an unrelated turn could keep that subsection on the prior
+  alone. The marker is honoured only on a heading that ends in `(pageId: …)`,
+  the shape this compiler writes. The client chip is `v0.139.0`.
+
 ## 0.138.0
 
 - **An inline evidence line is not prefixed twice** (`lib/retrieval/hierarchy.js`,

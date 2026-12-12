@@ -397,6 +397,7 @@ changing the memory backend.
 | 0.136 | selection is bounded on a pathological payload | `MAX_CANDIDATE_NODES` caps the greedy scan at 256 nodes ranked by the zero-redundancy joint; 4,801 nodes went from 117 s to 1.4 s and the test suite from 20 s to 2.4 s |
 | 0.137 | the adaptive tiers are tested with the view | the first recall of a session takes the deep ceiling and is not compiled; a repeated recall drops to the light ceiling and the tree has to fit 800 tokens |
 | 0.138 | an inline evidence line is not prefixed twice | the 0.116 split prefixed every piece, so an authored `证据：…` line rendered `证据：证据：…`; an empty marker now yields no line at all |
+| 0.139 | a quoted marker line marks nothing | `命中：是` is honoured only on a heading ending in `(pageId: …)`, so a page documenting the format cannot seed its own subsection into an unrelated turn |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1586,6 +1587,12 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.139 restricts the search marker to the heading it was written for. A page
+body that quotes `命中：是` — the documentation for this format does — marked its
+own subsection as a bank search hit, so an unrelated turn could keep that
+subsection on the prior alone. The marker is now honoured only on a heading that
+ends in `(pageId: …)`, which is the shape this compiler writes.
 
 v0.138 stops prefixing an inline evidence line twice. The 0.116 split prefixed
 every piece it produced, which was right for bullets and wrong for a page body
