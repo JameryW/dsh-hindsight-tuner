@@ -132,7 +132,10 @@ import { DEFAULT_VIEW_CONTEXT_MESSAGES } from './lib/view.js'
 const PLUGIN = 'hindsight-tuner'
 const ACTIONS = ['status', 'tune', 'revert', 'probe', 'suggest', 'enable', 'disable']
 const READ_ACTIONS = ['status', 'probe', 'suggest']
-const COMMAND_ACTIONS = [...ACTIONS, 'config', 'init', 'sync', 'survey', 'docs', 'forget', 'consolidate', 'ops', 'export', 'import', 'daemon', 'seed', 'pages', 'read', 'recall', 'reflect', 'retain', 'stats', 'facts', 'preview']
+/** The `/hindsight` help line. Kept next to the action list so both grow together. */
+export const COMMAND_DESCRIPTION = 'Hindsight memory: status [--json] | stats [--json] | facts [list [--project <id>]|show <id>|stale|stats|scope|prune [--days N] [--confirm]|seed [reconcile|upsert] [--dry-run] [--project <id>] [--all-projects]|seed-status] [--json] | config [key [val]] [--unset] [--dry-run] [--json] | init [--limit N] | sync [--limit N] [--json] | survey [--dry-run] [--json] | docs [query] [--limit N] [--json] | forget <doc_id|page:id> [--json] | consolidate [--json] | ops [status|active] [--limit N] [--json] | export <file> [--json] | import <file> [--json] | daemon [status|start|stop] [--json] | pages [query] [--limit N] | read <page_id|title|path> [--json] | recall <query> [--limit N] | preview <query> [--json] | reflect <query> | retain <note> [--global] | seed [--limit N] | tune [--dry-run] [--overwrite] [--cap N] | revert [--dry-run] | probe | suggest | enable | disable'
+
+export const COMMAND_ACTIONS = [...ACTIONS, 'config', 'init', 'sync', 'survey', 'docs', 'forget', 'consolidate', 'ops', 'export', 'import', 'daemon', 'seed', 'pages', 'read', 'recall', 'reflect', 'retain', 'stats', 'facts', 'preview']
 
 export const TUNER_ENV_KEYS = Object.freeze({
   viewPolicy: 'HINDSIGHT_TUNER_VIEW_POLICY',
@@ -2684,7 +2687,7 @@ export function apply(ctx, rawConfig) {
     try {
       commandCtx.commands.register({
         name: 'hindsight',
-        description: 'Hindsight memory: status [--json] | stats [--json] | facts [list [--project <id>]|show <id>|stale|stats|scope|prune [--days N] [--confirm]|seed [reconcile|upsert] [--dry-run] [--project <id>] [--all-projects]|seed-status] [--json] | config [key [val]] [--unset] [--dry-run] [--json] | init [--limit N] | sync [--limit N] [--json] | survey [--dry-run] [--json] | docs [query] [--limit N] [--json] | forget <doc_id|page:id> [--json] | consolidate [--json] | ops [status|active] [--limit N] [--json] | export <file> [--json] | import <file> [--json] | daemon [status|start|stop] [--json] | pages [query] [--limit N] | read <page_id|title|path> [--json] | recall <query> [--limit N] | preview <query> [--json] | reflect <query> | retain <note> [--global] | seed [--limit N] | tune [--dry-run] [--overwrite] [--cap N] | revert [--dry-run] | probe | suggest | enable | disable',
+        description: COMMAND_DESCRIPTION,
         async handler(invocation) {
           const parts = String(invocation?.rawInput ?? '').trim().split(/\s+/).filter(Boolean)
           const action = parts.shift() || 'status'

@@ -424,6 +424,7 @@ changing the memory backend.
 | 0.163 | the preview's ceiling comes from the profile | `resolveBudget` takes the deep tier under the adaptive policy capped by `maxInjectTokens`, otherwise the cap; the plan line names the source, and the value is asserted |
 | 0.164 | the preview names the compiler and its condition | a tree is compiled only when `viewPolicy` resolves to hierarchy; the preview cannot read the plugin's view policy, so it says the condition instead of implying a turn always gets a tree |
 | 0.165 | the preview is a command too | the core moved to `lib/retrieval/preview.js` and `/hindsight preview <query> [--json]` prints the same report; the retry test's timing slack was widened after a flake under load |
+| 0.166 | the help line is asserted to name every action | `COMMAND_ACTIONS` and `COMMAND_DESCRIPTION` are exported, and the smoke test fails if a dispatcher action is missing from the text a user reads |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1613,6 +1614,11 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.166 keeps the help line honest. `preview` needed two edits — one in the action
+list and one in the description — and nothing checked that the second happened.
+`COMMAND_ACTIONS` and `COMMAND_DESCRIPTION` are exported now, and the smoke test
+fails if an action the dispatcher accepts is missing from the text a user reads.
 
 v0.165 makes the preview reachable from the GUI. The core moved to
 `lib/retrieval/preview.js` and `/hindsight preview <query> [--json]` prints the

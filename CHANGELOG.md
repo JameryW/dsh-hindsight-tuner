@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.166.0
+
+- **The help line is asserted to name every action** (`index.js`,
+  `test/smoke.mjs`): `preview` needed two edits — the action list and the
+  description — and nothing checked the second. `COMMAND_ACTIONS` and
+  `COMMAND_DESCRIPTION` are exported now, and the smoke test fails if an action
+  the dispatcher accepts is missing from the text a user reads. The client chip
+  is `v0.166.0`.
+
 ## 0.165.0
 
 - **The preview is a command too** (`index.js`, `lib/retrieval/preview.js`): the
