@@ -431,6 +431,7 @@ changing the memory backend.
 | 0.170 | the preview tree is asserted byte-identical to the turn's tree | a real lane turn with the same settings is compiled independently and compared against `buildPreview`; two drifts (cwd and the plan inputs) were found this way |
 | 0.171 | a pinned policy reports no plan | when the shared profile pins `legacy`/`adaptive` the lane never runs the hierarchy plan, so the preview prints `plan none: the lane read per "…"` instead of hierarchy channels |
 | 0.172 | preference lines are counted apart from recall bullets | the global-preference envelope is part of the payload but not the project's recall; a fused payload has no leftover bullets, so zero counters are omitted instead of reading as "nothing arrived" |
+| 0.173 | the README names the function the governor calls | the truncate path is `selectSectionsByQuery`; `prioritizeSectionsByQuery` is its text-only alias, and the preview labels its counters `evidence candidate(s)` because the kept count is the view's job |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1620,6 +1621,12 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.173 corrects a stale name and a loose label. The README credited the
+query-aware truncate path to `prioritizeSectionsByQuery`, which is the text-only
+alias the tests use; the governor calls `selectSectionsByQuery`. The preview also
+said `evidence line(s)` for the candidates in the payload while the view line
+reports how many were kept, so the two readings could be confused.
 
 v0.172 fixes what the preview counts. The global-preference envelope is part of
 every payload, and its `- [world]` lines were being reported as the project's

@@ -1323,7 +1323,7 @@ await check('preview-hierarchy: arguments and rendering are pinned', async () =>
   const declined = formatPreview(base)
   assert.match(declined, /policy {4}hierarchy \(forced for this preview\)/)
   assert.match(declined, /grain fact · channels recall then pages · leaf recall 2000 tokens/)
-  assert.match(declined, /2 page section\(s\) · 3 recall bullet\(s\) · 4 evidence line\(s\) · 1 section\(s\) of unattached evidence/)
+  assert.match(declined, /2 page section\(s\) · 3 recall bullet\(s\) · 4 evidence candidate\(s\) · 1 section\(s\) of unattached evidence/)
   assert.match(declined, /declined/, 'a declined compile says so instead of printing nothing')
 
   // A payload with the global-preference envelope: its lines are not recall

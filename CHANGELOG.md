@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.173.0
+
+- **The README names the function the governor calls** (`README.md`): the
+  query-aware truncate path was credited to `prioritizeSectionsByQuery`, which is
+  the text-only alias the tests use; the governor calls
+  `selectSectionsByQuery`.
+- **The preview says `evidence candidate(s)`** (`lib/retrieval/preview.js`): the
+  read line counts what the payload carries, while the view line reports how many
+  were kept, so the two readings could be confused. The client chip is
+  `v0.173.0`.
+
 ## 0.172.0
 
 - **Preference lines are counted apart from recall bullets**

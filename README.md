@@ -187,7 +187,8 @@ is installed and enabled (`memoryLane: auto`, design rationale and evidence gate
    turn. None of them changes a default.
 
    The plain `truncate` path is query-aware too. Before cutting, the tuner gives
-   the ceiling to `prioritizeSectionsByQuery`: the recall's `##`/`###` sections
+   the ceiling to `selectSectionsByQuery` (the governor's call; the exported
+   `prioritizeSectionsByQuery` is its text-only alias): the recall's `##`/`###` sections
    are scored against the current turn's text (paths and identifiers weigh most,
    compound identifiers contribute their subwords, long Chinese runs their
    2/3-grams), the fitting ones are selected by score, and they are rendered back
@@ -1145,7 +1146,7 @@ the next DSH restart; the profile keeps its own copy of the row config.
   browser half, it contributes a **记忆系统** conversation tab, a **记忆系统**
   left-sidebar overview, and a matching right-sidebar panel. All three fill
   their pane instead of sitting in a centered column, and each header shows a
-  `v0.172.0` client chip on a one-line page heading. The activity heatmap stays 26px wide and grows down to meet the composition cards, and the page uses the same inset as `dsh-context` (7px dark, 9px light) plus 10px 12px card padding. The left overview
+  `v0.173.0` client chip on a one-line page heading. The activity heatmap stays 26px wide and grows down to meet the composition cards, and the page uses the same inset as `dsh-context` (7px dark, 9px light) plus 10px 12px card padding. The left overview
   follows the **Context Insights** page design of `dsh-context`: a `MEMORY
   INSIGHTS` header with full panel width, a short reading of the busiest
   day (click it to filter sessions to that day), the main failure group, and
