@@ -549,10 +549,15 @@ dropped after the read. That edge is kept for a fact question too, even when
 the named page's own text does not match, because the link is the reason to
 read it. Pages with no such tag still match
 each other. Recall bullets that overlap a page are placed
-under that page as `证据：`, directly under the page heading rather than after
-its last subsection, and a page's evidence counts toward that page's own
-content score so the page is not dropped while carrying the only matching
-fact. Bullets that overlap nothing stay under
+under that page as `证据：`: after the `路径：` / `命中：` / `过期：` lines the
+compiler writes there and before the body, one block per fact, so a long list is
+not split into lines that lose their prefix. A page's evidence counts toward
+that page's own content score so the page is not dropped while carrying the only
+matching fact. The structural lines are the compiler's own: `路径：`, `过期：`,
+`上级：` and `命中：` count only while nothing else sits under the heading, so a
+page body that writes them after its own text cannot move the path, mark the page
+stale or invent a parent. A body heading that demotes onto the page-heading shape
+takes one more level instead. Bullets that overlap nothing stay under
 `未挂接证据`, so a wrong page cannot hide a fact. Evidence whose page does not
 fit moves to that same section instead of disappearing with the page. The
 hierarchy view keeps
@@ -1119,7 +1124,7 @@ the next DSH restart; the profile keeps its own copy of the row config.
   browser half, it contributes a **记忆系统** conversation tab, a **记忆系统**
   left-sidebar overview, and a matching right-sidebar panel. All three fill
   their pane instead of sitting in a centered column, and each header shows a
-  `v0.143.0` client chip on a one-line page heading. The activity heatmap stays 26px wide and grows down to meet the composition cards, and the page uses the same inset as `dsh-context` (7px dark, 9px light) plus 10px 12px card padding. The left overview
+  `v0.144.0` client chip on a one-line page heading. The activity heatmap stays 26px wide and grows down to meet the composition cards, and the page uses the same inset as `dsh-context` (7px dark, 9px light) plus 10px 12px card padding. The left overview
   follows the **Context Insights** page design of `dsh-context`: a `MEMORY
   INSIGHTS` header with full panel width, a short reading of the busiest
   day (click it to filter sessions to that day), the main failure group, and

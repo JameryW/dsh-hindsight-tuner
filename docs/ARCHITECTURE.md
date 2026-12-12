@@ -402,6 +402,7 @@ changing the memory backend.
 | 0.141 | a body cannot move the path, the stale mark or the parent line | control lines count only before content under the heading; staleness is judged there and propagated from the heading, not from any block that contains the line |
 | 0.142 | an opaque page id keeps its prior | the id is matched greedily to the last closing paren, so an id containing `)` still counts as a page heading |
 | 0.143 | fused evidence is inserted after the control lines and one block per fact | the 0.102 placement hid `路径`/`过期` behind the evidence and a long multi-line block lost its prefix on every line after the first |
+| 0.144 | the README states the structural invariants | evidence order, the control-line rule and the forged-heading escape are user-facing now, not only in this record |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1591,6 +1592,12 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.144 states the structural rules in the README. Where evidence sits, which
+lines count as the compiler's own, and what happens to a body heading that
+demotes onto the page-heading shape were only in this record; a reader of the
+user-facing paragraph could not tell that a page body cannot move its own path,
+mark itself stale or invent a parent.
 
 v0.143 fixes where fusion puts the evidence. It used to be inserted directly
 under the page heading, which put it ahead of the control lines the composer

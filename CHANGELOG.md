@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.144.0
+
+- **The README states the structural invariants** (`README.md`): evidence sits
+  after the control lines and before the body, one block per fact; `路径：`,
+  `过期：`, `上级：` and `命中：` count only while nothing else sits under the
+  heading, so a page body cannot move the path, mark the page stale or invent a
+  parent; a body heading that demotes onto the page-heading shape takes one more
+  level. These rules were only in the architecture record. The client chip is
+  `v0.144.0`.
+
 ## 0.143.0
 
 - **Fused evidence lands after the control lines** (`lib/retrieval/hierarchy.js`,
