@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.177.0
+
+- **The preview splits the preference block like the governor**
+  (`lib/retrieval/preview.js`): the governor reserves the cross-project block
+  before any view sees the candidate, but the preview compiled the whole payload,
+  so preferences competed with memory and could be reported as dropped when a
+  turn would keep them. It now prints `prefs reserved N token(s)` and
+  `view X of Y memory tokens`.
+- **An unflattering probe is recorded** (`eval/README.md`): with the split applied
+  to both sides, three exact target phrases were carried by the tree in 0/3 cases
+  at 800 and 1/3 at 1,400 and 2,400, versus 1/3, 2/3 and 2/3 for query-aware
+  truncation. One case kept the page but admitted the evidence line that
+  overlapped the question's wording, dropping the specific `autoInject=recall`
+  line. Exact-phrase presence is not task success, but it is a reason to measure
+  success rather than promote on shape. The client chip is `v0.177.0`.
+
 ## 0.176.0
 
 - **The preview command is exercised through the plugin surface**

@@ -1196,11 +1196,15 @@ await check('preview-hierarchy: the tree equals what the same turn would inject'
 
   setHandler(handler)
   const laneText = await runLane(settings, { promptText: query, cwd: scratch })
+  const { splitGlobalPreferenceBlock } = await import('../lib/envelope.js')
+  const split = splitGlobalPreferenceBlock(laneText)
+  const memoryText = split ? split.tail.replace(/^\n+/, '') : laneText
+  const preferenceTokens = split ? estimateTokens(`${split.prefix}${split.body}`) : 0
   const expected = hierarchyView({
-    text: laneText,
+    text: memoryText,
     contextText: query,
     grain: classifyQueryGrain(query),
-    budget: preview.budget,
+    budget: preview.budget - preferenceTokens,
     count: estimateTokens,
   })
   assert.ok(expected, 'the lane copy compiles')
@@ -1259,7 +1263,7 @@ await check('preview-hierarchy: the shared builder reads the lane and leaves no 
   assert.match(preview.view.text, /主题：/)
   const rendered = formatPreview({ ...preview, policyForced: true })
   assert.match(rendered, /policy {4}hierarchy \(forced for this preview\)/)
-  assert.match(rendered, /view {6}\d+ of \d+ tokens/)
+  assert.match(rendered, /view {6}\d+ of \d+ memory tokens/)
 })
 
 await check('preview-hierarchy: arguments and rendering are pinned', async () => {
@@ -1349,6 +1353,8 @@ await check('preview-hierarchy: arguments and rendering are pinned', async () =>
   const rendered = formatPreview({
     ...base,
     preferences: 2,
+    preferencesTokens: 240,
+    preferencesText: '## 全局偏好（跨项目）[global-pref]\n- [world] 仅本地。',
     view: {
       text: '主题：P\n  证据：一条事实',
       tokens: 120,
@@ -1359,8 +1365,10 @@ await check('preview-hierarchy: arguments and rendering are pinned', async () =>
       reasons: { seed: 2 },
     },
   })
+  assert.match(rendered, /prefs {5}reserved 240 token\(s\) before the tree/, 'the reserved block is named')
+  assert.ok(rendered.indexOf('## 全局偏好') < rendered.indexOf('主题：P'), 'the block comes before the tree')
   assert.match(rendered, /compiler {2}hierarchy \(a turn compiles this only when viewPolicy resolves to hierarchy/, 'the compiler is named with its condition')
-  assert.match(rendered, /120 of 800 tokens · kept 2 of 9 sections · hits 1 · evidence 1 \(2 did not fit\)/)
+  assert.match(rendered, /120 of 560 memory tokens · kept 2 of 9 sections · hits 1 · evidence 1 \(2 did not fit\)/)
   assert.match(rendered, /主题：P/)
 
   // No payload at all is not the same as a declined compile: the lane can return

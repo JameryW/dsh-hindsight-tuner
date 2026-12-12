@@ -476,6 +476,19 @@ the default, so `A3-VH:A3-T` measures the tree compiler and `A3-H:A3-T`
 measures reading both altitudes. Run them together when you want to know which
 of the two moved cost or success.
 
+**A crude exact-phrase probe on this machine is not flattering.** With the global
+preference block split off the same way the governor does it, three questions and
+their target phrases were run through the tree and through query-aware truncation
+at equal memory budgets. The tree carried the target phrase in 0/3 cases at 800,
+1/3 at 1,400 and 1/3 at 2,400; truncation carried it in 1/3, 2/3 and 2/3. One case
+was inspected: the page was kept, but the tree admitted the evidence line that
+overlapped the question's wording most and dropped the specific
+`autoInject=recall` line, while truncation happened to keep the page prose that
+mentioned it. Exact-phrase presence is not task success and three questions are
+not a sample, but this is the opposite of a reason to promote the tree on shape
+alone: the ablation has to measure success, and evidence admission is the first
+thing to look at if it loses.
+
 **A declined compile is not a compile.** The compiler returns nothing when no
 candidate shares a word with the question, and the governor then falls back to
 ordinary truncation — the same output A3-T would have produced. This is easy to

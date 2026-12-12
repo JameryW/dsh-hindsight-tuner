@@ -435,6 +435,7 @@ changing the memory backend.
 | 0.174 | the README says how to turn the opt-in on | retrieval accepts a shared-profile `retrievalPolicy` (the profile wins, no restart) while the compiler's `viewPolicy` is read from the plugin settings, so a shared-profile value is ignored; `retrievalPolicy` alone still needs `viewPolicy` to resolve to hierarchy or nothing compiles |
 | 0.175 | the panel docs name the hierarchy block | the dashboard paragraph lists the 层级检索 block and the four numbers it shows |
 | 0.176 | the preview command is exercised through the plugin surface | a fake host captures the registered command, invokes `preview <question>`, and gets the rendered report; a missing question is an error |
+| 0.177 | the preview splits the preference block, and a negative probe is recorded | the governor reserves the cross-project block before any view, so the preview must too; a crude exact-phrase probe found the tree carrying the target in 0–1/3 cases vs truncation's 1–2/3 |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1624,6 +1625,19 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.177 fixes the preview and records an unflattering measurement. The governor
+splits the cross-project preference block off and reserves its tokens before any
+view sees the candidate; the preview compiled the whole payload, so preferences
+competed with memory and could be reported as dropped when a turn would keep
+them. It now splits the same way and prints `prefs reserved N token(s)` and
+`view X of Y memory tokens`. That correction also made a crude comparison fair:
+three questions, exact target phrases, equal memory budgets — the tree carried the
+target in 0/3 at 800 and 1/3 at 1,400 and 2,400, while query-aware truncation
+carried it in 1/3, 2/3 and 2/3. One inspected case kept the page but admitted the
+evidence line that overlapped the question's wording, dropping the specific
+`autoInject=recall` line. The probe is in `eval/README.md` as a warning against
+promoting the tree on shape.
 
 v0.176 tests the command, not just the function behind it. A fake DSH context
 captures the descriptor `apply()` registers, then invokes `preview <question>`
