@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.175.0
+
+- **The panel docs name the hierarchy block** (`README.md`): the dashboard
+  paragraph listed the injection-budget card but not the 层级检索 block added in
+  0.151, so a reader could not tell the panel had been extended. The client chip
+  is `v0.175.0`.
+
 ## 0.174.0
 
 - **The README says how to turn the opt-in on** (`README.md`): it showed only the
