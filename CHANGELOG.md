@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.138.0
+
+- **An inline evidence line is not prefixed twice** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): the 0.116 split prefixed every piece it produced.
+  That is right for bullets and wrong for a page body that writes `证据：…` on one
+  line, which rendered `证据：证据：…`. An empty `证据：` marker now yields no line
+  either. The client chip is `v0.138.0`.
+
 ## 0.137.0
 
 - **The adaptive tiers are tested with the view** (`test/hierarchy-view.mjs`):

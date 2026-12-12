@@ -815,6 +815,21 @@ check('a page bought for its evidence reports the lines that did not fit', () =>
   assert.equal(view.text.includes('无关的长证据'), false)
 })
 
+check('an inline evidence line is not prefixed twice', () => {
+  // The fused payload writes `证据：` on its own line above bullets, but a page
+  // body can carry `证据：…` inline. Both shapes become one evidence line, and
+  // an empty marker names nothing at all.
+  const inline = nodesFromMarkdown(['## P (pageId: p1)', '', '证据：块表在传输清单里。', '', '迁移。'].join('\n'))
+  assert.deepEqual(inline.flatMap((node) => node.evidenceLines ?? []), ['证据：块表在传输清单里。'])
+  const empty = nodesFromMarkdown(['## P (pageId: p1)', '', '证据：', '', '迁移。'].join('\n'))
+  assert.deepEqual(empty.flatMap((node) => node.evidenceLines ?? []), [], 'an empty marker yields no line')
+  const bullets = nodesFromMarkdown(['## P (pageId: p1)', '', '证据：', '- 块表在传输清单里。', '- 迁移需要校验索引。', '', '迁移。'].join('\n'))
+  assert.deepEqual(
+    bullets.flatMap((node) => node.evidenceLines ?? []),
+    ['证据：块表在传输清单里。', '证据：迁移需要校验索引。'],
+  )
+})
+
 check('one merged recall line yields several facts', () => {
   // Hindsight joins several memories into one bullet as `(2026-… …)` groups.
   // Treating the whole line as one admission unit loses all of them when the
