@@ -225,6 +225,33 @@ the right section.
 `HINDSIGHT_EVAL_DEBUG_DIR` makes the wrapper dump the exact governed block and the
 resolved agent config per run, which is how the leaks above were found.
 
+### First positive light-ceiling result (single task, one model family)
+
+Three changes and one harness fix together produced the first comparison in this
+repo where the hierarchy arm solves a memory-required task at the light ceiling:
+
+- **evidence floor 30%** — `hierarchyEvidenceFloorPct=30` reserves room for facts;
+- **negation-aware ranking** — `hierarchyEvidenceNegation=true` de-ranks the
+  near-duplicate profiles that say they are *not* the deployment profile;
+- **the rescue fix** — evidence from an oversized page is no longer lost, is
+  ranked with the same knobs, can evict weaker admitted lines, and includes
+  unadmitted evidence from kept sections;
+- **the wrapper fix** — `eval/agents/memory-lane.mjs` now passes the task prompt
+  as a user message to the governor. It previously passed only the memory
+  message, so every arm was compiled against an empty question.
+
+`A3-HL` (800-token ceiling) vs `A3-ENF` (same ceiling + floor + negation), one
+needle task, three repeats:
+
+| arm | success | attempts | tokens per solved task |
+| --- | --- | --- | --- |
+| A3-HL | 0/3 | 3.00 (9 runs failed) | — |
+| A3-ENF | **3/3** | 1.00 | 29,045 |
+
+Success difference +100pp on one task with three repeats; that is a mechanism
+check, not a gate result. Both knobs still ship **off**, and the shipped default
+retrieval/view policies are unchanged.
+
 ### The orphan rescue dropped facts with the page (fixed, then one layer deeper)
 
 The rescue that moves facts out of a page that does not fit had a guard: if the

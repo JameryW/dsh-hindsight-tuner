@@ -450,6 +450,7 @@ changing the memory backend.
 | 0.189 | admission knobs exist and hit the lexical ceiling | `hierarchyEvidenceFloorPct` reserves ceiling for evidence and `hierarchyEvidenceRank: idf` reweights rare terms; at a mid ceiling neither changed the payload, and at 800 tokens both failed because the compiler delivered the *wrong* near-duplicate profiles — a semantic gap, not a budget one |
 | 0.190 | negation-aware admission wins its unit fixture and loses end to end | `hierarchyEvidenceNegation` de-ranks near-duplicate denials within a cue window; the unit fixture flips as intended, but at 800 tokens the real profile line is absent from the payload even though recall returns it — the page does not fit and the orphan rescue fills with unattached distractor bullets |
 | 0.191 | the orphan rescue no longer drops a page's facts | an existing `未挂接证据` section used to silence the rescue entirely; rescued lines now merge into it (ranked by the same knobs), and a payload with no fitting section can be reduced to its facts — the 800-token benchmark still fails, one layer deeper in the budget arithmetic |
+| 0.192 | first positive light-ceiling result | floor 30% + negation + a rescue that includes unadmitted kept evidence and can evict weaker lines + a wrapper that finally passes the user prompt to the governor: A3-ENF 3/3 at 29,045 tokens per solved task where A3-HL was 0/3 — one task, mechanism check, knobs still off |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1639,6 +1640,16 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.192 finds the first mechanism that wins. The rescue stopped losing a page's
+evidence, started ranking rescued lines with the same knobs, evicted weaker
+admitted lines to make room, and included evidence of kept sections that never
+fit. The eval wrapper turned out to pass only the memory message to the governor,
+so every arm had been compiled against an empty question; it now passes the task
+prompt as well. With an evidence floor of 30% and negation-aware ranking,
+`A3-ENF` solved the light-ceiling needle task 3/3 at 29,045 tokens per solved task
+where `A3-HL` failed 0/3. One task and one model family — a mechanism check, not a
+gate result; both knobs remain off by default.
 
 v0.191 fixes the rescue it located. `orphanEvidenceNode` returned `null`
 whenever the payload already carried an `未挂接证据` section, so an unrelated

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.192.0
+
+- **First positive light-ceiling result** (`eval/agents/memory-lane.mjs`,
+  `lib/retrieval/hierarchy.js`, `eval/README.md`): the rescue now ranks rescued
+  lines with the admission knobs, can evict weaker admitted lines, and includes
+  unadmitted evidence from kept sections; the eval wrapper now passes the task
+  prompt to the governor instead of only the memory message, which had left every
+  arm compiled against an empty question. With `hierarchyEvidenceFloorPct=30` and
+  `hierarchyEvidenceNegation=true`, `A3-ENF` solved the light-ceiling needle task
+  3/3 at 29,045 tokens per solved task, where `A3-HL` failed 0/3. One task and one
+  model family: a mechanism check, not a gate result; both knobs still ship off.
+  The client chip is `v0.192.0`.
+
 ## 0.191.0
 
 - **The orphan rescue no longer drops a page's facts**

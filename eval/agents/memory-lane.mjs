@@ -91,13 +91,27 @@ export async function governedMemory({ prompt, cwd = process.cwd(), settings = n
   const meter = { mode: 'fast', measure: estimateTokens, count: estimateTokens, fastCount: estimateTokens }
   const governor = createGovernor(base, stats, meter, {})
   try {
+    // The governor scores the memory against this turn's text. A wrapper that
+    // handedit only the memory message made that context empty, so every arm was
+    // compiled against nothing; the user prompt has to be in the message list.
     const decision = await governor.onPreStep(
       { agent: { session: { header: { id: `eval-${process.pid}`, cwd } } } },
-      async () => ({ kind: 'enter', messages: [memoryMessage(recall)] }),
+      async () => ({
+        kind: 'enter',
+        messages: [
+          {
+            id: 'eval-user',
+            role: 'user',
+            source: { kind: 'user' },
+            content: [{ type: 'text', text: prompt }],
+          },
+          memoryMessage(recall),
+        ],
+      }),
     )
     const message = (decision.messages ?? []).find((entry) => entry?.source?.kind === 'plugin:hindsight')
     const text = messageText(message)
-    return { text: text || null, tokens: text ? estimateTokens(text) : 0 }
+    return { text: text || null, tokens: text ? estimateTokens(text) : 0, raw: recall }
   } finally {
     governor.dispose()
   }
@@ -132,6 +146,7 @@ async function main() {
         autoInjectEnv: process.env.HINDSIGHT_AUTO_INJECT ?? null,
         retrievalPolicyEnv: process.env.HINDSIGHT_TUNER_RETRIEVAL_POLICY ?? null,
         governed: governed.text,
+        raw: governed.raw ?? null,
       }, null, 2))
     } catch {
       // Debug output must never break a run.

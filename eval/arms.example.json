@@ -58,7 +58,8 @@
         "A3-HL",
         "A3-EFL",
         "A3-EN",
-        "A3-EN24"
+        "A3-EN24",
+        "A3-ENF"
       ],
       "notes": "Preregistered primary comparison is A3-V vs A3-T (budgeted view vs truncation at the same ceiling). A3-V vs A3 is the secondary upper-bound check: same success without the unbounded payload, and at least 15% lower cost per solved node. Gate thresholds are enforced by eval/gates.mjs: MIDR <= 5% against A1 and A3, success non-inferiority (CI low >= -2%), attempts improved, cost per solved node >= 15% below A3 and <= 1.05x A3-T, plus per-category MIDR <= 5% on stale-trap and no-memory. A3-R (adaptive retrieval router), A3-U (utility-ranked context compiler) and A3-H (hierarchy retrieval) are exploratory candidates and do not change the preregistered primary; report them next to A3-T/A3-V and judge them with costPerAssigned/latency as well as success. A3-U can ablate alpha/weights through HINDSIGHT_TUNER_UTILITY_ALPHA and HINDSIGHT_TUNER_UTILITY_WEIGHTS without editing the arm file.",
       "secondary": "A3-V:A3"
@@ -658,6 +659,49 @@
         "raw.retrievalPolicy": "hierarchy",
         "raw.unifiedDeadline": true,
         "raw.hierarchyEvidenceNegation": true
+      },
+      "requires": []
+    },
+    {
+      "name": "A3-ENF",
+      "gate": "P2",
+      "label": "hierarchy + negation + evidence floor at a light ceiling (candidate)",
+      "description": "A3-EN plus hierarchyEvidenceFloorPct=30: a third of the 800-token ceiling is reserved for evidence before the tree competes, and negated near-duplicates are de-ranked. The combination is the one the light-ceiling probe points at: room for facts plus the right ranking.",
+      "hypothesis": "Reserving room for evidence and de-ranking its denials lets the light ceiling deliver the decisive fact where either change alone did not.",
+      "env": {
+        "HINDSIGHT_AUTO_INJECT": "pages",
+        "HINDSIGHT_PAGE_SEARCH_LIMIT": "12",
+        "HINDSIGHT_TUNER_MAX_INJECT_TOKENS": "800",
+        "HINDSIGHT_TUNER_BUDGET_POLICY": "off",
+        "HINDSIGHT_TUNER_BUDGET_TIERS": "800,1400,2400",
+        "HINDSIGHT_TUNER_TOKEN_MODE": "calibrated",
+        "HINDSIGHT_TUNER_VIEW_POLICY": "truncate",
+        "HINDSIGHT_TUNER_REPEAT_POLICY": "skip",
+        "HINDSIGHT_TUNER_VERIFY_REMINDER": "true",
+        "HINDSIGHT_TUNER_RETRIEVAL_POLICY": "hierarchy",
+        "HINDSIGHT_TUNER_UNIFIED_DEADLINE": "true",
+        "HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_NEGATION": "true",
+        "HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_FLOOR_PCT": "30"
+      },
+      "hint": "hierarchy retrieval; 800-token ceiling; negation + evidence floor",
+      "tunerSettings": {
+        "raw.autoInject": "pages",
+        "raw.pageSearchLimit": 12,
+        "raw.maxInjectTokens": 800,
+        "raw.budgetPolicy": "off",
+        "raw.budgetTiers": {
+          "light": 800,
+          "normal": 1400,
+          "deep": 2400
+        },
+        "raw.tokenBudgetMode": "calibrated",
+        "raw.viewPolicy": "truncate",
+        "raw.repeatPolicy": "skip",
+        "raw.verifyReminder": true,
+        "raw.retrievalPolicy": "hierarchy",
+        "raw.unifiedDeadline": true,
+        "raw.hierarchyEvidenceNegation": true,
+        "raw.hierarchyEvidenceFloorPct": 30
       },
       "requires": []
     },
