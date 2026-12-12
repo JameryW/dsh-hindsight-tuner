@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.171.0
+
+- **A pinned policy reports no plan** (`lib/retrieval/preview.js`): when the
+  shared profile pins `legacy`/`adaptive`, the lane never runs the hierarchy
+  plan, yet the plan line still listed hierarchy channels and a leaf-recall
+  budget. It now prints `plan none: the lane read per "legacy", so the hierarchy
+  plan did not run`, and the fake-bank check asserts the empty channel list and
+  the zero recall budget. The client chip is `v0.171.0`.
+
 ## 0.170.0
 
 - **The preview tree is asserted byte-identical to the turn's tree**

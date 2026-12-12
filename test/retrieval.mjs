@@ -1209,6 +1209,25 @@ await check('preview-hierarchy: the tree equals what the same turn would inject'
   assert.equal(preview.view.tokens, expected.tokens, 'and it costs the same tokens')
 })
 
+await check('preview-hierarchy: a pinned policy is reported as no plan, not a hierarchy plan', async () => {
+  const { buildPreview, formatPreview } = await import('../lib/retrieval/preview.js')
+  writeConfig({ autoInject: 'pages', retrievalPolicy: 'legacy' })
+  invalidatePagesCache()
+  setHandler((entry, send) => {
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/search')) {
+      return send(200, { results: [{ id: 'p1', name: 'KV Cache', content: 'The whole read is bounded.' }] })
+    }
+    send(404, { detail: 'Not Found' })
+  })
+  const settings = settingsFor({}, { HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'hierarchy' })
+  const preview = await buildPreview({ query: 'bounded read', cwd: scratch, settings })
+  assert.equal(preview.policy, 'legacy', 'the profile wins')
+  assert.deepEqual(preview.channels, [], 'no hierarchy channels are reported')
+  assert.equal(preview.recallBudget, 0)
+  const rendered = formatPreview({ ...preview, policyForced: false })
+  assert.match(rendered, /plan {6}none: the lane read per "legacy"/)
+})
+
 await check('preview-hierarchy: the shared builder reads the lane and leaves no journal row', async () => {
   writeConfig({ autoInject: 'pages', pageSearchLimit: 7, recallOptions: { max_tokens: 777 } })
   invalidatePagesCache()
@@ -1331,8 +1350,9 @@ await check('preview-hierarchy: arguments and rendering are pinned', async () =>
 
   // A pinned shared profile wins over the bundle row, so the preview has to say
   // so instead of calling a legacy payload a hierarchy preview.
-  const pinned = formatPreview({ ...base, policy: 'legacy', policyForced: false })
+  const pinned = formatPreview({ ...base, policy: 'legacy', policyForced: false, channels: [], recallBudget: 0 })
   assert.match(pinned, /policy {4}legacy \(the shared profile pins it, so this is what a turn injects today\)/)
+  assert.match(pinned, /plan {6}none: the lane read per "legacy", so the hierarchy plan did not run/)
 })
 
 await check('a muted journal records nothing', async () => {

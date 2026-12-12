@@ -429,6 +429,7 @@ changing the memory backend.
 | 0.168 | the preview resolves the lane's plan inputs from the profile | `recallOptions.max_tokens` and `pageSearchLimit` come from the shared profile like the lane reads them, so the reported plan cannot describe a read the lane never made |
 | 0.169 | the preview labels where its ceiling comes from | the plugin's own `maxInjectTokens` is not readable from a tool, so the source reads `schema default or env` instead of implying the configured value |
 | 0.170 | the preview tree is asserted byte-identical to the turn's tree | a real lane turn with the same settings is compiled independently and compared against `buildPreview`; two drifts (cwd and the plan inputs) were found this way |
+| 0.171 | a pinned policy reports no plan | when the shared profile pins `legacy`/`adaptive` the lane never runs the hierarchy plan, so the preview prints `plan none: the lane read per "…"` instead of hierarchy channels |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1618,6 +1619,13 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.171 stops the preview from printing a plan that never ran. `retrievalPolicyFor`
+lets the shared profile win, so a pinned `legacy`/`adaptive` means the lane read
+per that policy; the plan line still listed hierarchy channels and a leaf-recall
+budget. It now prints `plan none: the lane read per "legacy", so the hierarchy
+plan did not run`, and the fake-bank check asserts the empty channel list and the
+zero recall budget.
 
 v0.170 pins the preview's central claim. A real lane turn is run with the same
 settings and its payload compiled independently; the tree must equal
