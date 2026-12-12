@@ -1210,6 +1210,30 @@ await check('preview-hierarchy: arguments and rendering are pinned', async () =>
   assert.match(rendered, /主题：P/)
 })
 
+await check('preview-hierarchy: a public API URL is refused before any read', async () => {
+  const { spawnSync } = await import('node:child_process')
+  const { writeFileSync, mkdtempSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = mkdtempSync(join(tmpdir(), 'preview-guard-'))
+  const configPath = join(dir, 'coding-agent.json')
+  writeFileSync(configPath, JSON.stringify({
+    serverMode: 'self-hosted',
+    apiUrl: 'https://api.hindsight.vectorize.io',
+    bankId: 'guard-bank',
+    dynamicBankId: false,
+    autoInject: 'pages',
+  }))
+  const run = spawnSync(process.execPath, ['scripts/preview-hierarchy.mjs', '--query', '测试'], {
+    cwd: ROOT,
+    env: { ...process.env, DSH_HOME: dir, HINDSIGHT_CONFIG: configPath },
+    encoding: 'utf8',
+  })
+  assert.equal(run.status, 2, `a non-loopback API URL exits 2 (got ${run.status})`)
+  assert.match(run.stderr, /refusing a non-loopback API URL/, 'the refusal names the reason')
+  assert.match(run.stderr, /api\.hindsight\.vectorize\.io/, 'and the URL it refused')
+})
+
 cleanup()
 console.log(`retrieval: ${checks} check groups passed`)
 console.log('retrieval: all checks passed')

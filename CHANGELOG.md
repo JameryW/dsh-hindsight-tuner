@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.156.0
+
+- **The preview's loopback guard is tested** (`test/retrieval.mjs`): the plugin
+  blocks public addresses in code rather than in configuration, and a preview
+  tool that reads the bank is one more place that must hold. A child process
+  whose config names `https://api.hindsight.vectorize.io` exits 2 with a refusal
+  that names the URL, before any request is attempted. The client chip is
+  `v0.156.0`.
+
 ## 0.155.0
 
 - **The preview is documented** (`README.md`, `docs/UPGRADE.md`): the script

@@ -414,6 +414,7 @@ changing the memory backend.
 | 0.153 | the snapshot's hierarchy counters are asserted against the mock daemon | the zero shape is part of the panel contract, so the client can tell "never ran" from "ran and found nothing" |
 | 0.154 | a read-only preview answers "what would the model receive?" | `scripts/preview-hierarchy.mjs` runs the planner, composer, fusion and compiler against the local bank with no profile write, no journal row and no default change; `planHierarchyRetrieval` accepts an explicit grain so a preview cannot report one grain and plan another |
 | 0.155 | the preview is documented | README's development list and `docs/UPGRADE.md`'s quick verify both name it, with the two command shapes |
+| 0.156 | the preview's loopback guard is tested | a child process with a public `apiUrl` in its config exits 2 and names both the refusal and the URL, before any read |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1603,6 +1604,12 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.156 tests the preview's loopback guard. The plugin blocks public addresses in
+code rather than in configuration, and a preview tool that reads the bank is one
+more place that must hold: a child process whose config names
+`https://api.hindsight.vectorize.io` exits 2 with a refusal that names the URL,
+before any request is attempted.
 
 v0.155 documents the preview. The script shipped without a mention in README or
 `docs/UPGRADE.md`, so nobody would find it; both now list it among the commands
