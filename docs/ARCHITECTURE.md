@@ -417,6 +417,7 @@ changing the memory backend.
 | 0.156 | the preview's loopback guard is tested | a child process with a public `apiUrl` in its config exits 2 and names both the refusal and the URL, before any read |
 | 0.157 | the payload ceiling is one function, not two expressions | `pagePayloadCeiling` is exported by the lane and used by the preview, so the bound cannot drift; the preview now composes with the lane's real ceiling instead of 200k |
 | 0.158 | the preview reads the bank the way the lane does | configured `pageSearchLimit`, snippet fallback for an unreadable page, and `retainExpandedPages` version/acl gating are mirrored, so a preview cannot show content the turn would drop |
+| 0.159 | the preview reuses the lane instead of mirroring it | the lane is asked for the payload with the hierarchy policy forced and the journal muted by `setJournalMuted`, so global preferences and the tool guide come along; `--grain` is gone because the policy classifies its own grain |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1606,6 +1607,16 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.159 replaces the mirror with the thing itself. Copying the lane's reads kept
+drifting — the search limit, the snippet fallback, the version gating — and it
+still left out what the lane adds around them: the global-preference envelope
+and the tool guide. The preview now asks the lane for the payload with
+`retrievalPolicy: hierarchy` forced and the journal muted (`setJournalMuted`), and
+compiles what comes back. `--grain` went with it: the policy classifies its own
+grain, and a flag that disagrees with the payload is worse than no flag. On this
+machine the payload now carries the global-preferences envelope the earlier
+mirror never showed.
 
 v0.158 makes the preview read the bank exactly as the lane does. It had hard-coded
 a search limit of five, skipped a page the daemon would not return, and never ran

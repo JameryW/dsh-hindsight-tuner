@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.159.0
+
+- **The preview reuses the lane instead of mirroring it**
+  (`scripts/preview-hierarchy.mjs`, `lib/log.js`): copying the lane's reads kept
+  drifting (search limit, snippet fallback, version gating) and still left out
+  what the lane adds around them — the global-preference envelope and the tool
+  guide. The preview now asks the lane for the payload with
+  `retrievalPolicy: hierarchy` forced and the journal muted through the new
+  `setJournalMuted`, then compiles what comes back.
+- `--grain` is gone: the policy classifies its own grain, and a flag that
+  disagrees with the payload is worse than no flag. The client chip is
+  `v0.159.0`.
+
 ## 0.158.0
 
 - **The preview reads the bank the way the lane does**

@@ -1175,18 +1175,17 @@ await check('preview-hierarchy: arguments and rendering are pinned', async () =>
 
   assert.equal(parseArgs(['--query', 'q']).budget, 2400, 'default ceiling')
   assert.equal(parseArgs(['--query', 'q', '--budget', '800']).budget, 800)
-  // An explicit grain has to move the channel order with it, or the preview
-  // would report one grain and plan another.
-  assert.deepEqual(planHierarchyRetrieval({ grain: 'relation' }).channels, ['pages', 'recall'], 'explicit grain drives the plan')
-  assert.equal(planHierarchyRetrieval({ grain: 'relation' }).grain, 'relation')
-  assert.equal(parseArgs(['--query=q', '--grain=relation']).grain, 'relation', 'equals form')
-  assert.equal(parseArgs(['--query', 'q', '--json']).json, true)
+  assert.equal(parseArgs(['--query=q', '--json']).json, true, 'equals form')
+  assert.equal(parseArgs(['--query=q', '--cwd=/tmp']).cwd, '/tmp')
   assert.equal(parseArgs([]).query, '')
   assert.equal(parseArgs(['-h']).help, true)
   assert.throws(() => parseArgs(['--bogus']), /unknown argument/, 'unknown flag')
   assert.throws(() => parseArgs(['--query']), /requires a value/, 'missing value')
   assert.throws(() => parseArgs(['--query', 'q', '--budget', '0']), /positive number/, 'bad budget')
-  assert.throws(() => parseArgs(['--query', 'q', '--grain', 'nope']), /fact, summary or relation/, 'bad grain')
+  // The grain is classified from the question, so a flag cannot disagree with
+  // the payload the lane actually read.
+  assert.throws(() => parseArgs(['--query', 'q', '--grain', 'relation']), /unknown argument/)
+  assert.deepEqual(planHierarchyRetrieval({ grain: 'relation' }).channels, ['pages', 'recall'], 'an explicit grain still drives the plan')
 
   const base = {
     grain: 'fact',
@@ -1194,7 +1193,7 @@ await check('preview-hierarchy: arguments and rendering are pinned', async () =>
     recallBudget: 2000,
     pages: 2,
     bullets: 3,
-    attached: 2,
+    evidenceLines: 4,
     unattached: 1,
     deduped: 0,
     budget: 800,
@@ -1202,7 +1201,7 @@ await check('preview-hierarchy: arguments and rendering are pinned', async () =>
   }
   const declined = formatPreview(base)
   assert.match(declined, /grain fact · channels recall then pages · leaf recall 2000 tokens/)
-  assert.match(declined, /attached 2 · unattached 1/)
+  assert.match(declined, /2 page section\(s\) · 3 recall bullet\(s\) · 4 evidence line\(s\) · 1 section\(s\) of unattached evidence/)
   assert.match(declined, /declined/, 'a declined compile says so instead of printing nothing')
 
   const rendered = formatPreview({
