@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.152.0
+
+- **The README explains a declined compile** (`README.md`): the section said
+  "if nothing matches, the governor falls back to truncation" but not that this
+  happens because every component is lexical, nor how to tell the two outcomes
+  apart. It now says the compiler declines when no candidate shares a word with
+  the question, that this is easy to hit across languages, and that the
+  `inject_view` row's `policy: hierarchy` is the way to know whether it ran. The
+  client chip is `v0.152.0`.
+
 ## 0.151.0
 
 - **The panel shows the hierarchy counters** (`lib/dashboard.js`,

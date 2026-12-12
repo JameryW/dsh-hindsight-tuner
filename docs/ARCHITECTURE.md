@@ -410,6 +410,7 @@ changing the memory backend.
 | 0.149 | a view-only candidate arm separates the compiler from the double read | `A3-VH` pins `viewPolicy: hierarchy` with retrieval unchanged, so `A3-VH:A3-T` and `A3-H:A3-T` answer different questions |
 | 0.150 | a declined compile is documented as identical to A3-T | English prompt on the English pages produced a tree (2,229 tokens); a Chinese prompt over the same pages declined and truncated (2,331); check `inject_view` before comparing arms |
 | 0.151 | the panel shows the hierarchy counters | the injection card gains a 层级检索 block (turns, views, hits, evidence kept/total) only when the counters exist, fed by the snapshot's new `retrieval.hierarchy` |
+| 0.152 | the README explains a declined compile | the compiler declines when nothing overlaps and truncation follows; check `inject_view` for `policy: hierarchy` to know whether it ran |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1599,6 +1600,11 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.152 states the declined-compile behavior where a user of the view will look
+for it. The README said "if nothing matches, the governor falls back to
+truncation" but not that this happens because every component is lexical, nor
+how to tell the two outcomes apart afterwards.
 
 v0.151 puts the hierarchy counters in the panel. `status` has shown them since
 0.112 while the dashboard had no equivalent; the snapshot now carries

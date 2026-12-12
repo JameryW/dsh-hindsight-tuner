@@ -467,6 +467,14 @@ The shipped default stays `truncate`. These weights are not calibrated on a
 corpus, and this policy does not add a vector database, a custom embedding
 model, or a new index inside `agent/pre-step`.
 
+Because every component is lexical, the compiler declines when no candidate
+shares a word with the question and the payload is truncated exactly as it would
+have been. That is expected, and it is easy to hit when a bank's pages are
+written in one language and the prompts are in another: on this machine an
+English prompt over the English pages produced a tree, while a Chinese prompt
+over the same pages produced none. Check the `inject_view` row for `policy:
+hierarchy` if you need to know whether the compiler actually ran.
+
 ## Durable writes
 
 Automatic session retention is durable by default. When a turn ends, the
@@ -1132,7 +1140,7 @@ the next DSH restart; the profile keeps its own copy of the row config.
   browser half, it contributes a **记忆系统** conversation tab, a **记忆系统**
   left-sidebar overview, and a matching right-sidebar panel. All three fill
   their pane instead of sitting in a centered column, and each header shows a
-  `v0.151.0` client chip on a one-line page heading. The activity heatmap stays 26px wide and grows down to meet the composition cards, and the page uses the same inset as `dsh-context` (7px dark, 9px light) plus 10px 12px card padding. The left overview
+  `v0.152.0` client chip on a one-line page heading. The activity heatmap stays 26px wide and grows down to meet the composition cards, and the page uses the same inset as `dsh-context` (7px dark, 9px light) plus 10px 12px card padding. The left overview
   follows the **Context Insights** page design of `dsh-context`: a `MEMORY
   INSIGHTS` header with full panel width, a short reading of the busiest
   day (click it to filter sessions to that day), the main failure group, and
