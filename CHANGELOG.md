@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.162.0
+
+- **An empty read is not a declined compile** (`scripts/preview-hierarchy.mjs`):
+  the formatter treated a null payload as "nothing shares a word with the
+  question", which is a different event — `autoInject: none`, a disabled lane and
+  an empty bank all return null before the compiler runs. The preview now prints
+  `read nothing: the lane returned no payload (…)` instead of blaming the
+  compiler. The client chip is `v0.162.0`.
+
 ## 0.161.0
 
 - **The preview reports the policy it actually used**

@@ -420,6 +420,7 @@ changing the memory backend.
 | 0.159 | the preview reuses the lane instead of mirroring it | the lane is asked for the payload with the hierarchy policy forced and the journal muted by `setJournalMuted`, so global preferences and the tool guide come along; `--grain` is gone because the policy classifies its own grain |
 | 0.160 | the journal mute is tested, and the preview is measured to leave no trace | a muted write creates no file and never lands after the switch flips back; a live preview run left the journal byte-identical |
 | 0.161 | the preview reports the policy it actually used | the shared profile wins over the bundle row, so a pinned `legacy`/`adaptive` is named instead of being silently overridden and still called a hierarchy preview |
+| 0.162 | an empty read is not a declined compile | the lane can return nothing because `autoInject` is `none`, the lane is disabled or the bank is empty; the preview says that instead of blaming the compiler |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1609,6 +1610,13 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.162 separates an empty read from a declined compile. The formatter treated a
+null payload as "nothing shares a word with the question", which is a different
+event: `autoInject: none`, a disabled lane and an empty bank all return null
+before the compiler runs. Measured with `autoInject: none` in the profile, the
+preview now prints `read nothing: the lane returned no payload (…)` and no view
+line.
 
 v0.161 makes the preview name its policy. `retrievalPolicyFor` lets the shared
 profile win over the bundle row, so forcing `hierarchy` through the settings layer

@@ -79,6 +79,10 @@ export function formatPreview(preview) {
   const lines = []
   lines.push(`policy    ${preview.policy}${preview.policyForced ? ' (forced for this preview)' : ' (the shared profile pins it, so this is what a turn injects today)'}`)
   lines.push(`plan      grain ${preview.grain} · channels ${preview.channels.join(' then ')} · leaf recall ${preview.recallBudget} tokens`)
+  if (preview.payload === false) {
+    lines.push('read      nothing: the lane returned no payload (autoInject none, a disabled lane, or an empty bank)')
+    return lines.join('\n')
+  }
   const read = [
     `${preview.pages} page section(s)`,
     `${preview.bullets} recall bullet(s)`,
@@ -178,6 +182,7 @@ async function main(argv = process.argv.slice(2)) {
     channels: plan.channels,
     recallBudget: plan.recallBudget,
     budget: args.budget,
+    payload: read.text !== null,
     pages: counts.pages,
     bullets: counts.bullets,
     evidenceLines: counts.evidenceLines,

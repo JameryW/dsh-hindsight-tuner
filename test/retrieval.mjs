@@ -1199,6 +1199,7 @@ await check('preview-hierarchy: arguments and rendering are pinned', async () =>
     unattached: 1,
     deduped: 0,
     budget: 800,
+    payload: true,
     view: null,
   }
   const declined = formatPreview(base)
@@ -1221,6 +1222,12 @@ await check('preview-hierarchy: arguments and rendering are pinned', async () =>
   })
   assert.match(rendered, /120 of 800 tokens · kept 2 of 9 sections · hits 1 · evidence 1 \(2 did not fit\)/)
   assert.match(rendered, /主题：P/)
+
+  // No payload at all is not the same as a declined compile: the lane can return
+  // nothing because injection is off, the lane is disabled, or the bank is empty.
+  const empty = formatPreview({ ...base, payload: false })
+  assert.match(empty, /read {6}nothing: the lane returned no payload/)
+  assert.equal(empty.includes('declined'), false, 'an empty read is not called a decline')
 
   // A pinned shared profile wins over the bundle row, so the preview has to say
   // so instead of calling a legacy payload a hierarchy preview.
