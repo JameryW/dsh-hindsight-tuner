@@ -23,12 +23,15 @@ process.env.HINDSIGHT_CONFIG = join(scratch, 'coding-agent.json')
 delete process.env.HINDSIGHT_TUNER_VIEW_POLICY
 
 const {
+  CHILD_SUPPORT_MIN_COUNT,
   CHILD_SUPPORT_MIN_SEMANTIC,
+  COMPONENT_KEYS,
   DEFAULT_COMPONENT_WEIGHTS,
   DEFAULT_JOINT_WEIGHTS,
   DEFAULT_MAX_ANCESTOR_DEPTH,
   DEFAULT_PARENT_DECAY,
   HIT_SEMANTIC_FLOOR,
+  MAX_CANDIDATE_NODES,
   MAX_EXPANSION_NODES,
   STALE_PENALTY,
   HIERARCHY_RETRIEVAL_VERSION,
@@ -995,6 +998,9 @@ check('the numbers the README states are the numbers the code uses', () => {
   assert.equal(MAX_EXPANSION_NODES, 6, 'expansion cap')
   assert.equal(HIT_SEMANTIC_FLOOR, 0.2, 'bank search prior')
   assert.equal(CHILD_SUPPORT_MIN_SEMANTIC, 0.5, 'child support threshold')
+  assert.equal(CHILD_SUPPORT_MIN_COUNT, 2, 'a parent needs two hot children to be promoted')
+  assert.equal(MAX_CANDIDATE_NODES, 256, 'the greedy scan is bounded')
+  assert.deepEqual(COMPONENT_KEYS, ['content', 'path', 'summary', 'context'], 'the component order the weights use')
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
   for (const phrase of ['ρ = 0.6', 'depth ≤ 4', 'subtracts 0.35', 'prior (`0.2`)']) {
     assert.equal(readme.includes(phrase), true, `the README still states "${phrase}"`)

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.147.0
+
+- **Every documented constant has a reader** (`test/hierarchy-view.mjs`): a scan
+  of the library found no `console.log`, no `debugger`, no TODO, and no
+  reference to code removed in an earlier attempt; it did find three exported
+  constants with no reader. `MAX_CANDIDATE_NODES` (256),
+  `CHILD_SUPPORT_MIN_COUNT` (2) and `COMPONENT_KEYS` now join the pinned set, so
+  the numbers the architecture record states are asserted. The client chip is
+  `v0.147.0`.
+
 ## 0.146.0
 
 - **The gates CLI report is tested for an exploratory arm**
