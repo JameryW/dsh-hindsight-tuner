@@ -150,7 +150,22 @@ This pack is **not** the frozen screening/confirmation protocol set and its
 results are **not gate evidence**: categories are represented once, there are no
 preregistered statistics, and A3 still needs a prepared bank/pages and real
 memory. Use it to exercise the pipeline with a model, then prepare the real
-fixture sets for P1/P2. `test/make-fixtures.mjs` additionally runs the generated
+fixture sets for P1/P2.
+
+Preparing the bank for the memory arms (A3, A3-VH, A3-H) is the part that makes a
+run meaningful, and it is constrained:
+
+- one bank per fixture repository, built from that repository's own history and
+  docs (publish pages for architecture, conventions and decisions; ingest the
+  files), **never** from the task's expected answer or the target commit;
+- cut the history at the task's `asOf` before ingesting, so the bank cannot
+  contain the fix it is supposed to recall;
+- reuse the same bank for every arm in a run and record it with
+  `--fingerprint-out`; a bank that changes between arms turns the comparison into
+  noise. `--fresh-bank` only derives a new bank id — it does not seed anything.
+
+The generated pack ships empty banks on purpose, so its memory arms will behave
+like `no-memory` tasks until you do this. `test/make-fixtures.mjs` additionally runs the generated
 pack end-to-end through the real `ab.mjs` with a deterministic solver agent
 (`EVAL_FIXTURE_SOLVER=1`), so the generated tasks are proven runnable as a set,
 not just individually solvable.

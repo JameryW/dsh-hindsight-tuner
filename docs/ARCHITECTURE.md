@@ -440,6 +440,7 @@ changing the memory backend.
 | 0.179 | the preview has an npm script, and the tarball is checked | `npm run preview -- --query …`; `npm pack --dry-run` lists 145 files (1.1 MB) including the script and `lib/retrieval/preview.js`, with no node_modules |
 | 0.180 | absolute-weight evidence ranking was tried and rejected | on the five-question probe it scored 0/1/0 at 800/1,400/2,400 against the baseline's 0/1/1, so it was reverted rather than kept as a plausible knob |
 | 0.181 | the eval docs say to probe the agent before a run | `claude -p "Reply with exactly: PROBE-OK"` (or the chosen `--agent-command`); an unauthenticated CLI records a model failure in every row |
+| 0.182 | the eval docs say how to prepare the memory bank | one bank per fixture from its own history at `asOf`, never the expected answer; reused across arms and fingerprinted; `--fresh-bank` derives an id but seeds nothing |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1629,6 +1630,12 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.182 documents the missing half of a memory ablation: preparing the bank. One
+bank per fixture, built from the repository's own history cut at the task's
+`asOf` and never from the expected answer; reused across arms and recorded with
+`--fingerprint-out`; and `--fresh-bank` only derives an id. The generated pack
+ships empty banks, so its memory arms behave like `no-memory` until this is done.
 
 v0.181 adds the probe the eval docs were missing. This machine has `claude`,
 `codex` and `opencode` installed, and `claude -p` answered a one-line probe; but

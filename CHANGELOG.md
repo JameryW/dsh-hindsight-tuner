@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.182.0
+
+- **The eval docs say how to prepare the memory bank** (`eval/README.md`): one
+  bank per fixture, built from that repository's own history cut at the task's
+  `asOf` and never from the expected answer; reused across arms and recorded with
+  `--fingerprint-out`; `--fresh-bank` only derives an id and seeds nothing. The
+  generated pack ships empty banks, so its memory arms behave like `no-memory`
+  until this is done. The client chip is `v0.182.0`.
+
 ## 0.181.0
 
 - **The eval docs say to probe the agent before a run** (`eval/README.md`): an
