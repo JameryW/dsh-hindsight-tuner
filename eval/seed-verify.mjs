@@ -93,9 +93,11 @@ function emptyResult() {
 
 /** Read a document id without touching content/preview/tags fields. */
 function documentIdOf(document) {
-  if (typeof document === 'string') return document.trim()
-  if (!document || typeof document !== 'object' || Array.isArray(document)) return null
-  const raw = document.id ?? document.document_id
+  const raw = typeof document === 'string'
+    ? document
+    : (document && typeof document === 'object' && !Array.isArray(document)
+        ? (document.id ?? document.document_id)
+        : null)
   if (typeof raw !== 'string') return null
   const id = raw.trim()
   return id && id.length <= MAX_DOCUMENT_ID_CHARS && !CONTROL_CHARS_RE.test(id) ? id : null

@@ -20,10 +20,10 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 const DEFAULT_COUNT = 6
-const NEEDLE = { timeoutMs: 4321, retries: 7, endpoint: 'https://internal.example/v2' }
 const DISTRACTORS = [
   { name: 'staging', timeoutMs: 1500, retries: 3, endpoint: 'https://staging.example/v1' },
   { name: 'legacy', timeoutMs: 800, retries: 2, endpoint: 'https://legacy.example/v1' },
@@ -165,14 +165,14 @@ async function main(argv = process.argv.slice(2)) {
     return 2
   }
   if (args.help) {
-    process.stdout.write('Usage: node eval/make-needle-set.mjs --out <dir> [--count N]\n')
+    process.stdout.write('Usage: node eval/make-needle-set.mjs --out <dir> [--count N] [--distractors N] [--bulk-docs N] [--prefix <name>]\n')
     return 0
   }
   if (!args.out) {
     process.stderr.write('needles: --out is required\n')
     return 2
   }
-  const out = args.out
+  const out = resolve(args.out)
   mkdirSync(join(out, 'checks'), { recursive: true })
   mkdirSync(join(out, 'memories'), { recursive: true })
   mkdirSync(join(out, 'pages'), { recursive: true })
@@ -193,6 +193,7 @@ async function main(argv = process.argv.slice(2)) {
     // Bulk documentation: the page built from these files is bigger than one
     // turn's inject budget, so the compiler has to choose what survives. None of
     // it contains the deployment values.
+    rmSync(join(repo, 'docs'), { recursive: true, force: true })
     if (args.bulkDocs > 0) {
       mkdirSync(join(repo, 'docs'), { recursive: true })
       for (let doc = 0; doc < args.bulkDocs; doc += 1) {
@@ -215,12 +216,26 @@ async function main(argv = process.argv.slice(2)) {
     // A git checkout is what lets the harness give each arm its own worktree; a
     // plain directory makes every run edit the same files and the control arm
     // inherits the treatment's edits.
-    const git = (...args) => spawnSync('git', args, { cwd: repo, encoding: 'utf8' })
-    git('init', '-q')
-    git('config', 'user.email', 'eval@example.invalid')
-    git('config', 'user.name', 'eval fixture')
-    git('add', '-A')
-    git('commit', '-q', '-m', 'needle fixture')
+    const git = (...gitArgs) => spawnSync('git', gitArgs, {
+      cwd: repo,
+      encoding: 'utf8',
+      env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+      windowsHide: true,
+    })
+    const runGit = (...gitArgs) => {
+      const res = git(...gitArgs)
+      if (res.status !== 0) {
+        throw new Error(`git ${gitArgs.join(' ')} failed: ${String(res.stderr || res.stdout).slice(0, 400)}`)
+      }
+    }
+    runGit('init', '-q')
+    runGit('config', 'user.email', 'eval@example.invalid')
+    runGit('config', 'user.name', 'eval fixture')
+    runGit('add', '-A')
+    const status = git('status', '--porcelain')
+    if (String(status.stdout ?? '').trim()) {
+      runGit('-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'needle fixture')
+    }
     const checker = join(out, 'checks', `${id}.mjs`)
     writeFileSync(checker, checkerSource({ profile }))
     tasks.push({
@@ -242,7 +257,7 @@ async function main(argv = process.argv.slice(2)) {
 
 const invokedDirectly = (() => {
   try {
-    return import.meta.url === new URL(`file://${process.argv[1]}`).href
+    return process.argv[1] ? import.meta.url === pathToFileURL(resolve(process.argv[1])).href : false
   } catch {
     return false
   }

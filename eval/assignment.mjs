@@ -179,19 +179,22 @@ export function validateAssignment(manifest, { tasks, arms, repeats = 1 } = {}) 
     errors.push('assignments must be an array')
     return { ok: false, errors: [...new Set(errors)] }
   }
+  const taskById = new Map(taskList.map((task) => [task.id, task]))
   const seen = new Set()
-  const counts = new Map()
   for (const entry of entries) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) { errors.push('assignment entry must be an object'); continue }
     const taskId = typeof entry.taskId === 'string' ? entry.taskId : ''
     const arm = typeof entry.arm === 'string' ? entry.arm : ''
-    if (!taskList.some((task) => task.id === taskId)) { errors.push(`unknown task ${JSON.stringify(taskId)}`); continue }
+    const task = taskById.get(taskId)
+    if (!task) { errors.push(`unknown task ${JSON.stringify(taskId)}`); continue }
     if (!armNames.includes(arm)) { errors.push(`unknown arm ${JSON.stringify(arm)}`); continue }
     if (!Number.isInteger(entry.repeat) || entry.repeat < 0 || entry.repeat >= repeats) { errors.push(`bad repeat for ${taskId}`); continue }
+    if (typeof entry.category === 'string' && entry.category.trim() !== '' && entry.category !== task.category) {
+      errors.push(`category mismatch for ${taskId}`)
+    }
     const key = `${taskId}\u0000${entry.repeat}`
     if (seen.has(key)) errors.push(`duplicate assignment for ${taskId} repeat ${entry.repeat}`)
     seen.add(key)
-    counts.set(`${entry.category ?? '?'}\u0000${arm}`, (counts.get(`${entry.category ?? '?'}\u0000${arm}`) ?? 0) + 1)
   }
   for (const task of taskList) {
     for (let repeat = 0; repeat < repeats; repeat += 1) {
@@ -200,10 +203,14 @@ export function validateAssignment(manifest, { tasks, arms, repeats = 1 } = {}) 
   }
   // Balance check per category: max-min <= 1 unless the category is absent
   // from the manifest (already an error). Small categories are allowed to be
-  // uneven only by one.
+  // uneven only by one. Group by the task list's true category so a tampered
+  // entry.category cannot hide an imbalance.
   const byCategory = new Map()
   for (const entry of entries) {
-    const category = entry && typeof entry.category === 'string' ? entry.category : 'uncategorized'
+    if (!entry || typeof entry !== 'object') continue
+    const task = taskById.get(entry.taskId)
+    if (!task) continue
+    const category = task.category
     if (!byCategory.has(category)) byCategory.set(category, [])
     byCategory.get(category).push(entry)
   }
@@ -230,14 +237,20 @@ does not estimate causal effects. Freeze the seed and manifest before any run.
 `
 
 function parseArgs(argv) {
-  const out = { seed: DEFAULT_ASSIGNMENT_SEED, repeats: 1, json: false }
+  const out = { arms: [], seed: DEFAULT_ASSIGNMENT_SEED, repeats: 1, json: false }
+  const parseArms = (value) => String(value ?? '').split(',').map((part) => part.trim()).filter(Boolean)
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
     if (arg === '--tasks') out.tasks = argv[++i]
-    else if (arg === '--arms') out.arms = String(argv[++i] ?? '').split(',').map((part) => part.trim()).filter(Boolean)
+    else if (arg.startsWith('--tasks=')) out.tasks = arg.slice('--tasks='.length)
+    else if (arg === '--arms') out.arms = parseArms(argv[++i])
+    else if (arg.startsWith('--arms=')) out.arms = parseArms(arg.slice('--arms='.length))
     else if (arg === '--seed') out.seed = argv[++i]
+    else if (arg.startsWith('--seed=')) out.seed = arg.slice('--seed='.length)
     else if (arg === '--repeats') out.repeats = Number(argv[++i])
+    else if (arg.startsWith('--repeats=')) out.repeats = Number(arg.slice('--repeats='.length))
     else if (arg === '--out') out.out = argv[++i]
+    else if (arg.startsWith('--out=')) out.out = arg.slice('--out='.length)
     else if (arg === '--json') out.json = true
     else if (arg === '--help' || arg === '-h') out.help = true
     else throw new Error(`unknown option ${arg}`)
@@ -266,7 +279,7 @@ export async function main(argv = []) {
     // harness parser (env expansion included).
     const { readTasks } = await import('./ab.mjs')
     const tasks = readTasks(args.tasks)
-    if (args.arms.length === 0) throw new Error('--arms must name at least one arm')
+    if (!Array.isArray(args.arms) || args.arms.length === 0) throw new Error('--arms must name at least one arm')
     const manifest = planAssignment({ tasks, arms: args.arms, seed: args.seed, repeats: args.repeats })
     const check = validateAssignment(manifest, { tasks, arms: args.arms, repeats: args.repeats })
     if (!check.ok) throw new Error(`generated manifest is invalid: ${check.errors.join('; ')}`)

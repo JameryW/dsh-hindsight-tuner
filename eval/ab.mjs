@@ -1342,10 +1342,17 @@ function stripOverriddenKeys(section, keys) {
 }
 
 function prepareIsolatedConfigKeys(baseEnv, overrideEnv) {
-  // `retrievalPolicy` is an experiment knob the operator may have turned on in
-  // their profile. An arm that does not name it must run the default, not the
-  // operator's current choice, or the control arm silently becomes a treatment.
-  const overriddenKeys = new Set(['retrievalPolicy'])
+  // Experiment knobs the operator may have turned on in their profile. An arm
+  // that does not name them must run the default, not the operator's current
+  // choice, or the control arm silently becomes a treatment.
+  const overriddenKeys = new Set([
+    'retrievalPolicy',
+    'unifiedDeadline',
+    'hierarchyReadAhead',
+    'hierarchyEvidenceFloorPct',
+    'hierarchyEvidenceRank',
+    'hierarchyEvidenceNegation',
+  ])
   for (const [envName, value] of Object.entries(overrideEnv ?? {})) {
     if (value === undefined) continue
     const configKey = ENV_TO_CONFIG_KEY[envName]

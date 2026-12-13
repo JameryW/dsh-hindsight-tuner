@@ -19,13 +19,14 @@
  * and the wrapper refuses a non-loopback URL before it reads anything.
  */
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { spawn } from 'node:child_process'
+import { pathToFileURL } from 'node:url'
 import { isLoopbackUrl } from '../../lib/local-api.js'
 import { normalizeConfig } from '../../index.js'
 import { createGovernor } from '../../lib/governor.js'
 import { createMemoryLane, resolveRuntimeTarget } from '../../lib/memory-lane.js'
-import { estimateTokens } from '../../lib/tokens.js'
+import { estimateCalibratedTokens, estimateTokens } from '../../lib/tokens.js'
 
 /** Read all of stdin as text (the harness writes the prompt then closes it). */
 export function readStdin(stream = process.stdin) {
@@ -75,10 +76,12 @@ export async function governedMemory({ prompt, cwd = process.cwd(), settings = n
   if (target.server.disabled) return { text: null, tokens: 0 }
   const lane = createMemoryLane({
     ...base,
+    readOnly: true,
     autoSeed: false,
     retainSessions: false,
     manageBankConfig: false,
     autoReflect: false,
+    allowMemoryRetain: false,
   })
   const recall = await lane.fetchTurnRecall({ cwd, promptText: prompt })
   if (!recall) return { text: null, tokens: 0 }
@@ -88,11 +91,13 @@ export async function governedMemory({ prompt, cwd = process.cwd(), settings = n
     dropped: 0, trimmedTokens: 0, viewTurns: 0, viewKept: 0, viewOmitted: 0, reentered: 0,
     deltas: 0, deltaSaved: 0, repeatSkips: 0, savedTokens: 0, lastRepeat: 0,
   }
-  const meter = { mode: 'fast', measure: estimateTokens, count: estimateTokens, fastCount: estimateTokens }
+  const calibrated = base.tokenBudgetMode === 'calibrated'
+  const count = calibrated ? estimateCalibratedTokens : estimateTokens
+  const meter = { mode: calibrated ? 'calibrated' : 'fast', measure: count, count, fastCount: count }
   const governor = createGovernor(base, stats, meter, {})
   try {
     // The governor scores the memory against this turn's text. A wrapper that
-    // handedit only the memory message made that context empty, so every arm was
+    // handed it only the memory message made that context empty, so every arm was
     // compiled against nothing; the user prompt has to be in the message list.
     const decision = await governor.onPreStep(
       { agent: { session: { header: { id: `eval-${process.pid}`, cwd } } } },
@@ -111,10 +116,20 @@ export async function governedMemory({ prompt, cwd = process.cwd(), settings = n
     )
     const message = (decision.messages ?? []).find((entry) => entry?.source?.kind === 'plugin:hindsight')
     const text = messageText(message)
-    return { text: text || null, tokens: text ? estimateTokens(text) : 0, raw: recall }
+    return { text: text || null, tokens: text ? count(text) : 0, raw: recall }
   } finally {
     governor.dispose()
   }
+}
+
+function redactConfigSecrets(value) {
+  if (!value || typeof value !== 'object') return value
+  if (Array.isArray(value)) return value.map(redactConfigSecrets)
+  const copy = {}
+  for (const [key, entry] of Object.entries(value)) {
+    copy[key] = key === 'apiToken' ? '[REDACTED]' : redactConfigSecrets(entry)
+  }
+  return copy
 }
 
 async function main() {
@@ -140,9 +155,10 @@ async function main() {
     try {
       mkdirSync(debugDir, { recursive: true })
       const configPath = process.env.HINDSIGHT_CONFIG ?? null
+      const parsedConfig = configPath ? redactConfigSecrets(JSON.parse(readFileSync(configPath, 'utf8'))) : null
       writeFileSync(join(debugDir, `${process.env.__DSH_EVAL_TASK ?? 'task'}-${process.pid}.json`), JSON.stringify({
         configPath,
-        config: configPath ? JSON.parse(readFileSync(configPath, 'utf8')) : null,
+        config: parsedConfig,
         autoInjectEnv: process.env.HINDSIGHT_AUTO_INJECT ?? null,
         retrievalPolicyEnv: process.env.HINDSIGHT_TUNER_RETRIEVAL_POLICY ?? null,
         governed: governed.text,
@@ -170,6 +186,8 @@ async function main() {
   delete childEnv.HINDSIGHT_EVAL_NEEDLE
   delete childEnv.HINDSIGHT_EVAL_TASK_ID
   delete childEnv.HINDSIGHT_EVAL_FACT_LOG
+  delete childEnv.HINDSIGHT_EVAL_DEBUG_DIR
+  delete childEnv.__DSH_EVAL_TASK
   const child = spawn(bin, args, { stdio: ['pipe', 'inherit', 'inherit'], env: childEnv })
   child.stdin.end(`${banner}${prompt}`)
   child.on('error', (error) => {
@@ -184,7 +202,7 @@ async function main() {
 
 const invokedDirectly = (() => {
   try {
-    return import.meta.url === new URL(`file://${process.argv[1]}`).href
+    return process.argv[1] ? import.meta.url === pathToFileURL(resolve(process.argv[1])).href : false
   } catch {
     return false
   }

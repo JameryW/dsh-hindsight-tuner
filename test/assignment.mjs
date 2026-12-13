@@ -84,6 +84,18 @@ await check('validation accepts the generated manifest and rejects missing/dupli
   assert.equal(validateAssignment(duplicate, { tasks: list, arms: ['A0', 'A3'], repeats: 1 }).ok, false)
   const wrongArm = { ...manifest, assignments: manifest.assignments.map((entry, index) => index === 0 ? { ...entry, arm: 'ZZ' } : entry) }
   assert.equal(validateAssignment(wrongArm, { tasks: list, arms: ['A0', 'A3'], repeats: 1 }).ok, false)
+  const tamperedCategory = {
+    ...manifest,
+    assignments: manifest.assignments.map((entry, index) => (
+      entry.category === 'convention'
+        ? { ...entry, arm: 'A0', category: index === 0 ? 'fake-cat' : entry.category }
+        : entry
+    )),
+  }
+  const tamperedCheck = validateAssignment(tamperedCategory, { tasks: list, arms: ['A0', 'A3'], repeats: 1 })
+  assert.equal(tamperedCheck.ok, false)
+  assert.ok(tamperedCheck.errors.some((err) => err.includes('category mismatch')))
+  assert.ok(tamperedCheck.errors.some((err) => err.includes('not balanced within one')))
 })
 
 await check('lookup maps task/repeat to its assigned arm', () => {
@@ -138,6 +150,13 @@ await check('the CLI writes a validated manifest and rejects an unknown task set
   })
   assert.equal(bad.status, 1)
   assert.match(bad.stderr, /--tasks and --out are required/)
+  const missingArms = spawnSync(process.execPath, [join(ROOT, 'eval', 'assignment.mjs'), `--tasks=${taskFile}`, `--out=${out}`], {
+    cwd: ROOT,
+    encoding: 'utf8',
+  })
+  assert.equal(missingArms.status, 1)
+  assert.match(missingArms.stderr, /--arms must name at least one arm/)
+  assert.equal(missingArms.stderr.includes('TypeError'), false)
 })
 
 console.log(`\nassignment: ${checks.length} checks passed`)

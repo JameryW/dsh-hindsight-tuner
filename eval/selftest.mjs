@@ -9,11 +9,11 @@
  * Run: node eval/selftest.mjs
  */
 
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
@@ -2808,6 +2808,11 @@ async function abChecks(repoDir, tempRoot) {
     equal(negationArm.env.HINDSIGHT_TUNER_MAX_INJECT_TOKENS, '800', 'A3-EN runs at the light ceiling')
     equal(negationArm.tunerSettings['raw.hierarchyEvidenceNegation'], true, 'the profile pin matches')
 
+    const utilityArm = resolved.arms.find((entry) => entry.name === 'A3-U')
+    if (!utilityArm) throw new Error('A3-U is missing from the example arms')
+    equal(utilityArm.description.includes('HINDSIGHT_TUNER_VIEW_POLICY=utility'), true, 'A3-U describes utility view, not hierarchy')
+    equal(utilityArm.description.includes('HINDSIGHT_TUNER_RETRIEVAL_POLICY=hierarchy'), false, 'A3-U does not carry A3-H prose')
+
     // Every arm carries the same settings twice: `env` is what the harness
     // applies, `tunerSettings` is what an operator pins in the profile. They
     // must not drift apart, or a run silently uses a different configuration
@@ -3333,6 +3338,11 @@ async function abChecks(repoDir, tempRoot) {
       JSON.stringify({
         apiToken: 'keep-secret',
         retrievalPolicy: 'hierarchy',
+        unifiedDeadline: false,
+        hierarchyReadAhead: true,
+        hierarchyEvidenceFloorPct: 30,
+        hierarchyEvidenceRank: 'idf',
+        hierarchyEvidenceNegation: true,
         autoInject: 'pages',
         injectTimeoutMs: 7000,
         harnesses: { dsh: { autoInject: 'recall', pageSearchLimit: 6 } },
@@ -3383,6 +3393,11 @@ async function abChecks(repoDir, tempRoot) {
       equal(seen.cfg.injectTimeoutMs, 7000, 'non-overridden injectTimeoutMs kept')
       equal('autoInject' in seen.cfg, false, 'top-level autoInject stripped')
       equal('retrievalPolicy' in seen.cfg, false, "the operator's retrievalPolicy never leaks into an arm")
+      equal('unifiedDeadline' in seen.cfg, false, "the operator's unifiedDeadline never leaks into an arm")
+      equal('hierarchyReadAhead' in seen.cfg, false, "the operator's hierarchyReadAhead never leaks into an arm")
+      equal('hierarchyEvidenceFloorPct' in seen.cfg, false, "the operator's hierarchyEvidenceFloorPct never leaks into an arm")
+      equal('hierarchyEvidenceRank' in seen.cfg, false, "the operator's hierarchyEvidenceRank never leaks into an arm")
+      equal('hierarchyEvidenceNegation' in seen.cfg, false, "the operator's hierarchyEvidenceNegation never leaks into an arm")
       equal('autoInject' in seen.cfg.harnesses.dsh, false, 'harnesses.dsh.autoInject stripped')
       equal(seen.cfg.harnesses.dsh.pageSearchLimit, 6, 'non-overridden harness key kept')
       equal('autoInject' in seen.cfg.paths[repoDir], false, 'paths.*.autoInject stripped')
@@ -4483,6 +4498,19 @@ async function abChecks(repoDir, tempRoot) {
     const written = JSON.parse(readFileSync(protocolReportFile, 'utf8'))
     deepEqual(written.categories, report.categories, '--report writes the same audit')
     includes(protocolRun.stderr, 'task-set categories:', 'lenient audit warns on stderr')
+  })
+
+  await checkAsync('make-needle-set resolves relative --out paths to absolute checker paths', async () => {
+    const res = spawnSync(
+      process.execPath,
+      [resolve(HERE, 'make-needle-set.mjs'), '--out', 'rel-needles', '--count', '1'],
+      { cwd: tempRoot, encoding: 'utf8', windowsHide: true },
+    )
+    equal(res.status, 0, `make-needle-set exited ${res.status}: ${res.stderr}`)
+    const generated = JSON.parse(readFileSync(join(tempRoot, 'rel-needles', 'tasks.json'), 'utf8'))
+    const checker = generated.tasks[0]?.check?.args?.[0]
+    equal(isAbsolute(checker), true, 'checker path is absolute even for relative --out')
+    equal(existsSync(checker), true, 'resolved checker file exists on disk')
   })
 }
 

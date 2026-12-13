@@ -963,6 +963,12 @@ await checkAsync('verifySeededDocuments validates/dedupes ids and treats an empt
   assert.equal(deduped.ok, true)
   assert.equal(deduped.checked, 1, 'duplicate ids are checked once')
   assert.equal(calls, 1)
+  const badStringEntry = await verifySeededDocuments({
+    documentIds: ['doc-a'],
+    attempts: 1,
+    listDocuments: async () => ({ ok: true, documents: ['doc-a\u0000bad', ''], total: 2 }),
+  })
+  assert.equal(badStringEntry.ok, false, 'string document entries are validated for control chars/empty ids')
 })
 
 await checkAsync('verifySeededDocuments never echoes content or ids outside bounds', async () => {

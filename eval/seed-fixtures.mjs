@@ -21,9 +21,9 @@
  * (the extraction model is gone or unreachable); this script cannot seed around
  * that — check the daemon profile's `HINDSIGHT_API_LLM_*` settings first.
  */
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { basename, dirname, join, relative } from 'node:path'
-import { rmSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { basename, dirname, join, relative, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { listPages, readPage, requestHindsight, retainMemories } from '../lib/http-client.js'
 import { resolveRuntimeTarget } from '../lib/memory-lane.js'
 
@@ -88,7 +88,7 @@ async function main(argv = process.argv.slice(2)) {
     return 2
   }
   if (args.help) {
-    process.stdout.write('Usage: node eval/seed-fixtures.mjs --fixtures <dir> [--dry-run] [--json]\n')
+    process.stdout.write('Usage: node eval/seed-fixtures.mjs --fixtures <dir> [--dry-run] [--json] [--keep-memories]\n')
     return 0
   }
   if (!args.fixtures) {
@@ -111,15 +111,17 @@ async function main(argv = process.argv.slice(2)) {
     const files = collectFixtureFiles(cwd)
     plan.push({ task: task.id, cwd, bank: target.resolution.bank, files: files.length })
   }
-  if (args.dryRun || args.json) {
+  if (args.dryRun) {
     process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`)
-    if (args.dryRun) return 0
+    return 0
   }
+  const results = []
   let failures = 0
   for (const entry of plan) {
     if (entry.error) {
       failures += 1
       process.stderr.write(`seed: ${entry.task}: ${entry.error}\n`)
+      results.push({ ...entry, ok: false })
       continue
     }
     const target = resolveRuntimeTarget(entry.cwd)
@@ -151,6 +153,7 @@ async function main(argv = process.argv.slice(2)) {
     if (items.length === 0) {
       process.stderr.write(`seed: ${entry.task}: no files to seed\n`)
       failures += 1
+      results.push({ ...entry, ok: false, error: 'no files to seed' })
       continue
     }
     // Extraction is per-chunk LLM work; a bank with dozens of documents needs
@@ -176,18 +179,21 @@ async function main(argv = process.argv.slice(2)) {
     if (!result.ok) {
       failures += 1
       process.stderr.write(`seed: ${entry.task}: bank ${target.resolution.bank}: ${result.status} ${result.error}\n`)
+      results.push({ ...entry, ok: false, status: result.status, error: result.error })
       continue
     }
-    process.stdout.write(`seeded ${entry.task}: ${items.length} file(s) → ${target.resolution.bank}\n`)
+    if (!args.json) process.stdout.write(`seeded ${entry.task}: ${items.length} file(s) → ${target.resolution.bank}\n`)
     // A secret that stays on disk is not a secret: the agent can read any path.
     // Once the profile documents are in the bank, the file is removed, so the
     // only way to learn the values is the injected memory block.
     if (memoryPath === externalMemoryPath && existsSync(memoryPath) && args.keepMemories !== true) {
       rmSync(memoryPath, { force: true })
-      process.stdout.write(`seeded ${entry.task}: profile documents removed from disk (bank only)\n`)
+      if (!args.json) process.stdout.write(`seeded ${entry.task}: profile documents removed from disk (bank only)\n`)
     }
     const externalPagePath = join(dirname(entry.cwd), 'pages', `${basename(entry.cwd)}.json`)
     const pagePath = existsSync(externalPagePath) ? externalPagePath : join(entry.cwd, PAGE_FILE)
+    let pageId = null
+    let pageReady = null
     if (existsSync(pagePath)) {
       const page = JSON.parse(readFileSync(pagePath, 'utf8'))
       const created = await requestHindsight({
@@ -204,7 +210,7 @@ async function main(argv = process.argv.slice(2)) {
         },
         timeoutMs: 60_000,
       })
-      let pageId = String(created.data?.page_id ?? created.data?.id ?? '')
+      pageId = String(created.data?.page_id ?? created.data?.id ?? '')
       if (!created.ok || !pageId) {
         // A rerun finds the page from the previous seed: reuse it when its name
         // matches, so seeding stays idempotent.
@@ -217,27 +223,36 @@ async function main(argv = process.argv.slice(2)) {
         if (!pageId) {
           failures += 1
           process.stderr.write(`seed: ${entry.task}: page failed ${created.status} ${created.error}\n`)
+          results.push({ ...entry, seeded: items.length, ok: false, error: `page failed ${created.status} ${created.error}` })
           continue
         }
       }
       // Page bodies are generated asynchronously; wait until it has text so the
       // pages-only arm cannot fall back to recall on an empty page.
-      let ready = false
-      for (let attempt = 0; attempt < 30 && !ready; attempt += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 3000))
+      pageReady = false
+      for (let attempt = 0; attempt < 30 && !pageReady; attempt += 1) {
+        await new Promise((resolveWait) => setTimeout(resolveWait, 3000))
         const read = await readPage({ apiUrl: target.server.apiUrl, apiToken: target.server.token, bankId: target.resolution.bank, pageId, useCache: false })
-        ready = Boolean(read.ok && read.content.trim().length > 0)
+        pageReady = Boolean(read.ok && read.content.trim().length > 0)
       }
-      process.stdout.write(`seeded ${entry.task}: page ${pageId} ${ready ? 'ready' : 'still generating'}\n`)
-      if (!ready) failures += 1
+      if (!args.json) process.stdout.write(`seeded ${entry.task}: page ${pageId} ${pageReady ? 'ready' : 'still generating'}\n`)
+      if (!pageReady) failures += 1
     }
+    results.push({
+      ...entry,
+      seeded: items.length,
+      pageId,
+      ready: pageReady,
+      ok: pageReady !== false,
+    })
   }
+  if (args.json) process.stdout.write(`${JSON.stringify(results, null, 2)}\n`)
   return failures === 0 ? 0 : 1
 }
 
 const invokedDirectly = (() => {
   try {
-    return import.meta.url === new URL(`file://${process.argv[1]}`).href
+    return process.argv[1] ? import.meta.url === pathToFileURL(resolve(process.argv[1])).href : false
   } catch {
     return false
   }

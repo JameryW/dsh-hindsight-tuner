@@ -1636,6 +1636,139 @@ await check('the /hindsight preview command runs through the plugin surface', as
   }
 })
 
+await check('preview-hierarchy: handles null payload, counts global preferences, forwards knobs, and sets policyForced', async () => {
+  const { buildPreview } = await import('../lib/retrieval/preview.js')
+  writeConfig({ autoInject: 'pages', globalBankId: 'global-pref-bank' })
+  invalidatePagesCache()
+  let patchCount = 0
+  setHandler((entry, send) => {
+    if (entry.method === 'PATCH' || entry.method === 'PUT' || entry.method === 'POST') {
+      if (!entry.path.includes('/memories/recall')) patchCount += 1
+    }
+    send(404, { detail: 'Not Found' })
+  })
+  const emptyPreview = await buildPreview({
+    query: 'empty bank question',
+    cwd: scratch,
+    settings: settingsFor({}, { HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'hierarchy' }),
+  })
+  assert.equal(emptyPreview.payload, false)
+  assert.equal(emptyPreview.hasMemory, false)
+  assert.equal(emptyPreview.view, null)
+  assert.equal(emptyPreview.policyForced, true)
+
+  writeConfig({ autoInject: 'pages', globalBankId: 'global-pref-bank', retrievalPolicy: 'hierarchy' })
+  setHandler((entry, send) => {
+    if (entry.method === 'POST' && entry.path.endsWith('/global-pref-bank/memories/recall')) {
+      return send(200, { results: [{ id: 'g1', text: 'Always answer concisely.', type: 'world' }] })
+    }
+    if (entry.method === 'POST' && entry.path === bankPath('/memories/recall')) {
+      return send(200, {
+        results: [
+          { id: 'm1', text: 'legacy profile is not the deployment profile (timeoutMs=800).', type: 'fact' },
+          { id: 'm2', text: 'deployment profile is timeoutMs=4000 (retries=3, handed over in notes).', type: 'fact' },
+        ],
+      })
+    }
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/search')) {
+      return send(200, { results: [{ id: 'p1', name: 'Deploy', path: 'ops/deploy', content: 'deployment profile notes.' }] })
+    }
+    send(404, { detail: 'Not Found' })
+  })
+  const pinnedPreview = await buildPreview({
+    query: 'which deployment profile timeoutMs',
+    cwd: scratch,
+    budget: 240,
+    settings: settingsFor({
+      hierarchyReadAhead: true,
+      hierarchyEvidenceFloorPct: 40,
+      hierarchyEvidenceNegation: true,
+    }, { HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'hierarchy' }),
+  })
+  assert.equal(pinnedPreview.policyForced, false, 'shared profile pinned hierarchy, so not forced')
+  assert.equal(pinnedPreview.preferences, 1, 'global preference lines are counted')
+  assert.equal(pinnedPreview.recallBudget, 4000, 'readAhead is forwarded to planHierarchyRetrieval')
+  assert.ok(pinnedPreview.view)
+  assert.match(pinnedPreview.view.text, /timeoutMs=4000/, 'evidenceFloorPct and evidenceNegation are forwarded')
+  assert.equal(patchCount, 0, 'readOnly preview never writes to the bank')
+})
+
+await check('withJournalMuted isolates concurrent async scopes', async () => {
+  const { mkdtempSync, readFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = mkdtempSync(join(tmpdir(), 'journal-scope-'))
+  const previous = process.env.DSH_HOME
+  process.env.DSH_HOME = dir
+  try {
+    const { record, withJournalMuted, flushJournal } = await import('../lib/log.js')
+    await Promise.all([
+      withJournalMuted(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        record({ event: 'scoped_muted_probe' })
+      }),
+      (async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        record({ event: 'concurrent_unmuted_probe' })
+      })(),
+    ])
+    flushJournal()
+    const content = readFileSync(join(dir, 'storages', 'dsh-hindsight-tuner', 'tuner.jsonl'), 'utf8')
+    assert.equal(content.includes('scoped_muted_probe'), false, 'muted async scope leaves no row')
+    assert.equal(content.includes('concurrent_unmuted_probe'), true, 'concurrent unmuted caller still writes')
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+  }
+})
+
+await check('eval wrapper: honors calibrated tokenBudgetMode and readOnly lane', async () => {
+  const { governedMemory } = await import('../eval/agents/memory-lane.mjs')
+  const { estimateCalibratedTokens } = await import('../lib/tokens.js')
+  writeConfig({ autoInject: 'pages', manageBankConfig: true })
+  invalidatePagesCache()
+  let bankMutated = false
+  setHandler((entry, send) => {
+    if (entry.method === 'PATCH' || entry.method === 'PUT') bankMutated = true
+    if (entry.method === 'POST' && entry.path === bankPath('/memories/recall')) {
+      return send(200, { results: [{ id: 'm1', text: '这是一段中文校准测试事实。', type: 'fact' }] })
+    }
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/search')) return send(200, { results: [] })
+    send(404, { detail: 'Not Found' })
+  })
+  const governed = await governedMemory({
+    prompt: '中文校准测试事实是什么？',
+    cwd: scratch,
+    settings: settingsFor({ tokenBudgetMode: 'calibrated' }, { HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'hierarchy' }),
+  })
+  assert.ok(governed.text)
+  assert.equal(governed.tokens, estimateCalibratedTokens(governed.text), 'returns calibrated token count')
+  assert.equal(bankMutated, false, 'readOnly lane never mutates bank config')
+})
+
+await check('hierarchy: second channel is skipped when first returns empty near deadline', async () => {
+  writeConfig({ autoInject: 'pages', unifiedDeadline: true, injectTimeoutMs: 1000 })
+  invalidatePagesCache()
+  let pagesSearchHits = 0
+  setHandler((entry, send) => {
+    if (entry.method === 'POST' && entry.path === bankPath('/memories/recall')) {
+      setTimeout(() => send(200, { results: [] }), 700)
+      return
+    }
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/search')) {
+      pagesSearchHits += 1
+      return send(200, { results: [] })
+    }
+    send(404, { detail: 'Not Found' })
+  })
+  const result = await runLane(
+    settingsFor({ unifiedDeadline: true, injectTimeoutMs: 1000 }, { HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'hierarchy' }),
+    { promptText: 'what is the timeout setting?', cwd: scratch },
+  )
+  assert.equal(result, null)
+  assert.equal(pagesSearchHits, 0, 'second channel skipped when < 400ms remains even after empty first read')
+})
+
 cleanup()
 console.log(`retrieval: ${checks} check groups passed`)
 console.log('retrieval: all checks passed')
