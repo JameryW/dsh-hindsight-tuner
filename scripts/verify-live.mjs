@@ -346,7 +346,10 @@ export function inspectLocalInstall({ repoRoot = REPO_ROOT, env = process.env } 
   }
   const bundles = Array.isArray(manifest.dsh?.profile?.bundles) ? manifest.dsh.profile.bundles : []
   const bundled = bundles.includes(pluginName)
-  if (realInstalled !== realRepo) {
+  const sameCheckout = process.platform === 'win32'
+    ? realInstalled.toLowerCase() === realRepo.toLowerCase()
+    : realInstalled === realRepo
+  if (!sameCheckout) {
     return {
       status: 'fail',
       detail: `${profileDir} resolves ${pluginName} to ${realInstalled}, not this checkout ${realRepo}`,

@@ -355,6 +355,11 @@ check('plan: formatFactPruneReport is bounded and claim-free for plan and remova
   assert.match(removalText, /^Fact prune: removed 1 fact\(s\) · planned 1/)
   assert.equal(removalText.includes(CLAIM_MARKER), false)
   assert.equal(formatFactPruneReport(null), 'Fact prune: unavailable.')
+  const scrubbedReport = formatFactPruneReport({
+    candidates: [{ factId: 'fact-1', status: 'invalidated', updatedAt: NOW, ageDays: 1 }],
+    errors: ['bad\u0000control\x1bsequence'],
+  })
+  assert.equal(/[\u0000\x1b]/.test(scrubbedReport), false, 'multiple control chars scrubbed in prune report')
 })
 
 // ---------------------------------------------------------------------------

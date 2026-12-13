@@ -430,4 +430,11 @@ check('reads and audits write nothing and never read content into results', () =
   assert.equal(existsSync(fakeHome), false, 'nothing was written under HOME')
 })
 
+check('error messages scrub all control characters from paths', () => {
+  const result = readMemoryViewRows({ path: join(scratch, 'bad\r\npath\x1b[31m', 'tuner.jsonl') })
+  assert.equal(result.ok, false)
+  assert.equal(result.errors.length, 1)
+  assert.equal(/[\u0000-\u001f\u007f]/.test(result.errors[0]), false, 'all control chars replaced')
+})
+
 console.log(`trace audit: ${checks.length} checks passed`)

@@ -47,6 +47,7 @@ jobs:
       - name: Utility context compiler and status insights
         run: |
           node test/utility-view.mjs
+          node test/hierarchy-view.mjs
           node test/status-insights.mjs
           node test/status-trace.mjs
       - name: Fact provenance bridge

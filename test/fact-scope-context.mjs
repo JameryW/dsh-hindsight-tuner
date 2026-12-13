@@ -390,6 +390,11 @@ check('formatScopeContext: warnings are bounded and never echo invalid values', 
   assert.ok(text.length < 2000)
   assert.ok((text.match(/\n/g) ?? []).length <= 2, 'at most three lines')
   assert.equal(formatScopeContext(context), formatScopeContext(context))
+  const multiCtrl = formatScopeContext({
+    ...context,
+    errors: ['first\u0000and\x1b[31msecond'],
+  })
+  assert.equal(/[\u0000\x1b]/.test(multiCtrl), false, 'multiple control chars scrubbed in scope warnings')
 })
 
 // ---------------------------------------------------------------------------
