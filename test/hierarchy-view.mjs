@@ -16,6 +16,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { performance } from 'node:perf_hooks'
 
 const scratch = mkdtempSync(join(tmpdir(), 'dsh-hindsight-hierarchy-'))
 process.env.DSH_HOME = scratch
@@ -2145,6 +2146,57 @@ check('parentContextLine skips 命中/ASCII control lines, fuseHierarchyChannels
   const leafHeading = nodes.find((node) => node.title === 'Leaf')
   assert.equal(child?.path, 'custom/path', 'explicit path on nested heading is preserved')
   assert.equal(leafHeading?.path, 'custom/path/Leaf', 'descendant inherits preserved explicit path')
+})
+
+check('hierarchyView and fuseHierarchyChannels preserve duplicate/evidence/eviction semantics and scale cleanly on 40 pages', () => {
+  const pages = []
+  for (let p = 0; p < 40; p += 1) {
+    const hit = p % 4 === 0 ? '命中：是\n\n' : ''
+    const code = p % 6 === 0 ? '```js\nexport const workerRetryMs = 3000\n```\n\n' : ''
+    pages.push(
+      `## Service Page ${p} (pageId: page-${p})\n\n` +
+      `路径：architecture/services/service-${p}\n\n` +
+      hit +
+      `证据：[${p}-0] The deployment profile uses rolling upgrade in service/deploy-controller.js commit abcdef${p}0.\n\n` +
+      `证据：[${p}-1] The legacy deployment profile is not used for production rollback in worker ${p}.\n\n` +
+      code +
+      `ok\n\n` +
+      `Shared deployment invariant: rollback must keep health checks green across canary pods.\n\n` +
+      `This service handles deployment profile validation and budget governance for worker ${p}.`,
+    )
+  }
+  const pagesText = pages.join('\n\n')
+  const bullets = []
+  for (let b = 0; b < 60; b += 1) {
+    if (b % 10 === 0) {
+      bullets.push('- Shared deployment invariant: rollback must keep health checks green across canary pods.')
+    } else if (b % 10 === 5) {
+      bullets.push(`- Unmatched distinct recall clue #${b} about unrelated botany watering schedule`)
+    } else {
+      bullets.push(`- [fact] Service Page ${b % 40} deployment profile validation for worker ${b % 40} rule #${b}`)
+    }
+  }
+  const recallText = `## Hindsight recalled memories\n\n${bullets.join('\n')}`
+  const query = 'Check deployment profile rollback in service/deploy-controller.js for worker 12 with evidenceFloorPct and budget governance'
+
+  const started = performance.now()
+  const fused = fuseHierarchyChannels({ pagesText, recallText })
+  const viewDefault = hierarchyView({ text: fused.text, contextText: query, budget: 2400 })
+  const viewTight = hierarchyView({
+    text: fused.text,
+    contextText: query,
+    budget: 900,
+    evidenceRank: 'idf',
+    evidenceNegation: true,
+    evidenceFloorPct: 30,
+  })
+  const elapsed = performance.now() - started
+
+  assert.ok(fused.text && fused.attached > 0 && fused.deduped >= 6 && fused.unattached >= 6)
+  assert.ok(viewDefault && viewDefault.kept > 0 && viewDefault.tokens <= 2400)
+  assert.ok(viewTight && viewTight.kept > 0 && viewTight.tokens <= 900)
+  assert.ok(viewTight.evidence.kept > 0, 'IDF + negation + evidenceFloorPct keeps high-signal evidence under tight ceiling')
+  assert.equal(elapsed < 500, true, `40-page fuse + 2x hierarchyView took ${elapsed.toFixed(1)}ms`)
 })
 
 console.log('hierarchy-view: all checks passed')

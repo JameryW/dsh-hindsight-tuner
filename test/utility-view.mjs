@@ -21,6 +21,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { performance } from 'node:perf_hooks'
 
 const scratch = mkdtempSync(join(tmpdir(), 'dsh-hindsight-utility-'))
 process.env.DSH_HOME = scratch
@@ -50,7 +51,7 @@ const {
   scoreUtilityBlocks,
   utilityView,
 } = await import('../lib/governor/utility.js')
-const { estimateTokens } = await import('../lib/tokens.js')
+const { createRedundancyTracker, estimateTokens, repetitionRatio } = await import('../lib/tokens.js')
 const { flushJournal } = await import('../lib/log.js')
 const { createGovernor } = await import('../lib/governor.js')
 const { apply, normalizeConfig, parseUtilityWeightsEnv, TUNER_ENV_KEYS } = await import('../index.js')
@@ -740,6 +741,88 @@ await checkAsync('budgeted and truncate governors keep their existing paths', as
   } finally {
     truncate.governor.dispose()
   }
+})
+
+check('createRedundancyTracker matches brute-force repetitionRatio across edge cases', () => {
+  const blocks = [
+    'ok',
+    '---',
+    'This deployment controller paragraph repeats twice in the recall payload with enough words.',
+    'This deployment controller paragraph repeats twice in the recall payload with enough words.',
+    'This deployment controller paragraph repeats twice in the recall payload with enough words.\nExtra substantive validation line for commit abcdef12 in service/deploy-controller.js.',
+    '分层检索预算治理需要保留高优先级中文事实并且过滤重复段落。',
+    '分层检索预算治理需要保留高优先级中文事实并且过滤重复段落。\n补充一条独立的中文参数说明确保重合率低于一。',
+  ]
+  const tracker = createRedundancyTracker(blocks, (item) => item)
+  const selected = []
+  for (const idx of [0, 2, 5]) {
+    selected.push(blocks[idx])
+    tracker.select(idx)
+    for (let i = 0; i < blocks.length; i += 1) {
+      let brute = 0
+      for (const prev of selected) {
+        const ratio = repetitionRatio(prev, blocks[i])
+        if (ratio > brute) brute = ratio
+      }
+      assert.equal(tracker.redundancy[i], Math.min(1, Math.max(0, brute)), `block ${i} matches after selecting ${idx}`)
+    }
+  }
+})
+
+check('utilityView and scoreUtilityBlocks handle duplicates, bare headings, empty blocks, and scale cleanly on 200 blocks', () => {
+  const edgeText = [
+    '## Bare Section',
+    '',
+    'page:p1',
+    '',
+    'ok',
+    '',
+    '---',
+    '',
+    'This deployment controller line for lib/tokens.js commit 3f8a1c9 repeats in the recall.',
+    '',
+    'This deployment controller line for lib/tokens.js commit 3f8a1c9 repeats in the recall.',
+    '',
+    'This deployment controller line for lib/tokens.js commit 3f8a1c9 repeats in the recall.\nExtra unshared substantive trailing detail.',
+    '',
+    'Completely unrelated gardening sentence long enough to count as substantive text.',
+  ].join('\n')
+  const edgeContext = 'Fix deployment controller and lib/tokens.js commit 3f8a1c9'
+  const ranked = scoreUtilityBlocks({ text: edgeText, contextText: edgeContext })
+  // Index 1 (`page:p1`, <12 chars so 0 substantive lines, but anchored so selected)
+  // triggers the empty-substantive-line redundancy path for `ok` (2) and `---` (3).
+  assert.equal(ranked[1].priority > 0, true)
+  assert.equal(ranked[2].features.redundancy, 1)
+  assert.equal(ranked[3].features.redundancy, 1)
+  // Duplicates at 4, 5, 6 receive 0, 1, and 0.5 redundancy respectively.
+  assert.equal(ranked[4].features.redundancy, 0)
+  assert.equal(ranked[5].features.redundancy, 1)
+  assert.equal(ranked[6].features.redundancy, 0.5)
+  // Zero-priority substantive unrelated block (7) keeps redundancy 0.
+  assert.equal(ranked[7].features.redundancy, 0)
+  assert.equal(ranked[7].priority <= 0, true)
+
+  const edgeView = utilityView({ text: edgeText, contextText: edgeContext, budget: 350 })
+  assert.ok(edgeView)
+  assert.equal(edgeView.kept >= 2, true)
+  assert.equal(estimateTokens(edgeView.text) <= 350, true)
+
+  const largeBlocks = []
+  for (let i = 0; i < 200; i += 1) {
+    largeBlocks.push(
+      i % 5 === 0
+        ? `### Worker Group ${i}\n\nShared deployment invariant for worker retry controller in service/deploy-controller.js.`
+        : `- Worker ${i} enforces maxInjectTokens and commit abcdef${i} validation for deployment controller.`,
+    )
+  }
+  const largeText = largeBlocks.join('\n\n')
+  const started = performance.now()
+  const largeView = utilityView({ text: largeText, contextText: edgeContext, budget: 2400 })
+  const largeScores = scoreUtilityBlocks({ text: largeText, contextText: edgeContext })
+  const elapsed = performance.now() - started
+  assert.ok(largeView && largeView.kept > 0)
+  assert.equal(largeScores.length, 240)
+  assert.equal(elapsed < 500, true, `200-block utilityView + scoreUtilityBlocks took ${elapsed.toFixed(1)}ms`)
 })
 
 console.log('utility-view: all checks passed')

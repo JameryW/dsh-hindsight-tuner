@@ -264,6 +264,12 @@ check('validateFactInput rejects over-long and control-character claims', () => 
   assert.ok(validateFactInput(factInput({ claim: 'nul\u0000inside' })).issues.some((issue) => issue.includes('control characters')))
   assert.equal(validateFactInput(factInput({ claim: 'a\nb\tc' })).ok, true, 'newlines/tabs collapse to spaces')
   assert.equal(validateFactInput(factInput({ claim: '   ' })).ok, false)
+  // Surrogate pair codepoint length & NFKC normalization parity
+  assert.equal(validateFactInput(factInput({ claim: '🚀'.repeat(2000) })).ok, true, '2000 astral code points fit within MAX_CLAIM_CHARS')
+  assert.ok(validateFactInput(factInput({ claim: '🚀'.repeat(2001) })).issues.some((issue) => issue.includes('at most 2000')))
+  assert.equal(normalizeFactInput(factInput({ claim: 'ＡＢＣ\u00a0  def' })).claim, 'ABC def', 'non-ASCII NFKC + NBSP collapse stays exact')
+  assert.equal(normalizeFactInput(factInput({ claim: 'clean ascii claim' })).claim, 'clean ascii claim')
+  assert.equal(normalizeFactInput(factInput({ claim: '  leading\t\nand  trailing  ' })).claim, 'leading and trailing')
 })
 
 check('validateFactInput bounds evidence refs, commit shas, results and supersedes', () => {
@@ -548,6 +554,34 @@ check('atomic writes leave no temp file and sweep stale leftovers', () => {
   assert.equal(existsSync(staleTemp), false, 'stale temp files are removed under the lock')
   assert.equal(existsSync(freshTemp), true, 'young temp files are left alone')
   unlinkSync(freshTemp)
+})
+
+check('store load, save, and mutate preserve snapshot isolation across mutations', () => {
+  const store = newStore('isolation')
+  const record = makeRecord()
+  const expectedClaim = record.claim
+  const inputState = { facts: { [record.factId]: record } }
+  const saved = store.save(inputState)
+  inputState.facts[record.factId].claim = 'mutated caller input'
+  saved.facts[record.factId].claim = 'mutated save return'
+  const loaded = store.load()
+  assert.equal(loaded.facts[record.factId].claim, expectedClaim, 'disk state is isolated from caller and return mutations')
+  loaded.facts[record.factId].claim = 'mutated loaded snapshot'
+  assert.equal(store.load().facts[record.factId].claim, expectedClaim, 'subsequent load() returns a fresh snapshot')
+
+  const aborted = store.mutate((draft) => {
+    draft.facts[record.factId].claim = 'mutated draft before abort'
+    return false
+  })
+  assert.equal(aborted.revision, 1, 'returning false skips write and keeps revision unchanged')
+  assert.equal(aborted.facts[record.factId].claim, expectedClaim, 'aborted mutate returns unmutated snapshot')
+
+  const callerDraftRef = makeRecord({}, { factId: 'fact-' + 'c'.repeat(16) })
+  const mutated = store.mutate((draft) => {
+    draft.facts[callerDraftRef.factId] = callerDraftRef
+  })
+  callerDraftRef.claim = 'mutated external object after mutate'
+  assert.equal(mutated.facts['fact-' + 'c'.repeat(16)].claim, expectedClaim)
 })
 
 const CONCURRENT_CHILD_SOURCE = `import { existsSync, readFileSync, writeFileSync } from 'node:fs'

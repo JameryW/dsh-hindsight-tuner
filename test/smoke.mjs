@@ -830,6 +830,26 @@ assert.equal(bankResolution({ dynamicBankId: false }, 'repo', '/tmp/repo').bank,
 const bareRepo = join(scratch, 'my-bare-project.git')
 execFileSync('git', ['init', '--bare', '-q', bareRepo], { stdio: 'ignore', windowsHide: true })
 assert.deepEqual(projectName(bareRepo), { name: 'my-bare-project', source: 'git' }, 'bare repo strips .git suffix')
+assert.deepEqual(
+  projectName(join(bareRepo, 'objects')),
+  { name: 'my-bare-project', source: 'git' },
+  'subdirectory inside a bare repo still falls back to git CLI resolution',
+)
+
+// Clean non-git directory resolves directory source without spawning git.
+const nonGitDir = join(scratch, 'plain-nongit-project')
+mkdirSync(nonGitDir, { recursive: true })
+assert.deepEqual(
+  projectName(nonGitDir),
+  { name: 'plain-nongit-project', source: 'directory' },
+  'non-git directory resolves directory projectName without git',
+)
+{
+  const { resolveRuntimeTarget } = await import('../lib/memory-lane.js')
+  const nonGitTarget = resolveRuntimeTarget(nonGitDir)
+  assert.deepEqual(nonGitTarget.project, { name: 'plain-nongit-project', source: 'directory' })
+  assert.equal(nonGitTarget.cwd, nonGitDir)
+}
 
 // A `paths` section keyed by the main checkout also applies inside a linked
 // worktree, because the integration builds lookupDirectories from the git
@@ -3321,6 +3341,21 @@ try {
   assert.ok(scrubbed.includes('Bearer [REDACTED]'))
   assert.ok(scrubbed.includes('[REDACTED_KEY]'))
   assert.ok(scrubbed.includes('keep trimToBudget max_tokens: 2000 prompt_tokens=12345678'), 'normal identifiers and numeric counters preserved')
+  assert.equal(
+    redactSecrets('keep AIzaSyDummyKey1234567890abcdefghij123456 and AKIAIOSFODNN7EXAMPLE'),
+    'keep [REDACTED_KEY] and [REDACTED_KEY]',
+    'API keys without delimiters or hyphens still redact when delimiter guard is absent',
+  )
+  assert.equal(
+    redactSecrets('Password: mySecretValue99 api_key="secret_value_abc123"'),
+    'Password: [REDACTED] api_key="[REDACTED]"',
+    'key=value precheck preserves exact secret redaction',
+  )
+  assert.equal(
+    redactSecrets('https://example.com/path?user@host and http://alice:secretPass@db.internal:5432/app'),
+    'https://example.com/path?user@host and http://alice:[REDACTED]@db.internal:5432/app',
+    'URL credentials guard preserves structure and ignores non-credential @ symbols',
+  )
 
   // HINDSIGHT_TUNER_* environment overrides let A/B arms switch policies per run without editing cordis.patch.yml.
   const prevTunerEnv = {

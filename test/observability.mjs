@@ -1267,4 +1267,39 @@ check('the config-docs guard documents decisionTraceSegments without shipping it
   assert.equal(result.shippedKeys.includes('hierarchyReadAhead'), false, 'read-ahead stays opt-in, not shipped')
 })
 
+check('createViewRegistry().latest tracks per-session and global latest across evictions and clear', () => {
+  const reg = createViewRegistry({ limit: 3 })
+  assert.equal(reg.latest(), null)
+  assert.equal(reg.latest('s1'), null)
+  const make = (sessionId, sequence) => ({
+    sessionId,
+    snapshotId: `${sessionId}:snapshot:${sequence}`,
+    policyVersion: POLICY_VERSION,
+    sequence,
+    renderedText: `rendered ${sessionId} #${sequence}`,
+    estimatedTokens: 12,
+    deliveryMode: 'full',
+  })
+  const v1 = reg.next(make('s1', 1))
+  const v2 = reg.next(make('s2', 1))
+  assert.equal(reg.latest('s1')?.viewId, v1.viewId)
+  assert.equal(reg.latest('s2')?.viewId, v2.viewId)
+  assert.equal(reg.latest()?.viewId, v2.viewId)
+
+  const v3 = reg.next(make('s2', 2))
+  assert.equal(reg.latest('s2')?.viewId, v3.viewId)
+  // Adding a 4th view evicts v1 (the only view for s1), clearing latest('s1') cleanly.
+  const v4 = reg.next(make('s3', 1))
+  assert.equal(reg.size, 3)
+  assert.equal(reg.latest('s1'), null)
+  assert.equal(reg.latest('s2')?.viewId, v3.viewId)
+  assert.equal(reg.latest('s3')?.viewId, v4.viewId)
+  assert.equal(reg.latest()?.viewId, v4.viewId)
+
+  reg.clear()
+  assert.equal(reg.latest(), null)
+  assert.equal(reg.latest('s2'), null)
+  assert.equal(reg.latest('s3'), null)
+})
+
 console.log('observability: all checks passed')

@@ -15,6 +15,7 @@ import {
   evidenceHints,
   extractTerms,
   needsEvidenceVerification,
+  prepareMatchTarget,
   taskContextText,
   VIEW_POLICIES,
 } from '../lib/view.js'
@@ -346,6 +347,51 @@ check('evidenceHints handles file:line anchors and bare repo paths without captu
     [],
     'HTTP URLs are never mistaken for local repo path anchors',
   )
+})
+
+check('evidenceHints preserves order, 2-hint cap, and dedup across mixed hint types', () => {
+  const mixed = [
+    'See commit 3f8a1c9, commit 3f8a1c9, [[page:arch1]], page: arch2,',
+    'backtick `lib/tokens.js`, url https://example.com/a/b.js:10, and lib/view.js#L12.',
+  ].join(' ')
+  assert.deepEqual(evidenceHints(mixed), ['commit 3f8a1c9', 'page arch1'])
+
+  const pathsOnly = 'Url https://example.com/a/b.js:10 vs lib/tokens.js:12 and `lib/view.js`.'
+  assert.deepEqual(evidenceHints(pathsOnly), ['path lib/view.js', 'path lib/tokens.js'])
+})
+
+check('createMatcher.prepared matches createMatcher identically across repeated calls', () => {
+  const block = [
+    'Worker config handles `fix` and deployment retry.',
+    '```js',
+    'export const deployment = { fix: true, suffix: "prefix" }',
+    '```',
+  ].join('\n')
+  const target = prepareMatchTarget(block)
+  for (const query of [
+    '',
+    'completely unrelated prose',
+    'Check fix in deployment prefix',
+    'fix deployment',
+    'prefix only',
+  ]) {
+    const matcher = createMatcher(query)
+    const direct = matcher(block, Math.max(1, estimateTokens(block)))
+    assert.equal(matcher.prepared(target), direct, `prepared matches direct for "${query}"`)
+    assert.equal(matcher.prepared(target), direct, `cached prepared hit matches direct for "${query}"`)
+  }
+})
+
+check('estimateTokens matches exact CJK and astral surrogate pair counts inside and outside fences', () => {
+  // 2 CJK chars + 1 astral emoji (UTF-16 len 2, 1 codePoint) + 5 ASCII chars => length 9, cjk=2, other=7
+  const plain = '测试😀abc12'
+  assert.equal(estimateTokens(plain), Math.ceil(2 * 1 + 7 * 0.28))
+
+  // Inside a fence: astral surrogate pair counts as 1 fenced codePoint and total length shrinks `other` accordingly
+  const insideFence = '```js\n测试😀abc\n```'
+  // len = 18; open `\`\`\`js` (5) + `\n` + close `\n\`\`\`` (3) are outside (`other`),
+  // inside line `测试😀abc`: cjk=2, fenced=4 (1 surrogate pair + `abc`), remaining len = 18 - 2 - 4 = 12
+  assert.equal(estimateTokens(insideFence), Math.ceil(2 * 1 + 4 * 0.38 + 12 * 0.28))
 })
 
 console.log('view: all checks passed')
