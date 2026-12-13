@@ -25,6 +25,18 @@ import { fileURLToPath } from 'node:url'
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const source = readFileSync(join(ROOT, 'lib', 'ui-client.js'), 'utf8')
 
+function localNoonDaysAgo(days) {
+  const date = new Date()
+  date.setHours(12, 0, 0, 0)
+  date.setDate(date.getDate() - days)
+  return date
+}
+const earlierDate = localNoonDaysAgo(5)
+const peakDate = localNoonDaysAgo(1)
+const earlierIso = earlierDate.toISOString()
+const peakIso = peakDate.toISOString()
+const peakMonthDay = `${peakDate.getMonth() + 1}/${peakDate.getDate()}`
+
 const snapshot = {
   ok: true,
   generatedAt: new Date().toISOString(),
@@ -52,13 +64,13 @@ const snapshot = {
   },
   growth: {
     ok: true,
-    rows: [{ at: '2026-11-25T00:00:00Z', total: 1, observation: 0, experience: 1, world: 0 }],
+    rows: [{ at: earlierIso, total: 1, observation: 0, experience: 1, world: 0 }],
     heatmap: {
       ok: true,
       period: '90d',
       rows: [
-        { at: '2026-11-25T00:00:00Z', total: 1, observation: 0, experience: 1, world: 0 },
-        { at: '2026-11-29T00:00:00Z', total: 4, observation: 1, experience: 2, world: 1 },
+        { at: earlierIso, total: 1, observation: 0, experience: 1, world: 0 },
+        { at: peakIso, total: 4, observation: 1, experience: 2, world: 1 },
       ],
     },
   },
@@ -102,7 +114,7 @@ function createRenderHarness(data = snapshot) {
   let effects = []
   const sameDeps = (left, right) => Boolean(left && right && left.length === right.length && left.every((value, index) => Object.is(value, right[index])))
   const react = {
-    createElement: (type, props, ...children) => ({ type, props: props ?? null, children: children.flat() }),
+    createElement: (type, props, ...children) => ({ type, props: props ?? null, children: children.flat(), rawChildren: children }),
     memo: (component) => component,
     Fragment: Symbol.for('react.fragment'),
     useState(initial) {
@@ -213,6 +225,59 @@ function collectText(react, element) {
   return texts.join(' | ')
 }
 
+function assertValidListKeys(element) {
+  const visitList = (list) => {
+    const seen = new Set()
+    for (const item of list) {
+      if (item === null || item === undefined || typeof item === 'boolean') continue
+      if (Array.isArray(item)) {
+        visitList(item)
+        continue
+      }
+      if (typeof item === 'object' && 'type' in item) {
+        const key = item.props?.key
+        assert.ok(
+          (typeof key === 'string' && key.length > 0) || (typeof key === 'number' && Number.isFinite(key)),
+          `mapped element must carry a non-empty key prop (type=${String(item.type)})`,
+        )
+        assert.equal(seen.has(key), false, `duplicate React key in list: ${String(key)}`)
+        seen.add(key)
+        visitNode(item)
+      }
+    }
+  }
+  const visitNode = (node) => {
+    if (node === null || node === undefined || typeof node === 'boolean') return
+    if (Array.isArray(node)) {
+      if (node._forwarded) {
+        for (const item of node) {
+          if (Array.isArray(item)) visitList(item)
+          else visitNode(item)
+        }
+      } else {
+        visitList(node)
+      }
+      return
+    }
+    if (typeof node === 'object' && 'type' in node) {
+      if (typeof node.type === 'function') {
+        const raw = node.rawChildren ?? []
+        const forwarded = raw.length === 0
+          ? undefined
+          : (raw.length === 1 ? raw[0] : Object.assign([...raw], { _forwarded: true }))
+        visitNode(node.type({ ...(node.props ?? {}), children: forwarded }))
+        return
+      }
+      const list = Array.isArray(node.rawChildren) ? node.rawChildren : (node.children ?? [])
+      for (const child of list) {
+        if (Array.isArray(child)) visitNode(child)
+        else visitNode(child)
+      }
+    }
+  }
+  visitNode(element)
+}
+
 const harness = createRenderHarness()
 const checks = []
 async function check(name, body) {
@@ -223,7 +288,7 @@ async function check(name, body) {
 
 await check('left mount renders the overview', async () => {
   const text = collectText(harness.react, await harness.render(harness.mount('main', 'memory-system')))
-  for (const expected of ['记忆系统总览', 'v0.194.0', '结论', '最近 8 周有 2 天写入', '最多 11/29（4 条）', '点击只看当天', '失败 3 次里，最多是心智模型 · 撤回（2）', '已加载文档里，会话最多（5 篇）', '全局偏好', '自动召回', '回答使用中文', '记忆节点', '活跃会话', '7 日新增', '活跃度', '最近 8 周', '周一', '共 5 条', '记忆构成', '链接构成', '语义', '实体', 'tuner', '标签', 'DSH 运行时', '操作状态', '失败', '已取消', '失败原因', '心智模型 · 撤回', '超时 300 秒', '心智模型 · 反思', '文档来源', '未标注', '记忆单元', '搜索会话', '最近活跃', '文档数', '跨会话记忆', '会话 · note']) {
+  for (const expected of ['记忆系统总览', 'v0.194.0', '结论', '最近 8 周有 2 天写入', `最多 ${peakMonthDay}（4 条）`, '点击只看当天', '失败 3 次里，最多是心智模型 · 撤回（2）', '已加载文档里，会话最多（5 篇）', '全局偏好', '自动召回', '回答使用中文', '记忆节点', '活跃会话', '7 日新增', '活跃度', '最近 8 周', '周一', '共 5 条', '记忆构成', '链接构成', '语义', '实体', 'tuner', '标签', 'DSH 运行时', '操作状态', '失败', '已取消', '失败原因', '心智模型 · 撤回', '超时 300 秒', '心智模型 · 反思', '文档来源', '未标注', '记忆单元', '搜索会话', '最近活跃', '文档数', '跨会话记忆', '会话 · note']) {
     assert.ok(text.includes(expected), `left overview must render ${expected}`)
   }
   assert.ok(!text.includes('暂无新增记忆'), 'growth chart must receive the snapshot, not a wrapper')
@@ -264,6 +329,22 @@ await check('sidebar mount shows the same version chip', async () => {
   const text = collectText(harness.react, await harness.render(harness.mount('sidebar.right.pane.tab', 'hindsight-tuner')))
   assert.ok(text.includes('v0.194.0'), 'right sidebar shows the client version chip')
   assert.ok(text.includes('记忆系统'), 'right sidebar keeps the memory dashboard')
+})
+
+await check('mapped lists render unique React keys across overview and conversation views', async () => {
+  const richSnapshot = {
+    ...snapshot,
+    globalBank: {
+      ...snapshot.globalBank,
+      rows: [
+        { id: null, text: '偏好条目甲：使用中文回复', updatedAt: null },
+        { id: null, text: '偏好条目乙：变更后运行测试', updatedAt: null },
+      ],
+    },
+  }
+  const richHarness = createRenderHarness(richSnapshot)
+  assertValidListKeys(await richHarness.render(richHarness.mount('main', 'memory-system')))
+  assertValidListKeys(await richHarness.render(richHarness.mount('conversation.view', 'hindsight-tuner')))
 })
 
 console.log(`\nleft overview: ${checks.length} checks passed`)

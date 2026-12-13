@@ -150,6 +150,13 @@ const failuresBody = {
       updated_at: '2026-11-02T02:00:00.000Z',
       error_message: 'upstream rejected the document',
     },
+    {
+      id: 'fail-4',
+      task_type: 'retain',
+      status: 'failed',
+      updated_at: '2026-11-02T03:00:00.000Z',
+      error_message: 'Authorization: Bearer sk-secret1234567890abcdef rejected',
+    },
   ],
 }
 
@@ -347,12 +354,14 @@ assert.equal(snapshot.growth.heatmap.rows[1].total, 2, 'heatmap totals sum the f
 assert.equal(snapshot.operations.rows.length, 1, 'the recent operation list stays on the unfiltered window')
 assert.equal(snapshot.operations.rows[0].taskType, 'retain', 'failed-only rows do not replace the recent list')
 assert.equal(snapshot.operations.failures.total, 4, 'failure total comes from the failed-status query')
-assert.equal(snapshot.operations.failures.rows.length, 3, 'failure rows keep the failed-status window')
+assert.equal(snapshot.operations.failures.rows.length, 4, 'failure rows keep the failed-status window')
 assert.equal(snapshot.operations.failures.rows[0].timeoutSeconds, 300, 'timeout failures keep the wall-clock seconds')
 assert.equal(snapshot.operations.failures.rows[0].stage, 'reflect', 'timeout stage is the leaf before attempt')
 assert.equal(snapshot.operations.failures.rows[0].message, null, 'timeout failures do not keep the advisory tail')
 assert.equal(snapshot.operations.failures.rows[1].stage, 'mental_model_delta_ops', 'delta stage stays distinct from reflect')
 assert.equal(snapshot.operations.failures.rows[2].message, 'upstream rejected the document', 'non-timeout failures keep a short message')
+assert.equal(snapshot.operations.failures.rows[3].message.includes('sk-secret1234567890abcdef'), false, 'failure message scrubs bearer/API tokens')
+assert.ok(snapshot.operations.failures.rows[3].message.includes('[REDACTED]'), 'failure message marks redacted secrets')
 const visibleRowSum = snapshot.documents.sessions.reduce((sum, session) => sum + session.documents, 0)
 assert.ok(visibleRowSum < snapshot.documents.totals.documents, 'the truncated row sum can no longer pose as the bank total')
 
