@@ -9,6 +9,8 @@
  * The work lives in `lib/retrieval/preview.js`, shared with `/hindsight preview`;
  * this file is argument parsing, the local-only guard and the terminal output.
  */
+import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { isLoopbackUrl } from '../lib/local-api.js'
 import { normalizeConfig } from '../index.js'
 import { buildPreview, formatPreview, PREVIEW_VERSION, resolveBudget } from '../lib/retrieval/preview.js'
@@ -89,16 +91,15 @@ async function main(argv = process.argv.slice(2)) {
     process.stderr.write('preview: Hindsight is disabled for this directory\n')
     return 2
   }
-  const settings = normalizeConfig({}, { HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'hierarchy' })
+  const settings = normalizeConfig({}, { ...process.env, HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'hierarchy' })
   const preview = await buildPreview({ query: args.query, cwd, budget: args.budget, settings })
-  preview.policyForced = preview.policy === 'hierarchy'
   process.stdout.write(args.json ? `${JSON.stringify(preview, null, 2)}\n` : `${formatPreview(preview)}\n`)
   return 0
 }
 
 const invokedDirectly = (() => {
   try {
-    return import.meta.url === new URL(`file://${process.argv[1]}`).href
+    return process.argv[1] ? import.meta.url === pathToFileURL(resolve(process.argv[1])).href : false
   } catch {
     return false
   }

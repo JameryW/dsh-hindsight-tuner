@@ -687,6 +687,23 @@ check('hierarchy views report how much the bank search supplied', () => {
   assert.equal(plain.includes('hits'), false)
   assert.equal(plain.includes('evidence'), false)
   assert.match(plain, /1 view\(s\)/, 'a view that kept no search hits still reports itself')
+
+  const viewOnly = emptyInsights()
+  viewOnly.retrieval.hierarchy.views = 2
+  viewOnly.retrieval.hierarchy.hits = 1
+  const viewOnlyLine = formatStatusInsights(viewOnly).find((row) => row.startsWith('  hierarchy '))
+  assert.ok(viewOnlyLine, 'view-only hierarchy still renders the status line')
+  assert.equal(viewOnlyLine.includes('0 turn(s)'), false, 'does not print 0 turn(s)')
+  assert.match(viewOnlyLine, /hits 1\/2 view\(s\)/)
+})
+
+check('out-of-order hierarchy retrieval timestamps keep the newest entry in last', () => {
+  writeJournal(TUNER, [
+    { ts: iso(2_000), event: 'retrieval_policy', action: 'hierarchy', grain: 'summary', channels: ['pages', 'recall'], attached: 2, unattached: 0, bank: 'project-a' },
+    { ts: iso(9_000), event: 'retrieval_policy', action: 'hierarchy', grain: 'fact', channels: ['recall'], attached: 1, unattached: 3, bank: 'project-a' },
+  ])
+  const insights = summarizeJournalInsights({ bank: 'project-a', now: NOW })
+  assert.equal(insights.retrieval.hierarchy.last.grain, 'summary', 'newer timestamp wins over later file line')
 })
 
 writeJournal(TUNER, OLD_TUNER)

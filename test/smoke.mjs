@@ -2499,6 +2499,18 @@ try {
     const bankFiltered = summarizeTunerJournal({ windowHours: 24, bank: 'bank-a' })
     assert.equal(bankFiltered.builtin.injected, 1, 'bank-filtered journal summary excludes other banks and eval sessions')
     assert.equal(bankFiltered.builtin.lastInject.chars, 100)
+
+    writeFileSync(process.env.HINDSIGHT_DIAG_FILE, [
+      { ts: t2, harness: 'dsh', event: 'pages_failed', error: 'GET http://127.0.0.1:54012/v1/default/banks/b/pages/tree -> 404 {"detail":"Bank not found"}' },
+    ].map((e) => JSON.stringify(e)).join('\n') + '\n')
+    const port401Activity = summarizeActivity({ harness: 'dsh', windowHours: 24 })
+    assert.equal(port401Activity.authFailures, 0, '401 inside an ephemeral URL port does not count as authFailure')
+
+    writeFileSync(process.env.HINDSIGHT_DIAG_FILE, [
+      { ts: t2, harness: 'dsh', event: 'pages_failed', error: 'GET http://127.0.0.1:54012/v1/default/banks/b/pages/tree -> 401 {"detail":"Unauthorized"}' },
+    ].map((e) => JSON.stringify(e)).join('\n') + '\n')
+    const real401Activity = summarizeActivity({ harness: 'dsh', windowHours: 24 })
+    assert.equal(real401Activity.authFailures, 1, 'an actual 401 status still counts as authFailure')
   } finally {
     flushJournal()
     process.env.DSH_HOME = prevDsh
@@ -3796,6 +3808,59 @@ for (const dispose of separate.disposers) dispose()
       COMMAND_DESCRIPTION.includes(` ${action} `) || COMMAND_DESCRIPTION.includes(` ${action}\n`) || COMMAND_DESCRIPTION.trimEnd().endsWith(` ${action}`),
       `the help line names the "${action}" action`,
     )
+  }
+}
+
+{
+  // CLI flag validation on `facts` subcommands must never lose data or silently
+  // swallow a following flag as the preceding flag's argument.
+  const { createFactRegistry, createFileFactStore } = await import('../lib/facts/index.js')
+  const prevFactDir = process.env.HINDSIGHT_TUNER_FACT_DIR
+  const factScratch = mkdtempSync(join(tmpdir(), 'hindsight-cli-facts-'))
+  process.env.HINDSIGHT_TUNER_FACT_DIR = factScratch
+  const cliHarness = makeHarness()
+  try {
+    const store = createFileFactStore()
+    const reg = createFactRegistry({ store })
+    const added = reg.add({
+      type: 'convention',
+      claim: 'Keep --days required when passed',
+      scope: { projectId: 'cli-test' },
+      evidenceRefs: [],
+    })
+    reg.invalidate(added.factId, { reason: 'cli-test' })
+
+    apply(cliHarness.ctx, { autoTune: false, memoryLane: 'builtin' })
+    const cliCommand = cliHarness.commands[0]
+    assert.ok(cliCommand)
+
+    const missingDays = await cliCommand.handler({ rawInput: 'facts prune --confirm --days' })
+    assert.equal(missingDays.kind, 'error', 'missing --days must not coerce to 0')
+    assert.match(missingDays.text, /olderThanDays must be an integer/)
+    assert.ok(reg.get(added.factId), 'fact survives missing --days with --confirm')
+
+    const swappedDays = await cliCommand.handler({ rawInput: 'facts prune --days --confirm' })
+    assert.equal(swappedDays.kind, 'error', '--days must not swallow --confirm')
+    assert.match(swappedDays.text, /olderThanDays must be an integer/)
+    assert.ok(reg.get(added.factId), 'fact survives --days followed by --confirm')
+
+    const listEmptyProject = await cliCommand.handler({ rawInput: 'facts list --project' })
+    assert.equal(listEmptyProject.kind, 'error')
+    assert.match(listEmptyProject.text, /Refused: --project requires a non-empty project id/)
+
+    const seedEmptyProject = await cliCommand.handler({ rawInput: 'facts seed --project --dry-run' })
+    assert.equal(seedEmptyProject.kind, 'error', '--project must not swallow --dry-run')
+    assert.match(seedEmptyProject.text, /Refused: --project requires a non-empty project id/)
+
+    const seedDryJson = await cliCommand.handler({ rawInput: 'facts seed --dry-run --json' })
+    assert.equal(seedDryJson.kind, 'success')
+    const seedPayload = JSON.parse(seedDryJson.text)
+    assert.equal(seedPayload.dryRun, true, 'facts seed honors --json')
+  } finally {
+    for (const dispose of cliHarness.disposers) dispose()
+    if (prevFactDir === undefined) delete process.env.HINDSIGHT_TUNER_FACT_DIR
+    else process.env.HINDSIGHT_TUNER_FACT_DIR = prevFactDir
+    rmSync(factScratch, { recursive: true, force: true })
   }
 }
 

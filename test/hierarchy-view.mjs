@@ -62,7 +62,8 @@ const {
 const { estimateTokens } = await import('../lib/tokens.js')
 const { flushJournal } = await import('../lib/log.js')
 const { createGovernor } = await import('../lib/governor.js')
-const { normalizeConfig } = await import('../index.js')
+const { apply, normalizeConfig } = await import('../index.js')
+const { validateSettings } = await import('../lib/validate.js')
 
 process.on('exit', () => {
   try { flushJournal() } catch { /* diagnostics only */ }
@@ -1893,6 +1894,257 @@ await checkAsync('the governor delivers a hierarchy view only when opted in', as
   } finally {
     keptBudgeted.governor.dispose()
   }
+})
+
+check('hierarchyEvidenceFloorPct falls back to the full ceiling when nothing fits the reduced reserve', () => {
+  const text = [
+    '## Alpha (pageId: p1)',
+    '',
+    '路径：Root/Alpha',
+    '',
+    '证据：',
+    '- 迁移需要传输块表。',
+    '',
+    '块表说明。'.repeat(18),
+    '',
+    '## Beta (pageId: p2)',
+    '',
+    '另一段无关文字。',
+  ].join('\n')
+  const view = hierarchyView({
+    text,
+    contextText: '迁移需要传输哪些数据',
+    budget: 140,
+    count: estimateTokens,
+    evidenceFloorPct: 50,
+  })
+  assert.ok(view, 'fallback to full ceiling still renders the page')
+  assert.match(view.text, /主题：Alpha/, 'the structural node survived after clearing skipped candidates')
+  assert.ok(view.tokens <= 140)
+})
+
+check('rescue-only path works with idf ranking and preserves rescued evidence', () => {
+  const parts = ['## Huge (pageId: p1)', '', `路径：${'very-long-hierarchy-path/'.repeat(30)}`, '', '证据：', '- uniqueMarkerAlpha deployment profile is timeoutMs=4321.', '- generic deployment note about nothing.', '', 'deployment profile body text.']
+  parts.push('', '## Other (pageId: p2)', '', 'unrelated filler.')
+  const view = hierarchyView({
+    text: parts.join('\n'),
+    contextText: 'uniqueMarkerAlpha deployment profile',
+    budget: 120,
+    count: estimateTokens,
+    evidenceRank: 'idf',
+  })
+  assert.ok(view, 'rescue-only renders an unmatched section')
+  assert.match(view.text, /主题：未挂接证据/, 'rescue-only path emits orphan section')
+  assert.match(view.text, /uniqueMarkerAlpha/, 'idf ranks the rare identifier first')
+  assert.equal(view.evidence.kept >= 1, true, 'rescued evidence is not wiped by admitEvidence')
+  assert.equal(view.evidence.rescued, view.evidence.kept)
+  assert.ok(view.omitted >= 0)
+})
+
+check('orphanEvidenceLines rolls back evictions when rescue still cannot fit', () => {
+  const text = [
+    '## Kept (pageId: p1)',
+    '',
+    '证据：',
+    '- deployment short fact 1.',
+    '- deployment short fact 2.',
+    '',
+    'deployment profile summary.',
+    '',
+    '## Huge (pageId: p2)',
+    '',
+    '证据：',
+    `- deployment profile ${'veryLongUnbreakableToken '.repeat(35)}`,
+    '',
+    'deployment '.repeat(60),
+  ].join('\n')
+  const view = hierarchyView({
+    text,
+    contextText: 'deployment profile',
+    budget: 130,
+    count: estimateTokens,
+  })
+  assert.ok(view)
+  assert.match(view.text, /deployment short fact 1/, 'evicted line is restored when the huge rescue line cannot fit')
+})
+
+check('hasNegationCue handles uppercase and mixed-case cues', () => {
+  assert.equal(hasNegationCue('The legacy profile is NOT the deployment profile.', 'deployment profile'), true)
+  assert.equal(hasNegationCue('deployment profile (DEPRECATED).', 'deployment profile'), true)
+  assert.equal(hasNegationCue('Retired deployment profile config.', 'deployment profile'), true)
+  assert.equal(hasNegationCue('Active deployment profile config.', 'deployment profile'), false)
+})
+
+check('zero-signal payload with evidence lines declines to null', () => {
+  const text = [
+    '## Page A (pageId: p1)',
+    '',
+    '证据：',
+    '- apple banana cherry.',
+    '',
+    'fruit salad recipe.',
+    '',
+    '## Page B (pageId: p2)',
+    '',
+    'more fruit notes.',
+  ].join('\n')
+  const view = hierarchyView({
+    text,
+    contextText: 'quantum entanglement eigenvalues',
+    budget: 300,
+    count: estimateTokens,
+  })
+  assert.equal(view, null, 'score-0 evidence is not rescued for an unrelated query')
+})
+
+check('propagateStale propagates to nested subsection bodies and foldUnattached splits merged memories', () => {
+  const nodes = nodesFromMarkdown([
+    '## Stale Page (pageId: p1)',
+    '',
+    '过期：是',
+    '',
+    '### Nested Subsection',
+    '',
+    '子节正文。',
+  ].join('\n'))
+  const nestedBody = nodes.find((node) => String(node.body).includes('子节正文'))
+  assert.equal(nestedBody?.stale, true, 'nested subsection body inherits stale from ancestor page')
+
+  const unattached = nodesFromMarkdown([
+    '## 未挂接证据',
+    '',
+    '- 主事实A (2026-11-29 09:26: 补充B) (2026-11-29 05:40: 补充C)',
+  ].join('\n'))
+  assert.equal(unattached.length, 1)
+  assert.equal(unattached[0].evidenceLines.length, 3, 'foldUnattached splits merged memory groups')
+  const view = hierarchyView({
+    text: ['## 未挂接证据', '', '- 主事实A (2026-11-29 09:26: 补充B) (2026-11-29 05:40: 补充C)'].join('\n'),
+    contextText: '主事实A 补充B',
+    budget: 300,
+    count: estimateTokens,
+  })
+  assert.ok(view, 'a single 未挂接证据 node with split bullets can compile')
+  assert.equal(view.evidence.kept >= 2, true)
+})
+
+check('rescued lines merged into an existing 未挂接证据 section count as rescued and are not double-counted as dropped', () => {
+  const text = [
+    '## Small (pageId: p1)',
+    '',
+    '证据：',
+    '- deployment fact one.',
+    '',
+    'deployment summary.',
+    '',
+    '## 未挂接证据',
+    '',
+    '- deployment existing unattached.',
+    '',
+    '## Huge (pageId: p2)',
+    '',
+    `路径：${'very-long-hierarchy-path/'.repeat(30)}`,
+    '',
+    '证据：',
+    '- deployment rescued from oversized page.',
+    '',
+    'deployment summary on oversized page.',
+  ].join('\n')
+  const view = hierarchyView({
+    text,
+    contextText: 'deployment',
+    budget: 180,
+    count: estimateTokens,
+  })
+  assert.ok(view)
+  assert.match(view.text, /deployment rescued from oversized page/)
+  assert.ok(view.evidence.rescued >= 1, 'merged rescue lines increment evidence.rescued')
+  assert.equal(view.evidence.dropped, 0, 'rescued lines are not double-counted as dropped')
+})
+
+await checkAsync('normalizeConfig, validateSettings and apply reset invalid hierarchy knobs', async () => {
+  const bad = normalizeConfig({
+    hierarchyReadAhead: 'false',
+    hierarchyEvidenceFloorPct: 99,
+    hierarchyEvidenceRank: 'bogus',
+    hierarchyEvidenceNegation: 'nope',
+  }, {
+    HINDSIGHT_TUNER_HIERARCHY_READ_AHEAD: 'maybe',
+    HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_FLOOR_PCT: '61',
+    HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_RANK: 'unknown',
+    HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_NEGATION: 'invalid',
+  })
+  const checked = validateSettings(bad)
+  const fields = new Set(checked.issues.map((issue) => issue.field))
+  assert.equal(fields.has('hierarchyReadAhead'), true)
+  assert.equal(fields.has('hierarchyEvidenceFloorPct'), true)
+  assert.equal(fields.has('hierarchyEvidenceRank'), true)
+  assert.equal(fields.has('hierarchyEvidenceNegation'), true)
+
+  const rawBad = normalizeConfig({
+    hierarchyReadAhead: 'false',
+    hierarchyEvidenceNegation: 'false',
+  }, {})
+  assert.equal(rawBad.hierarchyReadAhead, 'false', 'string "false" is not coerced to boolean true')
+  assert.equal(rawBad.hierarchyEvidenceNegation, 'false')
+
+  let statusTool = null
+  const disposers = []
+  const ctx = {
+    on() { return () => {} },
+    effect(fn) {
+      const dispose = fn()
+      if (typeof dispose === 'function') disposers.push(dispose)
+      return () => {}
+    },
+    inject(_deps, cb) {
+      cb({
+        tools: { register(desc) { if (desc.name === 'hindsight_tuner') statusTool = desc } },
+        commands: { register() {} },
+        agents: {},
+        webServer: null,
+        connection: null,
+      })
+      return () => {}
+    },
+  }
+  try {
+    apply(ctx, {
+      memoryLane: 'off',
+      autoTune: false,
+      hierarchyReadAhead: 'false',
+      hierarchyEvidenceFloorPct: 99,
+      hierarchyEvidenceRank: 'bogus',
+      hierarchyEvidenceNegation: 'nope',
+    })
+    assert.ok(statusTool)
+    const status = JSON.parse(await statusTool.execute({ action: 'status', json: true }, {}))
+    const reported = new Set((status.settingsIssues ?? []).map((issue) => issue.field))
+    assert.equal(reported.has('hierarchyReadAhead'), true)
+    assert.equal(reported.has('hierarchyEvidenceFloorPct'), true)
+    assert.equal(reported.has('hierarchyEvidenceRank'), true)
+    assert.equal(reported.has('hierarchyEvidenceNegation'), true)
+  } finally {
+    for (const dispose of disposers.splice(0)) {
+      try { dispose() } catch {}
+    }
+  }
+})
+
+check('parentContextLine skips 命中/ASCII control lines, fuseHierarchyChannels strips CRLF pageId, rebasePaths respects explicit paths', () => {
+  assert.equal(parentContextLine('命中：是\n路径: Foo\n实际父页摘要。'), '实际父页摘要。')
+
+  const fused = fuseHierarchyChannels({
+    pagesText: '## Architecture (pageId: pageid-token)\r\n\r\nModule details only.\r\n',
+    recallText: '- pageid token note',
+  })
+  assert.equal(fused.attached, 0, 'CRLF heading strips (pageId: ...) cleanly so pageid does not match')
+  assert.equal(fused.unattached, 1)
+
+  const nodes = nodesFromMarkdown('# Root\n\n## Child (pageId: p1)\n\n路径：custom/path\n\n### Leaf\n\nBody text.')
+  const child = nodes.find((node) => node.title === 'Child (pageId: p1)')
+  const leafHeading = nodes.find((node) => node.title === 'Leaf')
+  assert.equal(child?.path, 'custom/path', 'explicit path on nested heading is preserved')
+  assert.equal(leafHeading?.path, 'custom/path/Leaf', 'descendant inherits preserved explicit path')
 })
 
 console.log('hierarchy-view: all checks passed')

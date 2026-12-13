@@ -377,6 +377,10 @@ export function normalizeConfig(input, env = process.env) {
   const memoryLaneRaw = envLane ?? raw.memoryLane
   const retrievalPolicyRaw = envRetrievalPolicy ?? raw.retrievalPolicy
   const unifiedDeadlineRaw = envUnifiedDeadline !== undefined ? envBoolean(envUnifiedDeadline) : raw.unifiedDeadline
+  const readAheadRaw = envReadAhead !== undefined ? envBoolean(envReadAhead) : raw.hierarchyReadAhead
+  const evidenceFloorRaw = envEvidenceFloor !== undefined ? envInteger(envEvidenceFloor) : raw.hierarchyEvidenceFloorPct
+  const evidenceRankRaw = envEvidenceRank ?? raw.hierarchyEvidenceRank
+  const evidenceNegationRaw = envEvidenceNegation !== undefined ? envBoolean(envEvidenceNegation) : raw.hierarchyEvidenceNegation
   const decisionTraceRaw = envDecisionTrace !== undefined ? envBoolean(envDecisionTrace) : raw.decisionTrace
   // Same "keep the raw value" rule as budgetTiers/utilityAlpha: an invalid
   // override must stay visible to validateSettings() and be reset by apply(),
@@ -420,18 +424,12 @@ export function normalizeConfig(input, env = process.env) {
       ? 'legacy'
       : (typeof retrievalPolicyRaw === 'string' ? retrievalPolicyRaw.trim().toLowerCase() : retrievalPolicyRaw),
     unifiedDeadline: unifiedDeadlineRaw === undefined ? true : unifiedDeadlineRaw,
-    hierarchyReadAhead: envReadAhead === undefined
-      ? (raw.hierarchyReadAhead === undefined ? false : Boolean(raw.hierarchyReadAhead))
-      : envBoolean(envReadAhead),
-    hierarchyEvidenceFloorPct: envEvidenceFloor === undefined
-      ? (raw.hierarchyEvidenceFloorPct === undefined ? 0 : raw.hierarchyEvidenceFloorPct)
-      : (Number.isInteger(Number(envEvidenceFloor)) ? Number(envEvidenceFloor) : envEvidenceFloor),
-    hierarchyEvidenceRank: envEvidenceRank === undefined
-      ? (raw.hierarchyEvidenceRank === undefined ? 'overlap' : raw.hierarchyEvidenceRank)
-      : envEvidenceRank,
-    hierarchyEvidenceNegation: envEvidenceNegation === undefined
-      ? (raw.hierarchyEvidenceNegation === undefined ? false : Boolean(raw.hierarchyEvidenceNegation))
-      : envBoolean(envEvidenceNegation),
+    hierarchyReadAhead: readAheadRaw === undefined ? false : readAheadRaw,
+    hierarchyEvidenceFloorPct: evidenceFloorRaw === undefined ? 0 : evidenceFloorRaw,
+    hierarchyEvidenceRank: evidenceRankRaw === undefined
+      ? 'overlap'
+      : (typeof evidenceRankRaw === 'string' ? evidenceRankRaw.trim().toLowerCase() : evidenceRankRaw),
+    hierarchyEvidenceNegation: evidenceNegationRaw === undefined ? false : evidenceNegationRaw,
     // Consumed by the memory-view / decision-trace workstream (PR-12); the lane
     // only normalizes and validates it here so both features ship one config
     // surface instead of two competing spellings.
@@ -821,6 +819,10 @@ export function apply(ctx, rawConfig) {
   if (issueFields.has('verifyReminder')) settings.verifyReminder = false
   if (issueFields.has('retrievalPolicy')) settings.retrievalPolicy = 'legacy'
   if (issueFields.has('unifiedDeadline')) settings.unifiedDeadline = true
+  if (issueFields.has('hierarchyReadAhead')) settings.hierarchyReadAhead = false
+  if (issueFields.has('hierarchyEvidenceFloorPct')) settings.hierarchyEvidenceFloorPct = 0
+  if (issueFields.has('hierarchyEvidenceRank')) settings.hierarchyEvidenceRank = 'overlap'
+  if (issueFields.has('hierarchyEvidenceNegation')) settings.hierarchyEvidenceNegation = false
   if (issueFields.has('decisionTrace')) settings.decisionTrace = true
   if (issueFields.has('decisionTraceSegments')) settings.decisionTraceSegments = DEFAULT_TRACE_MAX_SEGMENTS
   if (issueFields.has('factRegistry')) settings.factRegistry = true
@@ -1761,7 +1763,6 @@ export function apply(ctx, rawConfig) {
         // Read-only: the lane reads are journal-muted inside buildPreview, so a
         // preview never looks like a governed turn in status, insights or the panel.
         const preview = await buildPreview({ query, cwd, settings })
-        preview.policyForced = preview.policy === 'hierarchy'
         return options.json === true ? JSON.stringify(preview, null, 2) : formatPreview(preview)
       } catch (error) {
         return `Preview failed: ${String(error?.message ?? error)}`
@@ -1934,8 +1935,12 @@ export function apply(ctx, rawConfig) {
       }
       if (sub === 'prune') {
         // Destructive only with an explicit --confirm; every other form plans.
-        const olderThanDays = options.days === undefined ? 30 : Number(options.days)
-        const limit = options.limit === undefined ? 100 : Number(options.limit)
+        const olderThanDays = options.days === undefined
+          ? 30
+          : (typeof options.days === 'string' && options.days.trim() === '' ? Number.NaN : Number(options.days))
+        const limit = options.limit === undefined
+          ? 100
+          : (typeof options.limit === 'string' && options.limit.trim() === '' ? Number.NaN : Number(options.limit))
         const dryRun = options.confirm !== true || options.dryRun === true
         let result
         try {
@@ -2062,9 +2067,10 @@ export function apply(ctx, rawConfig) {
         // project's claims into another. A --project filter scopes the publish
         // to that project; otherwise a multi-project registry is refused before
         // any HTTP/state work; --all-projects is an explicit, recorded bypass.
-        const projectFilter = typeof options.project === 'string' && options.project.trim()
-          ? options.project.trim()
-          : null
+        if (options.project !== undefined && (typeof options.project !== 'string' || options.project.trim() === '')) {
+          return 'Refused: --project requires a non-empty project id.'
+        }
+        const projectFilter = typeof options.project === 'string' ? options.project.trim() : null
         let seedScope = null
         if (options.currentScope === true) {
           seedScope = scopeFromContext(resolveScopeContext({ cwd }))
@@ -2102,7 +2108,6 @@ export function apply(ctx, rawConfig) {
         }
         if (requestedMode === 'reconcile') {
           const statePath = seedStatePath()
-          const seedState = readSeedState({ path: statePath })
           try {
             const result = await withDaemonWake(target, 10_000, () => reconcileFactSeeds({
               apiUrl: target.server.apiUrl,
@@ -2110,7 +2115,7 @@ export function apply(ctx, rawConfig) {
               tokenProvider: liveTokenProvider(target.cwd),
               bankId: target.resolution.bank,
               facts: registry.snapshot(),
-              state: seedState,
+              state: readSeedState({ path: statePath }),
               path: statePath,
               dryRun,
               statuses: ['verified'],
@@ -2144,7 +2149,7 @@ export function apply(ctx, rawConfig) {
               })
               return `fact seed reconcile failed: ${result.error ?? result.stateError ?? 'unknown error'}`
             }
-            return seedReconcileSummary(result)
+            return options.json === true ? JSON.stringify(result, null, 2) : seedReconcileSummary(result)
           } catch (error) {
             record({
               event: 'fact_seed_failed',
@@ -2188,7 +2193,7 @@ export function apply(ctx, rawConfig) {
               scopeFilterKeys: scope ? Object.keys(scope).length : 0,
             })
           }
-          return seedSummary(result)
+          return options.json === true ? JSON.stringify(result, null, 2) : seedSummary(result)
         } catch (error) {
           record({
             event: 'fact_seed_failed',
@@ -2201,9 +2206,10 @@ export function apply(ctx, rawConfig) {
       }
       if (sub === 'list') {
         const allFacts = registry.list()
-        const projectFilter = typeof options.project === 'string' && options.project.trim()
-          ? options.project.trim()
-          : null
+        if (options.project !== undefined && (typeof options.project !== 'string' || options.project.trim() === '')) {
+          return 'Refused: --project requires a non-empty project id.'
+        }
+        const projectFilter = typeof options.project === 'string' ? options.project.trim() : null
         let listScope = null
         if (options.currentScope === true) {
           const context = resolveScopeContext({ cwd })
@@ -2735,7 +2741,7 @@ export function apply(ctx, rawConfig) {
             return { kind: 'error', text: 'Option --all-projects is only valid for facts seed.' }
           }
           if (flags.project !== undefined && action !== 'facts') {
-            return { kind: 'error', text: 'Option --project is only valid for facts seed.' }
+            return { kind: 'error', text: 'Option --project is only valid for facts list or facts seed.' }
           }
           if (flags.confirm && action !== 'facts') {
             return { kind: 'error', text: 'Option --confirm is only valid for facts prune.' }
@@ -2747,13 +2753,13 @@ export function apply(ctx, rawConfig) {
             return { kind: 'error', text: 'Option --days is only valid for facts prune.' }
           }
           if (flags.limit !== undefined && !['init', 'sync', 'seed', 'pages', 'recall', 'docs', 'ops', 'facts'].includes(action)) {
-            return { kind: 'error', text: 'Option --limit is only valid for init, sync, seed, pages, recall, docs, or ops.' }
+            return { kind: 'error', text: 'Option --limit is only valid for init, sync, seed, pages, recall, docs, ops, or facts.' }
           }
           if (flags.dryRun && !['tune', 'revert', 'survey', 'config', 'facts'].includes(action)) {
-            return { kind: 'error', text: 'Option --dry-run is only valid for tune, revert, survey, config, or facts seed.' }
+            return { kind: 'error', text: 'Option --dry-run is only valid for tune, revert, survey, config, or facts.' }
           }
           if (flags.json && !['status', 'stats', 'config', 'sync', 'survey', 'docs', 'forget', 'consolidate', 'ops', 'read', 'export', 'import', 'daemon', 'facts', 'preview'].includes(action)) {
-            return { kind: 'error', text: 'Option --json is only valid for status, stats, config, sync, survey, docs, forget, consolidate, ops, read, export, import, daemon, or facts.' }
+            return { kind: 'error', text: 'Option --json is only valid for status, stats, config, sync, survey, docs, forget, consolidate, ops, read, export, import, daemon, facts, or preview.' }
           }
           try {
             const text = await runAction(action, {
@@ -2797,25 +2803,27 @@ function parseCommandFlags(parts, { allowPositional = false } = {}) {
     else if (part === '--confirm') flags.confirm = true
     else if (part === '--current-scope') flags.currentScope = true
     else if (part === '--days') {
-      flags.days = index + 1 < parts.length ? parts[++index] : ''
+      const raw = index + 1 < parts.length && !parts[index + 1].startsWith('--') ? parts[++index] : ''
+      flags.days = raw.trim() === '' ? Number.NaN : Number(raw)
     } else if (part.startsWith('--days=')) {
-      flags.days = part.slice('--days='.length)
+      const raw = part.slice('--days='.length)
+      flags.days = raw.trim() === '' ? Number.NaN : Number(raw)
     }
     else if (part === '--project') {
-      flags.project = index + 1 < parts.length ? parts[++index] : ''
+      flags.project = index + 1 < parts.length && !parts[index + 1].startsWith('--') ? parts[++index] : ''
     } else if (part.startsWith('--project=')) {
       flags.project = part.slice('--project='.length)
     }
     else if (part === '--unset') flags.unset = true
     else if (part === '--json') flags.json = true
     else if (part === '--cap') {
-      const raw = index + 1 < parts.length ? parts[++index] : ''
+      const raw = index + 1 < parts.length && !parts[index + 1].startsWith('--') ? parts[++index] : ''
       flags.cap = raw.trim() === '' ? Number.NaN : Number(raw)
     } else if (part.startsWith('--cap=')) {
       const raw = part.slice('--cap='.length)
       flags.cap = raw.trim() === '' ? Number.NaN : Number(raw)
     } else if (part === '--limit') {
-      const raw = index + 1 < parts.length ? parts[++index] : ''
+      const raw = index + 1 < parts.length && !parts[index + 1].startsWith('--') ? parts[++index] : ''
       flags.limit = raw.trim() === '' ? Number.NaN : Number(raw)
     } else if (part.startsWith('--limit=')) {
       const raw = part.slice('--limit='.length)

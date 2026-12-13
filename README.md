@@ -352,12 +352,11 @@ the plugin's own tuner journal: retrieval-policy actions and deadline hits,
 MemoryView and decision-trace counts/last rows, trace errors, and fact
 added/promoted/invalidated/superseded counts. The human `status` prints up to
 four short `routing` / `hierarchy` / `views` / `facts` lines only when that
-data exists; the `hierarchy` line appears only after a turn actually used that
-retrieval policy and shows the grain mix plus how many recall bullets attached
-to a page versus stayed unmatched. Once a hierarchy view has run it also adds
-`hits N/M view(s)` and `evidence N`: how many kept sections the bank's own
-search supplied across those views, and how much evidence reached the model.
-A journal with no hierarchy view prints neither. Journals with only pre-v0.24
+data exists; the `hierarchy` line appears after a turn used hierarchy retrieval
+(showing turns, the grain mix, and attached/unattached bullet counts) or a
+hierarchy view ran (adding `hits` and `evidence`, and omitting any `0 turn(s)`
+prefix on view-only journals). A journal with neither prints no `hierarchy`
+line. Journals with only pre-v0.24
 events render exactly as before, and no claim,
 prompt or recall body is ever read or printed. Insights are scoped to the
 resolved repository bank (the tuner journal is shared across repositories in one
