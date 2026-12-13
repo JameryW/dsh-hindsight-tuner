@@ -582,6 +582,56 @@ check('store load, save, and mutate preserve snapshot isolation across mutations
   })
   callerDraftRef.claim = 'mutated external object after mutate'
   assert.equal(mutated.facts['fact-' + 'c'.repeat(16)].claim, expectedClaim)
+  assert.deepEqual(Object.keys(store), ['path', 'dir', 'load', 'save', 'mutate', 'status'], 'enumerable store API stays unchanged')
+})
+
+check('cached store/registry reads stay isolated, notice external writes, and clone custom stores', () => {
+  const { store, registry } = newRegistry('cache-isolation')
+  const added = registry.add(factInput({ claim: 'Cached registry claim stays isolated' }))
+  const baseline = added.claim
+
+  // Mutate results from cached get(), list(), snapshot()
+  const got = registry.get(added.factId)
+  got.claim = 'mutated get'
+  got.evidenceRefs.push({ type: 'user-confirmation', uri: 'tampered' })
+  assert.equal(registry.get(added.factId).claim, baseline)
+  assert.equal(registry.get(added.factId).evidenceRefs.length, 1)
+
+  const listed = registry.list()
+  listed[0].claim = 'mutated list'
+  assert.equal(registry.list()[0].claim, baseline)
+
+  const snap = registry.snapshot()
+  snap.facts[added.factId].claim = 'mutated snapshot'
+  assert.equal(registry.snapshot().facts[added.factId].claim, baseline)
+
+  // Same-tick external rewrite & corruption must bypass raw cache immediately
+  const rawState = JSON.parse(readFileSync(store.path, 'utf8'))
+  rawState.facts[added.factId].claim = 'Externally rewritten same tick'
+  writeFileSync(store.path, `${JSON.stringify(rawState, null, 2)}\n`, 'utf8')
+  assert.equal(registry.get(added.factId).claim, 'Externally rewritten same tick')
+
+  writeFileSync(store.path, '{not valid json', 'utf8')
+  assert.throws(() => registry.get(added.factId), FactStoreError)
+
+  // Custom in-memory store (without internal detached symbol) still gets full clone isolation
+  const rec = makeRecord({ claim: 'Custom store claim' })
+  const customState = { schema: 'dsh-hindsight-tuner/fact-registry@1', revision: 1, updatedAt: rec.updatedAt, facts: { [rec.factId]: rec } }
+  const customStore = {
+    load: () => customState,
+    mutate: (fn) => {
+      const result = fn(customState)
+      return result === false ? customState : customState
+    },
+  }
+  const customReg = createFactRegistry({ store: customStore })
+  const customGot = customReg.get(rec.factId)
+  customGot.claim = 'tampered via get'
+  const customListed = customReg.list()
+  customListed[0].claim = 'tampered via list'
+  const customSnap = customReg.snapshot()
+  customSnap.facts[rec.factId].claim = 'tampered via snapshot'
+  assert.equal(customState.facts[rec.factId].claim, 'Custom store claim', 'custom non-detached stores remain isolated')
 })
 
 const CONCURRENT_CHILD_SOURCE = `import { existsSync, readFileSync, writeFileSync } from 'node:fs'
@@ -1283,6 +1333,114 @@ if (!GIT_AVAILABLE) {
     assert.equal(driftedApplied.applied.length, 1)
     assert.equal(registry.get(fact.factId).status, 'invalidated')
     assert.ok(registry.get(fact.factId).verificationReasons.some((reason) => /changed/.test(reason)))
+  })
+
+  check('Git: evaluateValidity validates HEAD facts without git CLI on PATH and honours injected execGit', () => {
+    const repo = createGitRepo('pure-fs-validity')
+    const hash = sha256File(join(repo.dir, 'docs', 'architecture.md'))
+    const factA = gitFact({
+      claim: 'Pure-FS fact A',
+      evidenceRefs: [{ type: 'source-code', uri: 'docs/architecture.md', commitSha: repo.baseSha, contentHash: hash }],
+    })
+    const factB = gitFact({
+      claim: 'Pure-FS fact B',
+      evidenceRefs: [{ type: 'source-code', uri: 'docs/architecture.md', commitSha: repo.baseSha, contentHash: hash }],
+    })
+    const prevPath = process.env.PATH
+    process.env.PATH = ''
+    try {
+      const report = evaluateValidity([factA, factB], { cwd: repo.dir })
+      assert.equal(report.gitAvailable, true)
+      assert.equal(report.headSha, repo.baseSha)
+      assert.equal(report.counts.valid, 2, 'HEAD facts verify via pure-FS HEAD and commit===head short-circuit with empty PATH')
+    } finally {
+      if (prevPath === undefined) delete process.env.PATH
+      else process.env.PATH = prevPath
+    }
+
+    const calls = []
+    const injected = evaluateValidity([factA], {
+      cwd: repo.dir,
+      execGit: (_dir, args) => {
+        calls.push(args.join(' '))
+        if (args[0] === 'rev-parse') return { ok: true, code: 0, stdout: `${repo.baseSha}\n`, stderr: '' }
+        if (args[0] === 'merge-base') return { ok: true, code: 0, stdout: '', stderr: '' }
+        return { ok: false, code: 1, stdout: '', stderr: '' }
+      },
+    })
+    assert.equal(injected.counts.valid, 1)
+    assert.ok(calls.some((cmd) => cmd.startsWith('rev-parse HEAD')), 'injected execGit still receives rev-parse HEAD')
+    assert.ok(calls.some((cmd) => cmd.startsWith('merge-base --is-ancestor')), 'injected execGit still receives merge-base')
+  })
+
+  check('Git: evaluateValidity evaluates historical commits, renames and side branches without git CLI on PATH', () => {
+    const repo = createGitRepo('pure-fs-historical-validity')
+    const unchangedPath = join(repo.dir, 'docs', 'unchanged.md')
+    const editedPath = join(repo.dir, 'docs', 'edited.md')
+    const oldRenamedPath = join(repo.dir, 'docs', 'old-name.md')
+    writeFileSync(unchangedPath, 'unchanged body\n')
+    writeFileSync(editedPath, 'original body\n')
+    writeFileSync(oldRenamedPath, 'rename body\n')
+    git(repo.dir, ['add', '-A'])
+    const c1 = gitCommit(repo.dir, 'c1 baseline')
+    const hashUnchanged = sha256File(unchangedPath)
+    const hashEdited = sha256File(editedPath)
+    const hashOldRenamed = sha256File(oldRenamedPath)
+
+    // Side branch commit (not an ancestor of main)
+    git(repo.dir, ['checkout', '-b', 'side-only'])
+    writeFileSync(join(repo.dir, 'docs', 'side.md'), 'side commit\n')
+    git(repo.dir, ['add', '-A'])
+    const cSide = gitCommit(repo.dir, 'side commit')
+    const hashSide = sha256File(join(repo.dir, 'docs', 'side.md'))
+
+    // Back on main: modify edited.md, rename old-name.md -> new-name.md, leave unchanged.md intact
+    git(repo.dir, ['checkout', repo.branch])
+    writeFileSync(editedPath, 'modified body\n')
+    git(repo.dir, ['mv', 'docs/old-name.md', 'docs/new-name.md'])
+    git(repo.dir, ['add', '-A'])
+    const c2 = gitCommit(repo.dir, 'c2 edit and rename')
+
+    const validFact = gitFact({
+      claim: 'Historical unchanged file remains valid',
+      evidenceRefs: [{ type: 'source-code', uri: 'docs/unchanged.md', commitSha: c1, contentHash: hashUnchanged }],
+    })
+    const editedFact = gitFact({
+      claim: 'Historical edited file invalidates via path diff',
+      evidenceRefs: [{ type: 'source-code', uri: 'docs/edited.md', commitSha: c1, contentHash: hashEdited }],
+    })
+    const renamedFact = gitFact({
+      claim: 'Historical renamed file invalidates via tree diff',
+      evidenceRefs: [{ type: 'source-code', uri: 'docs/old-name.md', commitSha: c1, contentHash: hashOldRenamed }],
+    })
+    const sideFact = gitFact({
+      claim: 'Non-ancestor side branch commit invalidates',
+      evidenceRefs: [{ type: 'source-code', uri: 'docs/side.md', commitSha: cSide, contentHash: hashSide }],
+    })
+
+    const expected = evaluateValidity([validFact, editedFact, renamedFact, sideFact], { cwd: repo.dir })
+    const prevPath = process.env.PATH
+    process.env.PATH = ''
+    let pureFs
+    try {
+      pureFs = evaluateValidity([validFact, editedFact, renamedFact, sideFact], { cwd: repo.dir })
+    } finally {
+      if (prevPath === undefined) delete process.env.PATH
+      else process.env.PATH = prevPath
+    }
+
+    assert.equal(pureFs.headSha, c2)
+    assert.deepEqual(pureFs.counts, { total: 4, valid: 1, invalidated: 3, expired: 0, unknown: 0 })
+    const byId = new Map(pureFs.results.map((r) => [r.factId, r]))
+    assert.equal(byId.get(validFact.factId).status, 'valid')
+    assert.equal(byId.get(editedFact.factId).status, 'invalidated')
+    assert.ok(byId.get(editedFact.factId).reasons.some((r) => /changed between/.test(r)))
+    assert.equal(byId.get(renamedFact.factId).status, 'invalidated')
+    assert.ok(byId.get(renamedFact.factId).reasons.some((r) => /changed between/.test(r)))
+    assert.equal(byId.get(sideFact.factId).status, 'invalidated')
+    assert.ok(byId.get(sideFact.factId).reasons.some((r) => /not an ancestor/.test(r)))
+    assert.deepEqual(pureFs.counts, expected.counts)
+    assert.deepEqual(pureFs.results, expected.results)
   })
 }
 

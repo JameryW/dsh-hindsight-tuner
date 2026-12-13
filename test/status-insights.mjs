@@ -706,5 +706,35 @@ check('out-of-order hierarchy retrieval timestamps keep the newest entry in last
   assert.equal(insights.retrieval.hierarchy.last.grain, 'summary', 'newer timestamp wins over later file line')
 })
 
+check('adaptive tail window matches full-budget reads on large journals and falls back when sparse', () => {
+  const pad = 'p'.repeat(400)
+  // > 400KB of diag events where older 'dsh' hits sit beyond the initial 256KB tail behind 'other' harness noise
+  const diagRows = [
+    ...Array.from({ length: 12 }, (_, i) => ({ ts: iso(50_000 - i * 100), harness: 'dsh', event: 'inject_ok', chars: 1000 + i, pad })),
+    ...Array.from({ length: 900 }, (_, i) => ({ ts: iso(20_000 - i * 10), harness: 'other-harness', event: 'pages_ok', count: 1, pad })),
+  ]
+  writeJournal(process.env.HINDSIGHT_DIAG_FILE, diagRows)
+  const act = summarizeActivity({ now: NOW, lines: 500, harness: 'dsh', insights: false })
+  assert.equal(act.recent.inject_ok, 12, 'adaptive tail reader falls back to full budget when sparse matches sit past 256KB')
+  assert.equal(act.injectSizes.length, 12)
+  writeJournal(process.env.HINDSIGHT_DIAG_FILE, OLD_DIAG)
+
+  // > 350KB of tuner events where newest 50 rows fit inside initial window
+  const tunerRows = Array.from({ length: 800 }, (_, i) => ({
+    ts: iso(60_000 - i * 50),
+    event: 'memory_view',
+    viewId: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+    mode: 'hierarchy',
+    tokens: 500,
+    hash: pad.slice(0, 16),
+    sequence: i,
+    pad,
+  }))
+  writeJournal(TUNER, tunerRows)
+  const ins = summarizeJournalInsights({ now: NOW, lines: 50 })
+  assert.equal(ins.views.count, 50, 'adaptive tail window keeps exact newest lines limit')
+  assert.equal(ins.views.last.sequence, 799)
+})
+
 writeJournal(TUNER, OLD_TUNER)
 console.log(`status insights: ${checks.length} checks passed`)

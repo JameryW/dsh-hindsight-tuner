@@ -439,9 +439,18 @@ check('the trace rejects unknown keys, smuggled text and credentials', () => {
     { sessionId: 'sk-' + 'a'.repeat(24) },
     { projectId: 'ghp_' + 'b'.repeat(24) },
     { snapshotId: 'sk-' + 'a'.repeat(24) + ':snapshot:1' },
+    { sessionId: 'xoxb-0123456789' },
+    { sessionId: 'bearer ' + 'a'.repeat(16) },
   ]) {
     assert.equal(validateDecisionTrace(traceInput(overrides)).ok, false, `secrets are rejected: ${JSON.stringify(overrides)}`)
   }
+  assert.equal(validateDecisionTrace(traceInput({ sessionId: 'akia' + 'A'.repeat(16) })).ok, true, 'lowercase akia prefix is not rejected')
+  assert.equal(validateDecisionTrace(traceInput({ sessionId: 'proj-short' })).ok, true, 'short session ids pass')
+  assert.equal(
+    validateDecisionTrace(traceInput({ availableActions: ['none', 'none'], selectedAction: 'none' })).ok,
+    false,
+    'duplicate availableActions are rejected',
+  )
   const actions = Array.from({ length: 17 }, (_, index) => `action-${index}`)
   assert.equal(validateDecisionTrace(traceInput({ availableActions: actions, selectedAction: 'action-0' })).ok, false, 'action arrays are bounded')
 })
@@ -517,6 +526,8 @@ check('the trace writer buffers, flushes, reads and never stores recall text', (
   assert.ok(writer.lastErrors.length > 0)
   writer.flush()
   assert.equal(writer.read().length, 2, 'the rejected row never reaches disk')
+  writeFileSync(writer.file, `\n${readFileSync(writer.file, 'utf8')}\n{"partial": true\n`)
+  assert.deepEqual(writer.read().map((row) => row.traceId), [first.traceId, second.traceId], 'blank and torn lines are skipped safely')
   writer.close()
   assert.equal(writer.record(traceInput()), false, 'a closed writer rejects records')
   writer.close()

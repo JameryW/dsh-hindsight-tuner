@@ -1969,11 +1969,15 @@ check('orphanEvidenceLines rolls back evictions when rescue still cannot fit', (
   assert.match(view.text, /deployment short fact 1/, 'evicted line is restored when the huge rescue line cannot fit')
 })
 
-check('hasNegationCue handles uppercase and mixed-case cues', () => {
+check('hasNegationCue handles uppercase, mixed-case, compound "must not"/"do not" overlap, and multi-cue lines', () => {
   assert.equal(hasNegationCue('The legacy profile is NOT the deployment profile.', 'deployment profile'), true)
   assert.equal(hasNegationCue('deployment profile (DEPRECATED).', 'deployment profile'), true)
   assert.equal(hasNegationCue('Retired deployment profile config.', 'deployment profile'), true)
   assert.equal(hasNegationCue('Active deployment profile config.', 'deployment profile'), false)
+  assert.equal(hasNegationCue('You must not read deploy.', 'deploy'), true, 'not sub-span inside "must not" still reaches NEGATION_BEFORE=10')
+  assert.equal(hasNegationCue('You must not inspect deploy.', 'deploy'), false, 'outside NEGATION_BEFORE=10 stays false')
+  assert.equal(hasNegationCue('We do not edit deploy.', 'deploy'), true, 'not sub-span inside "do not" still reaches NEGATION_BEFORE=10')
+  assert.equal(hasNegationCue('Old policy unrelated here; deployment profile is deprecated.', 'deployment profile'), true, 'second negation cue near term still matches')
 })
 
 check('zero-signal payload with evidence lines declines to null', () => {

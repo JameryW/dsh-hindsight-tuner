@@ -2520,6 +2520,19 @@ try {
     assert.equal(bankFiltered.builtin.injected, 1, 'bank-filtered journal summary excludes other banks and eval sessions')
     assert.equal(bankFiltered.builtin.lastInject.chars, 100)
 
+    const manyRows = Array.from({ length: 120 }, (_, i) => JSON.stringify({
+      ts: t2,
+      event: 'builtin_inject_ok',
+      chars: 1000 + i,
+      bank: 'bank-window',
+    })).join('\n') + '\n'
+    writeFileSync(file, manyRows)
+    const windowed = summarizeTunerJournal({ windowHours: 24, bank: 'bank-window' })
+    assert.equal(windowed.builtin.injected, 120)
+    assert.equal(windowed.builtin.injectSizes.length, 100, 'injectSizes keeps only newest 100 samples')
+    assert.equal(windowed.builtin.injectSizes[0], 1020)
+    assert.equal(windowed.builtin.injectSizes[99], 1119)
+
     writeFileSync(process.env.HINDSIGHT_DIAG_FILE, [
       { ts: t2, harness: 'dsh', event: 'pages_failed', error: 'GET http://127.0.0.1:54012/v1/default/banks/b/pages/tree -> 404 {"detail":"Bank not found"}' },
     ].map((e) => JSON.stringify(e)).join('\n') + '\n')
@@ -3646,7 +3659,7 @@ try {
 
 // --- pure-FS Git engine (loose + packfile v2 + delta + tag + .git/index) -----
 {
-  const { resolveGitHeadFs, readGitCommitFs, readGitCommitTimeFs, walkGitLogFs, readGitIndexFilesFs } = await import('../lib/git-fs.js')
+  const { resolveGitHeadFs, readGitCommitFs, readGitCommitTimeFs, walkGitLogFs, readGitIndexFilesFs, readGitObjectFs } = await import('../lib/git-fs.js')
   const { buildCodebaseSurvey, seedBankFromGit } = await import('../lib/http-client.js')
   const gitFsRepo = join(scratch, 'git-fs-repo')
   mkdirSync(join(gitFsRepo, 'lib'), { recursive: true })
@@ -3685,9 +3698,26 @@ try {
   runGit(['gc', '-q'])
 
   writeFileSync(join(gitFsRepo, 'lib', 'sample.js'), '/** Demo exported module. */\nexport function demoHelper() { return 1 }\n')
-  runGit(['add', 'lib/sample.js'])
-  runGit(['commit', '-q', '-m', 'Third loose commit', '--no-gpg-sign'])
+  writeFileSync(join(gitFsRepo, 'lib', 'alpha-v2.txt'), 'delta chain payload '.repeat(40) + '\n1\n')
+  runGit(['add', 'lib/sample.js', 'lib/alpha-v2.txt'])
+  runGit(['commit', '-q', '-m', 'Third commit before delta gc', '--no-gpg-sign'])
+  writeFileSync(join(gitFsRepo, 'lib', 'alpha-v2.txt'), 'delta chain payload '.repeat(40) + '\n2\n')
+  runGit(['add', 'lib/alpha-v2.txt'])
+  runGit(['commit', '-q', '-m', 'Fourth delta commit', '--no-gpg-sign'])
+  runGit(['repack', '-adq', '--depth=10'])
   const headSha = runGit(['rev-parse', 'HEAD'])
+
+  const nonGitSurveyDir = join(scratch, 'survey-nongit-only')
+  mkdirSync(join(nonGitSurveyDir, 'src'), { recursive: true })
+  writeFileSync(
+    join(nonGitSurveyDir, 'src', 'multi.js'),
+    [
+      '/** Multi-symbol test module. */',
+      ...Array.from({ length: 20 }, (_, i) => `export function sym${i}() {}`),
+    ].join('\n') + '\n',
+  )
+  writeFileSync(join(nonGitSurveyDir, 'src', 'tool.py'), 'def py_pub(): pass\ndef _py_priv(): pass\n')
+  writeFileSync(join(nonGitSurveyDir, 'src', 'mod.rs'), 'pub fn rs_fn() {}\n')
 
   const prevPath = process.env.PATH
   let retainedPayloads = []
@@ -3717,23 +3747,36 @@ try {
     assert.equal(readGitCommitTimeFs(gitFsRepo, secondSha), secondIsoCli, 'readGitCommitTimeFs matches git log %cI for non-UTC offset (+08:00)')
 
     const indexFiles = readGitIndexFilesFs(gitFsRepo, 50)
-    assert.deepEqual(indexFiles, ['alpha.txt', 'beta.txt', 'lib/sample.js'], 'readGitIndexFilesFs decodes .git/index without git CLI')
+    assert.deepEqual(indexFiles, ['alpha.txt', 'beta.txt', 'lib/alpha-v2.txt', 'lib/sample.js'], 'readGitIndexFilesFs decodes .git/index without git CLI')
+
+    const packedShortObj = readGitObjectFs(gitFsRepo, headSha.slice(0, 9))
+    assert.equal(packedShortObj?.sha, headSha, 'readGitObjectFs binary-searches odd-length short SHA prefix in packed .idx')
 
     const fullWalk = walkGitLogFs(gitFsRepo, { limit: 10 })
-    assert.equal(fullWalk?.items.length, 3, 'walkGitLogFs traverses loose + packed commits')
+    assert.equal(fullWalk?.items.length, 4, 'walkGitLogFs traverses packed + delta commits via shared pack session')
     assert.equal(fullWalk?.items[0].sha, headSha, 'walkGitLogFs returns newest commit first')
 
     const incrWalk = walkGitLogFs(gitFsRepo, { sinceSha: firstSha, limit: 10 })
     assert.equal(incrWalk?.rangeValid, true)
-    assert.deepEqual(incrWalk?.items.map((i) => i.sha), [headSha, secondSha], 'walkGitLogFs respects sinceSha ancestry')
+    assert.equal(incrWalk?.items.length, 3, 'walkGitLogFs respects sinceSha ancestry across repacked commits')
+    assert.equal(incrWalk?.items[0].sha, headSha)
+    assert.equal(incrWalk?.items[2].sha, secondSha)
 
     const sameWalk = walkGitLogFs(gitFsRepo, { sinceSha: headSha, limit: 10 })
     assert.equal(sameWalk?.upToDate, true, 'walkGitLogFs reports upToDate when sinceSha equals HEAD')
 
     const surveyNoCli = buildCodebaseSurvey({ cwd: gitFsRepo })
     assert.equal(surveyNoCli.ok, true, 'buildCodebaseSurvey succeeds via .git/index with empty PATH')
-    assert.ok(surveyNoCli.fileCount >= 3, 'buildCodebaseSurvey maps repo via .git/index with empty PATH')
+    assert.ok(surveyNoCli.fileCount >= 4, 'buildCodebaseSurvey maps repo via .git/index with empty PATH')
     assert.match(surveyNoCli.markdown, /demoHelper/, 'buildCodebaseSurvey parses JS exports found via .git/index')
+
+    const nonGitSurvey = buildCodebaseSurvey({ cwd: nonGitSurveyDir })
+    assert.equal(nonGitSurvey.ok, true, 'buildCodebaseSurvey walks non-git dir cleanly with empty PATH')
+    assert.match(nonGitSurvey.markdown, /sym0.*sym17/, 'buildCodebaseSurvey preserves symbol order up to 18 symbols')
+    assert.doesNotMatch(nonGitSurvey.markdown, /sym18/, 'buildCodebaseSurvey enforces 18-symbol cap per file')
+    assert.match(nonGitSurvey.markdown, /py_pub/, 'buildCodebaseSurvey extracts Python public symbols')
+    assert.doesNotMatch(nonGitSurvey.markdown, /_py_priv/, 'buildCodebaseSurvey skips private Python functions')
+    assert.match(nonGitSurvey.markdown, /rs_fn/, 'buildCodebaseSurvey extracts Rust pub symbols')
 
     const seededNoCli = await seedBankFromGit({
       apiUrl: gitSrvUrl,
@@ -3743,9 +3786,9 @@ try {
       limit: 10,
     })
     assert.equal(seededNoCli.ok, true, 'seedBankFromGit incremental sync succeeds with empty PATH')
-    assert.equal(seededNoCli.count, 2, 'seedBankFromGit retained only commits since firstSha')
+    assert.equal(seededNoCli.count, 3, 'seedBankFromGit retained all 3 commits since firstSha')
     assert.equal(retainedPayloads.length, 1)
-    assert.equal(retainedPayloads[0].items.length, 2)
+    assert.equal(retainedPayloads[0].items.length, 3)
   } finally {
     if (prevPath === undefined) delete process.env.PATH
     else process.env.PATH = prevPath
@@ -3896,6 +3939,81 @@ for (const dispose of separate.disposers) dispose()
     if (prevFactDir === undefined) delete process.env.HINDSIGHT_TUNER_FACT_DIR
     else process.env.HINDSIGHT_TUNER_FACT_DIR = prevFactDir
     rmSync(factScratch, { recursive: true, force: true })
+  }
+}
+
+{
+  // Pass 9: pure-FS ancestry & tree diff parity against git CLI (edit, add, delete,
+  // rename, file->dir replacement, dir->file replacement, unchanged subtree, side branch).
+  const { createGitPackSession, diffGitTreePathsFs, isGitAncestorFs } = await import('../lib/git-fs.js')
+  const gitFsScratch = mkdtempSync(join(tmpdir(), 'hindsight-git-fs-parity-'))
+  try {
+    const run = (args) => execFileSync('git', ['-C', gitFsScratch, ...args], {
+      encoding: 'utf8',
+      windowsHide: true,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    }).trim()
+    const commitAll = (msg) => {
+      run(['add', '-A'])
+      run(['-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.com', '-c', 'commit.gpgsign=false', 'commit', '--no-verify', '-m', msg])
+      return run(['rev-parse', 'HEAD'])
+    }
+    run(['init'])
+    const mainBranch = run(['symbolic-ref', '--short', 'HEAD'])
+    mkdirSync(join(gitFsScratch, 'keep', 'deep'), { recursive: true })
+    mkdirSync(join(gitFsScratch, 'dir2file'), { recursive: true })
+    writeFileSync(join(gitFsScratch, 'keep', 'deep', 'same.txt'), 'same\n')
+    writeFileSync(join(gitFsScratch, 'edit.txt'), 'v1\n')
+    writeFileSync(join(gitFsScratch, 'del.txt'), 'bye\n')
+    writeFileSync(join(gitFsScratch, 'mov.txt'), 'moving\n')
+    writeFileSync(join(gitFsScratch, 'file2dir'), 'was-file\n')
+    writeFileSync(join(gitFsScratch, 'dir2file', 'nested.txt'), 'was-dir\n')
+    const c1 = commitAll('base tree')
+
+    run(['checkout', '-b', 'side'])
+    writeFileSync(join(gitFsScratch, 'side.txt'), 'side\n')
+    const cSide = commitAll('side commit')
+
+    run(['checkout', mainBranch])
+    writeFileSync(join(gitFsScratch, 'edit.txt'), 'v2\n')
+    unlinkSync(join(gitFsScratch, 'del.txt'))
+    run(['mv', 'mov.txt', 'mov-dest.txt'])
+    unlinkSync(join(gitFsScratch, 'file2dir'))
+    mkdirSync(join(gitFsScratch, 'file2dir'), { recursive: true })
+    writeFileSync(join(gitFsScratch, 'file2dir', 'inner.txt'), 'now-dir\n')
+    rmSync(join(gitFsScratch, 'dir2file'), { recursive: true, force: true })
+    writeFileSync(join(gitFsScratch, 'dir2file'), 'now-file\n')
+    writeFileSync(join(gitFsScratch, 'added.txt'), 'added\n')
+    const c2 = commitAll('mutations')
+
+    const session = createGitPackSession(gitFsScratch)
+    try {
+      assert.equal(isGitAncestorFs(gitFsScratch, c1, c2, { session }), true)
+      assert.equal(isGitAncestorFs(gitFsScratch, c2, c2, { session }), true)
+      assert.equal(isGitAncestorFs(gitFsScratch, cSide, c2, { session }), false)
+      assert.equal(isGitAncestorFs(gitFsScratch, c2, cSide, { session }), false)
+
+      const fsChanged = diffGitTreePathsFs(gitFsScratch, c1, c2, { session })
+      const cliOut = run(['diff', '--no-ext-diff', '--name-status', '-M', c1, c2])
+      const cliChanged = new Set()
+      for (const line of cliOut.split(/\r?\n/)) {
+        if (!line.trim()) continue
+        const parts = line.split('\t')
+        if (parts.length >= 3 && /^[RC]/.test(parts[0])) {
+          cliChanged.add(parts[1].replace(/\\/g, '/'))
+          cliChanged.add(parts[2].replace(/\\/g, '/'))
+        } else if (parts.length >= 2) {
+          cliChanged.add(parts[1].replace(/\\/g, '/'))
+        }
+      }
+      assert.deepEqual([...fsChanged].sort(), [...cliChanged].sort(), 'diffGitTreePathsFs matches git diff --name-status -M across edit/add/del/rename/type-swaps')
+      assert.equal(fsChanged.has('keep/deep/same.txt'), false)
+      assert.deepEqual([...diffGitTreePathsFs(gitFsScratch, c2, c2, { session })], [])
+    } finally {
+      session?.close()
+    }
+  } finally {
+    rmSync(gitFsScratch, { recursive: true, force: true })
   }
 }
 

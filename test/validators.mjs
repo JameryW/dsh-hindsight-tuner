@@ -461,6 +461,45 @@ await maybeGit('git paths are repository-root-relative even from a subdirectory'
   assert.equal(report.coverage.evidenceRefs[0].status, 'pass')
 })
 
+await maybeGit('pure-FS git validator resolves commit, path, and contentHash with empty PATH', async () => {
+  const expectedHash = hashAtCommit(commitTwo, 'lib/code.js')
+  const prevPath = process.env.PATH
+  process.env.PATH = ''
+  try {
+    const pass = await registry.validateAll(factOf([{
+      type: 'source-code',
+      uri: 'lib/code.js',
+      commitSha: commitTwo,
+      contentHash: expectedHash,
+    }, {
+      type: 'git-diff',
+      uri: 'docs/with space.md',
+      commitSha: commitOne.slice(0, 10),
+    }]), { cwd: join(workspace, 'docs'), now: NOW })
+    assert.equal(pass.allPassed, true)
+
+    const missingPath = await registry.validateAll(factOf([{
+      type: 'source-code',
+      uri: 'lib/absent.js',
+      commitSha: commitTwo,
+    }]), defaultContext())
+    assert.equal(missingPath.results[0].status, 'fail')
+    assert.ok(missingPath.results[0].details.reason.includes('path not found'))
+
+    const badHash = await registry.validateAll(factOf([{
+      type: 'source-code',
+      uri: 'lib/code.js',
+      commitSha: commitTwo,
+      contentHash: '0'.repeat(64),
+    }]), defaultContext())
+    assert.equal(badHash.results[0].status, 'fail')
+    assert.equal(badHash.results[0].details.reason, 'content hash mismatch')
+  } finally {
+    if (prevPath === undefined) delete process.env.PATH
+    else process.env.PATH = prevPath
+  }
+})
+
 await checkAsync('a git environment error reported by an injected runner is unknown', async () => {
   // Injected runners own their environment signalling; stderr text that means
   // "cannot answer" must stay unknown even though it looks like a failure exit.

@@ -26,6 +26,7 @@ import {
   repetitionRatio,
   splitBlocks,
   subtractRepeated,
+  trimToBudget,
 } from '../lib/tokens.js'
 
 function check(name, body) {
@@ -392,6 +393,45 @@ check('estimateTokens matches exact CJK and astral surrogate pair counts inside 
   // len = 18; open `\`\`\`js` (5) + `\n` + close `\n\`\`\`` (3) are outside (`other`),
   // inside line `测试😀abc`: cjk=2, fenced=4 (1 surrogate pair + `abc`), remaining len = 18 - 2 - 4 = 12
   assert.equal(estimateTokens(insideFence), Math.ceil(2 * 1 + 4 * 0.38 + 12 * 0.28))
+})
+
+check('estimateCalibratedTokens and trimToBudget preserve exact char-scanner rules and monotonicity', () => {
+  // Reference regex oracle matching the calibrated specification
+  const CALIBRATED_RE = /'[A-Za-z]{1,2}| ?[A-Za-z]+|\d{1,3}|[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]+|\s+|./gu
+  const SUBWORD_RE = /[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+/g
+  const oracle = (text) => {
+    if (!text) return 0
+    let total = 0
+    for (const [chunk] of text.matchAll(CALIBRATED_RE)) {
+      const first = chunk.codePointAt(0)
+      if (first <= 32 || (first >= 127 && /^\s+$/u.test(chunk))) total += Math.ceil(chunk.length / 4)
+      else if (
+        (first >= 0x3040 && first <= 0x30ff)
+        || (first >= 0x3400 && first <= 0x9fff)
+        || (first >= 0xac00 && first <= 0xd7af)
+        || (first >= 0xf900 && first <= 0xfaff)
+        || (first >= 0xff00 && first <= 0xffef)
+      ) total += 0.85
+      else if (first === 39 && chunk.length > 1 && chunk.length <= 3 && /[A-Za-z]/.test(chunk[1])) total += 1
+      else if (/[A-Za-z]/.test(chunk[first === 32 ? 1 : 0] ?? '')) {
+        const subs = (first === 32 ? chunk.slice(1) : chunk).match(SUBWORD_RE) ?? []
+        for (const s of subs) total += Math.ceil(s.length / 5)
+      } else if (first >= 48 && first <= 57) total += 1
+      else total += first > 127 ? 1.5 : Math.ceil(chunk.length / 3)
+    }
+    return Math.ceil(total)
+  }
+
+  const mixed = "It's ''foo HTTPServer aBCd XMLHttpRequest 12345 --- 'st 中文🚀café\u00a0\u3000\ufeff\uD800lone"
+  for (let i = 0; i <= mixed.length; i += 1) {
+    const sub = mixed.slice(0, i)
+    assert.equal(estimateCalibratedTokens(sub), oracle(sub), `calibrated parity at prefix len ${i}`)
+  }
+  const allAscii = Array.from({ length: 128 }, (_, i) => String.fromCharCode(i)).join('')
+  assert.equal(estimateCalibratedTokens(allAscii), oracle(allAscii))
+
+  const trimmed = trimToBudget(`${mixed}\n`.repeat(12), 45, '\n…[cut]', estimateCalibratedTokens)
+  assert.ok(trimmed.length > 0 && estimateCalibratedTokens(trimmed) <= 45)
 })
 
 console.log('view: all checks passed')

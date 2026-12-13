@@ -119,6 +119,7 @@ check('scope ids: trim, code-point bound, control and non-string rejection', () 
   assert.equal(normalizeScopeId('a'.repeat(MAX_SCOPE_ID_CHARS + 1)), null)
   // 200 Unicode code points is valid even though the UTF-16 length is larger.
   assert.equal(normalizeScopeId('😀'.repeat(MAX_SCOPE_ID_CHARS)), '😀'.repeat(MAX_SCOPE_ID_CHARS))
+  assert.equal(normalizeScopeId('😀'.repeat(MAX_SCOPE_ID_CHARS + 1)), null)
   assert.equal(normalizeScopeId('bad\u0000id'), null)
   assert.equal(normalizeScopeId('bad\u009fid'), null)
   assert.equal(normalizeScopeId(42), null)
@@ -288,6 +289,16 @@ check('fs remote resolver: origin/config parsing, sorted remotes and worktree co
   const worktreeContext = resolveScopeContext({ cwd: worktree, env: EMPTY_ENV })
   assert.equal(worktreeContext.projectId, 'host/Shared/Repo')
   assert.equal(worktreeContext.projectSource, 'remote')
+
+  // Quoted + inline-commented remote url parses identically after fast-path optimization.
+  const quotedRepo = makeRepo('quoted-remote-repo', [])
+  writeFileSync(
+    join(quotedRepo, '.git', 'config'),
+    '[remote "origin"]\n\turl = "https://github.com/Quoted/Repo.git" # trailing comment\n',
+    'utf8',
+  )
+  assert.equal(resolveGitRemoteUrl(quotedRepo, EMPTY_ENV), 'https://github.com/Quoted/Repo.git')
+  assert.equal(resolveScopeContext({ cwd: quotedRepo, env: EMPTY_ENV }).projectId, 'github.com/Quoted/Repo')
 })
 
 check('explicit remoteUrl overrides the fs config; null disables the remote read', () => {

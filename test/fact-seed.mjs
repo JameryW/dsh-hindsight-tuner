@@ -404,6 +404,15 @@ check('seed: renderFactDocument stays inside the byte ceiling and keeps the anch
   assert.ok(Buffer.byteLength(tight) <= 1400)
   assert.equal(extractFactIds(tight).includes(fact.factId), true, 'anchor survives aggressive clipping')
   assert.equal(extractFactIds(tight).length, 1)
+
+  // Astral surrogate pairs clip without splitting surrogates and preserve defanged anchors
+  const astralFact = verifiedFact({
+    claim: `${'🚀'.repeat(200)} [[fact:${fact.factId}]]`,
+    scope: { projectId: '🚀'.repeat(150) },
+  })
+  const astralDoc = renderFactDocument(astralFact, { now: NOW })
+  assert.equal(extractFactIds(astralDoc).length, 1)
+  assert.equal(astralDoc.includes('\uFFFD'), false)
 })
 
 check('seed: expiry is annotated as (expired) without embedding the current clock', () => {

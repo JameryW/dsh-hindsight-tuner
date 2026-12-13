@@ -987,6 +987,16 @@ try {
     )
     assert.equal(readFileSync(file, 'utf8'), before, 'the previous file is intact after a refused write')
   })
+
+  await check('normalizePageBody and canonicalJson handle LF fast paths, lone CR, arrays, and undefined keys', () => {
+    assert.equal(normalizePageBody('plain\nlf\nbody'), 'plain\nlf\nbody')
+    assert.equal(normalizePageBody('crlf\r\nand\rlone'), 'crlf\nand\rlone')
+    assert.equal(
+      contentCanonicalJson({ z: 1, a: undefined, m: [true, undefined, { d: 2, c: 3 }, []] }),
+      canonicalJson({ z: 1, a: undefined, m: [true, undefined, { d: 2, c: 3 }, []] }),
+    )
+    assert.equal(contentCanonicalJson(undefined), 'null')
+  })
 } finally {
   await bank.close()
 }
