@@ -160,6 +160,7 @@ export const TUNER_ENV_KEYS = Object.freeze({
   hierarchyReadAhead: 'HINDSIGHT_TUNER_HIERARCHY_READ_AHEAD',
   // v0.189: evidence-admission knobs for the hierarchy compiler. Both ship off.
   hierarchyEvidenceFloorPct: 'HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_FLOOR_PCT',
+  hierarchyPageLimit: 'HINDSIGHT_TUNER_HIERARCHY_PAGE_LIMIT',
   hierarchyEvidenceRank: 'HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_RANK',
   hierarchyEvidenceNegation: 'HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_NEGATION',
   decisionTrace: 'HINDSIGHT_TUNER_DECISION_TRACE',
@@ -342,6 +343,7 @@ export function normalizeConfig(input, env = process.env) {
   const envUnifiedDeadline = envString(env, TUNER_ENV_KEYS.unifiedDeadline)
   const envReadAhead = envString(env, TUNER_ENV_KEYS.hierarchyReadAhead)
   const envEvidenceFloor = envString(env, TUNER_ENV_KEYS.hierarchyEvidenceFloorPct)
+  const envHierarchyPageLimit = envString(env, TUNER_ENV_KEYS.hierarchyPageLimit)
   const envEvidenceRank = envString(env, TUNER_ENV_KEYS.hierarchyEvidenceRank)
   const envEvidenceNegation = envString(env, TUNER_ENV_KEYS.hierarchyEvidenceNegation)
   const envDecisionTrace = envString(env, TUNER_ENV_KEYS.decisionTrace)
@@ -379,6 +381,7 @@ export function normalizeConfig(input, env = process.env) {
   const unifiedDeadlineRaw = envUnifiedDeadline !== undefined ? envBoolean(envUnifiedDeadline) : raw.unifiedDeadline
   const readAheadRaw = envReadAhead !== undefined ? envBoolean(envReadAhead) : raw.hierarchyReadAhead
   const evidenceFloorRaw = envEvidenceFloor !== undefined ? envInteger(envEvidenceFloor) : raw.hierarchyEvidenceFloorPct
+  const hierarchyPageLimitRaw = envHierarchyPageLimit !== undefined ? envInteger(envHierarchyPageLimit) : raw.hierarchyPageLimit
   const evidenceRankRaw = envEvidenceRank ?? raw.hierarchyEvidenceRank
   const evidenceNegationRaw = envEvidenceNegation !== undefined ? envBoolean(envEvidenceNegation) : raw.hierarchyEvidenceNegation
   const decisionTraceRaw = envDecisionTrace !== undefined ? envBoolean(envDecisionTrace) : raw.decisionTrace
@@ -430,6 +433,10 @@ export function normalizeConfig(input, env = process.env) {
     // eval/README.md). The hierarchy view is opt-in, so this only shapes turns
     // that already asked for the tree.
     hierarchyEvidenceFloorPct: evidenceFloorRaw === undefined ? 15 : evidenceFloorRaw,
+    // Two pages carry the answer in the live bank while five cost 26% more payload
+    // for no extra evidence (see eval/README.md). Only the hierarchy branch reads
+    // fewer; the legacy pages mode keeps its configured limit.
+    hierarchyPageLimit: hierarchyPageLimitRaw === undefined ? 2 : hierarchyPageLimitRaw,
     hierarchyEvidenceRank: evidenceRankRaw === undefined
       ? 'overlap'
       : (typeof evidenceRankRaw === 'string' ? evidenceRankRaw.trim().toLowerCase() : evidenceRankRaw),

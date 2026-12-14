@@ -173,6 +173,11 @@ export const CONFIG_REFERENCE = Object.freeze([
     meaning: 'Share one absolute deadline across every turn-time read (page search/tree/read, recall fallback, daemon wake, reflection) so the per-mode ceilings cannot accumulate; `false` restores the pre-0.24 per-request timeouts.',
   },
   {
+    field: 'hierarchyPageLimit',
+    group: 'injection',
+    meaning: 'How many pages the hierarchy retrieval policy reads per turn (1..10, default 2). The live bank carries the answer in two pages; five cost 26% more payload for no extra delivered evidence. Only the hierarchy branch uses this; the legacy pages mode keeps `pageSearchLimit`.',
+  },
+  {
     field: 'hierarchyEvidenceFloorPct',
     group: 'injection',
     meaning: 'Reserve this share (0..60%) of the hierarchy view ceiling for evidence lines before the tree competes for the rest. Default 15%: the measured knee where delivered evidence multiplies 2.4-3.3x at the normal/deep ceilings while paths and summaries lose under 10%. A reserve never empties the payload because the selection falls back to the whole ceiling.',

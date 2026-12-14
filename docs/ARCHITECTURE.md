@@ -454,6 +454,7 @@ changing the memory backend.
 | 0.193 | the light-ceiling win did not reproduce on a fresh set | three fresh needle tasks: A3-HL 3/3 (27,086 tokens/solved) and A3-ENF 3/3 (26,333), cost difference −753 [−1,798, +532], p=0.29 — the knobs fix a specific failure, not a broad gain; both stay off |
 | 0.194 | the optimization ledger closes the loop | every knob with its arm, measurement and verdict; rescue fixes kept, knobs off, and the lexical ceiling named as the boundary that only semantic scoring can move |
 | 0.195 | the 15% evidence floor ships on for the hierarchy view | measured knee: delivered evidence ×2.4–3.3 at the normal/deep ceilings with paths and summaries losing under 10%; at 800 tokens the floor alone takes the needle task from 0/3 to 3/3 |
+| 0.196 | the hierarchy branch reads two pages and carries the bank's score | six live questions: payload 17,902 → 13,239 tokens, delivered evidence 2.8 → 3.5, labels and paths nearly unchanged; one page would halve the labels. `打分：<score>` is a control line the compiler accepts only before content |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1643,6 +1644,15 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.196 cuts the read cost. The hierarchy branch now asks for two pages
+instead of five (`hierarchyPageLimit`, default 2) and each page carries the bank's
+real search score into the compiler as a `打分：` control line instead of a flat
+hit prior. Six live questions at 2,400 tokens: payload 17,902 → 13,239 tokens,
+delivered evidence 2.8 → 3.5, labels 2.2 → 2.2, paths 6.0 → 5.8. Reading one page
+would drop the payload to 7,068 but halve the labels, so two is the knee. The
+score marker is honoured only on a page heading and only before content, so a
+quoted line cannot forge a prior.
 
 v0.195 turns the measured knee into the shipped default for the hierarchy view.
 The floor was the one knob with a real effect: across six live-bank questions and

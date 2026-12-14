@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.196.0
+
+- **The hierarchy branch reads two pages and carries the bank's score**
+  (`lib/memory-lane.js`, `lib/retrieval/hierarchy.js`, `index.js`,
+  `lib/validate.js`): `hierarchyPageLimit` (1..10, default 2) replaces the
+  five-page read on the hierarchy path only, and a scored hit now travels as a
+  `打分：<score>` control line so the compiler weights a page by its real
+  relevance instead of a flat prior. Six live questions at 2,400 tokens: payload
+  17,902 → 13,239, delivered evidence 2.8 → 3.5, labels 2.2 → 2.2, paths 6.0 →
+  5.8; one page would halve the labels. The marker is honoured only on a page
+  heading and only before content. The client chip is `v0.196.0`.
+
 ## 0.195.0
 
 - **The 15% evidence floor ships on for the hierarchy view** (`index.js`,

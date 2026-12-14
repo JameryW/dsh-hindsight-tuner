@@ -1169,6 +1169,51 @@ check('a page too big for the ceiling keeps its facts', () => {
   assert.match(view.text, /timeoutMs=4000/, 'the page\'s fact is rescued')
 })
 
+check('a page carries its real search score as a prior', () => {
+  // Two pages, neither matching the question lexically; the bank's own score is
+  // the only signal. The compiler must keep the page the bank ranked higher.
+  const text = [
+    '## Strong page (pageId: p1)',
+    '',
+    '命中：是',
+    '',
+    '打分：0.900',
+    '',
+    'unrelated prose about lunch options.',
+    '',
+    '## Weak page (pageId: p2)',
+    '',
+    '命中：是',
+    '',
+    '打分：0.100',
+    '',
+    'unrelated prose about weather.',
+  ].join('\n')
+  const view = hierarchyView({ text, contextText: 'quarterly budget review', budget: 120, count: estimateTokens })
+  assert.ok(view, 'the prior alone seeds a page')
+  assert.match(view.text, /主题：Strong page/, 'the higher bank score wins')
+  assert.equal(view.text.includes('Weak page'), false, 'the lower score does not fit')
+  // The marker is the compiler's own line: a quoted one after content is prose.
+  const quoted = [
+    '## Page (pageId: p3)',
+    '',
+    '正文内容。',
+    '',
+    '打分：0.900',
+    '',
+    '命中：是',
+  ].join('\n')
+  const nodes = nodesFromMarkdown(quoted)
+  assert.equal(nodes[0].hitScore, undefined, 'a quoted score after content is ignored')
+  assert.equal(nodes[0].hit, undefined, 'and so is a quoted hit marker')
+  // The composer writes the marker for a scored hit, and only for a hit.
+  const section = composeHierarchySections([{ id: 'p9', title: 'Scored', path: 'Root/Scored', hit: true, score: 0.731, body: '正文。' }], 1_000_000)[0]
+  assert.match(section, /命中：是/)
+  assert.match(section, /打分：0\.731/)
+  const plain = composeHierarchySections([{ id: 'p8', title: 'Unscored', path: 'Root/Unscored', body: '正文。' }], 1_000_000)[0]
+  assert.equal(plain.includes('打分：'), false)
+})
+
 check('a negated evidence line is de-ranked when the knob is on', () => {
   // Two lines repeat the same query terms. The distractor is the one that says
   // it is *not* the deployment profile; a length-normalised lexical score ranks

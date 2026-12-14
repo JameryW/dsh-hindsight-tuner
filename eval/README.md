@@ -387,6 +387,25 @@ That is an exercise, not gate evidence — five tasks, one model family, no
 preregistered statistics — but it is the opposite of a promotion signal, and the
 earlier "−327 tokens" reading must not be quoted.
 
+### Two-page reads and the bank's own score (v0.196)
+
+The hierarchy branch now reads at most two pages per turn (`hierarchyPageLimit`,
+default 2) instead of five, and each page carries the bank's real search score
+into the compiler as `打分：<score>` instead of a flat hit prior. On the live bank,
+six questions at the 2,400-token ceiling:
+
+| configuration | payload tokens | delivered evidence | labels | paths |
+| --- | --- | --- | --- | --- |
+| five pages, floor 15% | 17,902 | 2.8 | 2.2 | 6.0 |
+| **two pages, floor 15%** | **13,239** | **3.5** | 2.2 | 5.8 |
+
+The read cost drops 26% while delivered evidence rises slightly and the tree keeps
+its labels and nearly all its paths. Reading one page cuts the payload to 7,068
+tokens but halves the labels, so two is the knee. The light-ceiling needle task
+still passes 1/1 with the new default. Both knobs stay configurable
+(`hierarchyPageLimit` 1..10; the score marker is ignored after page content, so a
+quoted one cannot forge a prior).
+
 ### The 15% evidence floor ships on (v0.195)
 
 The ledger below records the floor as "fixes a specific failure". The measured
