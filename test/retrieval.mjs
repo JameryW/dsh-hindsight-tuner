@@ -1271,13 +1271,17 @@ await check('the hierarchy evidence floor ships at the measured 15% knee', async
   // normal/deep ceilings while paths and summaries lose under 10%. The hierarchy
   // view is opt-in, so this default only shapes turns that asked for the tree.
   const { normalizeConfig } = await import('../index.js')
+  const { validateSettings: validateHierarchy } = await import('../lib/validate.js')
   assert.equal(normalizeConfig({}, {}).hierarchyEvidenceFloorPct, 15, 'shipped default')
   // The hierarchy branch reads two pages by default: five cost 26% more payload
   // for no extra delivered evidence on the live bank.
   assert.equal(normalizeConfig({}, {}).hierarchyPageLimit, 2, 'hierarchy page limit default')
+  assert.equal(normalizeConfig({}, {}).hierarchyStructureDetail, 'slim', 'slim structure default')
+  assert.equal(normalizeConfig({}, { HINDSIGHT_TUNER_HIERARCHY_STRUCTURE_DETAIL: 'full' }).hierarchyStructureDetail, 'full', 'env override')
+  assert.equal(normalizeConfig({ hierarchyStructureDetail: 'FULL' }, {}).hierarchyStructureDetail, 'full', 'row override is normalised')
+  assert.ok(validateHierarchy({ hierarchyStructureDetail: 'verbose' }).issues.some((issue) => issue.field === 'hierarchyStructureDetail'))
   assert.equal(normalizeConfig({}, { HINDSIGHT_TUNER_HIERARCHY_PAGE_LIMIT: '3' }).hierarchyPageLimit, 3, 'env override')
   assert.equal(normalizeConfig({ hierarchyPageLimit: 1 }, {}).hierarchyPageLimit, 1, 'row override')
-  const { validateSettings: validateHierarchy } = await import('../lib/validate.js')
   assert.ok(validateHierarchy({ hierarchyPageLimit: 0 }).issues.some((issue) => issue.field === 'hierarchyPageLimit'))
   assert.ok(validateHierarchy({ hierarchyPageLimit: 11 }).issues.some((issue) => issue.field === 'hierarchyPageLimit'))
   assert.equal(normalizeConfig({}, { HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_FLOOR_PCT: '0' }).hierarchyEvidenceFloorPct, 0, 'env can pin it off')

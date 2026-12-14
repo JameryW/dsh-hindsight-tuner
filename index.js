@@ -161,6 +161,7 @@ export const TUNER_ENV_KEYS = Object.freeze({
   // v0.189: evidence-admission knobs for the hierarchy compiler. Both ship off.
   hierarchyEvidenceFloorPct: 'HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_FLOOR_PCT',
   hierarchyPageLimit: 'HINDSIGHT_TUNER_HIERARCHY_PAGE_LIMIT',
+  hierarchyStructureDetail: 'HINDSIGHT_TUNER_HIERARCHY_STRUCTURE_DETAIL',
   hierarchyEvidenceRank: 'HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_RANK',
   hierarchyEvidenceNegation: 'HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_NEGATION',
   decisionTrace: 'HINDSIGHT_TUNER_DECISION_TRACE',
@@ -344,6 +345,7 @@ export function normalizeConfig(input, env = process.env) {
   const envReadAhead = envString(env, TUNER_ENV_KEYS.hierarchyReadAhead)
   const envEvidenceFloor = envString(env, TUNER_ENV_KEYS.hierarchyEvidenceFloorPct)
   const envHierarchyPageLimit = envString(env, TUNER_ENV_KEYS.hierarchyPageLimit)
+  const envStructureDetail = envString(env, TUNER_ENV_KEYS.hierarchyStructureDetail)
   const envEvidenceRank = envString(env, TUNER_ENV_KEYS.hierarchyEvidenceRank)
   const envEvidenceNegation = envString(env, TUNER_ENV_KEYS.hierarchyEvidenceNegation)
   const envDecisionTrace = envString(env, TUNER_ENV_KEYS.decisionTrace)
@@ -382,6 +384,7 @@ export function normalizeConfig(input, env = process.env) {
   const readAheadRaw = envReadAhead !== undefined ? envBoolean(envReadAhead) : raw.hierarchyReadAhead
   const evidenceFloorRaw = envEvidenceFloor !== undefined ? envInteger(envEvidenceFloor) : raw.hierarchyEvidenceFloorPct
   const hierarchyPageLimitRaw = envHierarchyPageLimit !== undefined ? envInteger(envHierarchyPageLimit) : raw.hierarchyPageLimit
+  const structureDetailRaw = envStructureDetail !== undefined ? envStructureDetail : raw.hierarchyStructureDetail
   const evidenceRankRaw = envEvidenceRank ?? raw.hierarchyEvidenceRank
   const evidenceNegationRaw = envEvidenceNegation !== undefined ? envBoolean(envEvidenceNegation) : raw.hierarchyEvidenceNegation
   const decisionTraceRaw = envDecisionTrace !== undefined ? envBoolean(envDecisionTrace) : raw.decisionTrace
@@ -437,6 +440,12 @@ export function normalizeConfig(input, env = process.env) {
     // for no extra evidence (see eval/README.md). Only the hierarchy branch reads
     // fewer; the legacy pages mode keeps its configured limit.
     hierarchyPageLimit: hierarchyPageLimitRaw === undefined ? 2 : hierarchyPageLimitRaw,
+    // Slim keeps the labels and ancestor paths but caps leaf summaries at one
+    // short line; on the live bank that frees enough room for 15 delivered
+    // evidence lines instead of 2 at 2,400 tokens (see eval/README.md).
+    hierarchyStructureDetail: structureDetailRaw === undefined
+      ? 'slim'
+      : (typeof structureDetailRaw === 'string' ? structureDetailRaw.trim().toLowerCase() : structureDetailRaw),
     hierarchyEvidenceRank: evidenceRankRaw === undefined
       ? 'overlap'
       : (typeof evidenceRankRaw === 'string' ? evidenceRankRaw.trim().toLowerCase() : evidenceRankRaw),

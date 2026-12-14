@@ -37,6 +37,7 @@ const {
   MAX_EVIDENCE_FLOOR_PCT,
   EVIDENCE_RANKS,
   hasNegationCue,
+  slimBody,
   MAX_EXPANSION_NODES,
   STALE_PENALTY,
   HIERARCHY_RETRIEVAL_VERSION,
@@ -1167,6 +1168,42 @@ check('a page too big for the ceiling keeps its facts', () => {
   })
   assert.ok(view, 'a payload with an oversized page still renders')
   assert.match(view.text, /timeoutMs=4000/, 'the page\'s fact is rescued')
+})
+
+check('slim structure trims paths and caps summaries', () => {
+  // The cap itself, in both scripts.
+  const longEn = 'This decision record explains, at considerable length, why the project keeps the recall path instead of the pages path, including the request counts, the token budgets, the stale-page caveats and the fallback behaviour that used to run on every turn.'
+  const cappedEn = slimBody(longEn, estimateTokens)
+  assert.ok(estimateTokens(cappedEn) <= 41, 'an English summary stays near the cap')
+  assert.match(cappedEn, /…$/)
+  const longZh = '这是一段很长的中文说明，用来解释为什么保留 recall 而不是 pages，包括请求次数、token 预算、页面过期风险和每轮回退行为等细节，长度明显超过四十个 token 的上限。'
+  const cappedZh = slimBody(longZh, estimateTokens)
+  assert.ok(estimateTokens(cappedZh) <= 41, 'a Chinese summary stays near the cap')
+  assert.match(cappedZh, /…$/)
+  assert.equal(slimBody('短句。', estimateTokens), '短句。', 'a short line is untouched')
+  // Slim drops child paths (ancestor paths orient, child paths repeat the label)
+  // and keeps the same labels and evidence.
+  const text = [
+    '## Page (pageId: p1)',
+    '',
+    '路径：Root/Page',
+    '',
+    '### Decision record',
+    '',
+    '路径：Root/Page/Decision record',
+    '',
+    '正文。',
+    '',
+    '证据：the deployment profile is timeoutMs=4000.',
+  ].join('\n')
+  const full = hierarchyView({ text, contextText: 'deployment profile timeoutMs', budget: 600, count: estimateTokens })
+  const slim = hierarchyView({ text, contextText: 'deployment profile timeoutMs', budget: 600, count: estimateTokens, structureDetail: 'slim' })
+  assert.ok(full && slim)
+  assert.equal((full.text.match(/路径：/g) ?? []).length, 2, 'full prints both paths')
+  assert.equal((slim.text.match(/路径：/g) ?? []).length, 1, 'slim keeps the ancestor path only')
+  assert.equal((slim.text.match(/^(?:主题|子主题)：/gm) ?? []).length, (full.text.match(/^(?:主题|子主题)：/gm) ?? []).length, 'labels stay')
+  assert.equal((slim.text.match(/证据：/g) ?? []).length, (full.text.match(/证据：/g) ?? []).length, 'evidence stays')
+  assert.ok(slim.tokens < full.tokens, 'slim is smaller')
 })
 
 check('a page carries its real search score as a prior', () => {

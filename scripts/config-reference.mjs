@@ -178,6 +178,11 @@ export const CONFIG_REFERENCE = Object.freeze([
     meaning: 'How many pages the hierarchy retrieval policy reads per turn (1..10, default 2). The live bank carries the answer in two pages; five cost 26% more payload for no extra delivered evidence. Only the hierarchy branch uses this; the legacy pages mode keeps `pageSearchLimit`.',
   },
   {
+    field: 'hierarchyStructureDetail',
+    group: 'injection',
+    meaning: '`slim` (default) keeps the theme labels and ancestor paths but caps each leaf summary at one ~40-token line, so the freed budget goes to evidence; `full` renders the whole prose. On the live bank slim raises delivered evidence from 2 to 15 lines at 2,400 tokens with labels and paths intact.',
+  },
+  {
     field: 'hierarchyEvidenceFloorPct',
     group: 'injection',
     meaning: 'Reserve this share (0..60%) of the hierarchy view ceiling for evidence lines before the tree competes for the rest. Default 15%: the measured knee where delivered evidence multiplies 2.4-3.3x at the normal/deep ceilings while paths and summaries lose under 10%. A reserve never empties the payload because the selection falls back to the whole ceiling.',

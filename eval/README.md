@@ -387,6 +387,31 @@ That is an exercise, not gate evidence — five tasks, one model family, no
 preregistered statistics — but it is the opposite of a promotion signal, and the
 earlier "−327 tokens" reading must not be quoted.
 
+### Slim structure and evidence dedupe (v0.197)
+
+Two changes to what the hierarchy view spends its budget on, measured on the same
+six live-bank questions (two-page reads, 15% floor):
+
+- **Slim structure** (`hierarchyStructureDetail`, default `slim`): leaf summaries
+  are capped at one ~40-token line with an ellipsis, and child paths are dropped
+  (ancestor paths still orient the reader). Labels, ancestor paths and evidence
+  all stay.
+- **Evidence dedupe**: a line is identified by its text after stripping source
+  tags, leading timestamps and trailing `| When:`/`| Involving:` metadata, so the
+  same fact copied under different provenance is admitted once. All delivered
+  lines are now distinct.
+
+| ceiling | evidence lines full → slim | labels | paths | tokens |
+| --- | --- | --- | --- | --- |
+| 800 | 1.7 → 4.3 | 1.8 → 2.0 | 1.2 → 1.8 | 512 → 515 |
+| 1,400 | 1.2 → 9.0 | 1.7 → 1.8 | 4.5 → 4.0 | 1,114 → 1,100 |
+| 2,400 | 2.2 → 15.3 | 2.0 → 2.3 | 5.8 → 5.5 | 2,115 → 2,078 |
+
+The trade is explicit: the model gets far more distinct facts, at the cost of
+leaf prose capped to its first line. `hierarchyStructureDetail: full` restores the
+old rendering. The light-ceiling needle task still passes 1/1 with the new default
+(26,532 tokens per solved task).
+
 ### Two-page reads and the bank's own score (v0.196)
 
 The hierarchy branch now reads at most two pages per turn (`hierarchyPageLimit`,

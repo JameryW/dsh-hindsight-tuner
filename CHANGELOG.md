@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.197.0
+
+- **Slim structure ships on for the hierarchy view** (`lib/retrieval/hierarchy.js`,
+  `lib/governor.js`, `index.js`, `lib/validate.js`): leaf summaries are capped at
+  one ~40-token line with an ellipsis and child paths are dropped
+  (`hierarchyStructureDetail`, default `slim`; `full` restores the old rendering).
+  Labels and ancestor paths stay.
+- **Evidence dedupe**: identity ignores source tags, leading timestamps and
+  trailing `| When:`/`| Involving:` metadata, so one fact copied under different
+  provenance is admitted once; all delivered lines are now distinct.
+- Measured on six live-bank questions: delivered evidence 1.7 → 4.3 at 800 tokens,
+  1.2 → 9.0 at 1,400, 2.2 → 15.3 at 2,400, with labels and paths essentially
+  unchanged. The light-ceiling needle task still passes (26,532 tokens per solved
+  task). The client chip is `v0.197.0`.
+
 ## 0.196.0
 
 - **The hierarchy branch reads two pages and carries the bank's score**
