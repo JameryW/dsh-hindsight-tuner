@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.198.0
+
+- **Offline fact-delivery probe** (`eval/fact-delivery.mjs`, `npm run delivery`):
+  recovers the expected needle triple by matching the checker's SHA-256 against the
+  deployment profiles the bank returns, renders the governed block per
+  configuration (including a `cap=` light-ceiling case) and reports delivery and
+  tokens without running a model.
+- **The probe found a contradiction failure**: on the pressure task the old
+  configuration delivered the fact, and the model still failed because the page
+  summary said the values were "not retrievable". Slim mode now drops a summary
+  that denies the fact when the section or an ancestor carries evidence, and keeps
+  ordinary summaries. Six live questions: delivered evidence 15.8 → 16.3 lines at
+  2,400 tokens, labels 2.3 → 2.8. The client chip is `v0.198.0`.
+
 ## 0.197.0
 
 - **Slim structure ships on for the hierarchy view** (`lib/retrieval/hierarchy.js`,

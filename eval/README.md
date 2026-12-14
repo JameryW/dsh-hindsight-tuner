@@ -387,6 +387,33 @@ That is an exercise, not gate evidence — five tasks, one model family, no
 preregistered statistics — but it is the opposite of a promotion signal, and the
 earlier "−327 tokens" reading must not be quoted.
 
+### Offline fact-delivery probe (v0.198)
+
+`eval/fact-delivery.mjs` measures whether the exact needle reaches the governed
+block without running a model: it recovers the expected triple by matching the
+checker's SHA-256 against the deployment profiles the bank returns, then renders
+the governed block per configuration and reports delivery and token cost. It
+supports a `cap=` key so the light-ceiling case can be probed offline:
+
+```
+node eval/fact-delivery.mjs --fixtures /tmp/eval-mid \
+  --config old:cap=800,floor=0,page=5,detail=full \
+  --config new:cap=800,floor=15,page=2,detail=slim
+```
+
+Running it exposed a finding the earlier success numbers hid: on the pressure
+task the old configuration **did** deliver the fact, and the model still failed —
+the page summary said the deployment values "were not retrievable", and the model
+trusted the summary over the evidence. Delivery is necessary but not sufficient;
+contradicting prose is its own failure mode.
+
+Slim mode now drops a summary that denies the fact when the section or an ancestor
+already carries evidence (`not retrievable`, `not present`, `cannot be stated`,
+`未记录`, `无法确认` …), and keeps ordinary summaries. On the six live-bank
+questions that lifts delivered evidence slightly further (2,400 tokens: 15.8 → 16.3
+lines; labels 2.3 → 2.8) and removes the contradiction from the pressure task's
+governed block.
+
 ### Slim structure and evidence dedupe (v0.197)
 
 Two changes to what the hierarchy view spends its budget on, measured on the same

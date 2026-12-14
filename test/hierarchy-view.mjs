@@ -1170,6 +1170,35 @@ check('a page too big for the ceiling keeps its facts', () => {
   assert.match(view.text, /timeoutMs=4000/, 'the page\'s fact is rescued')
 })
 
+check('slim drops a summary that denies the fact its page carries', () => {
+  const denial = [
+    '## Page (pageId: p1)',
+    '',
+    '路径：Root/Page',
+    '',
+    'The deployment values were not retrievable and cannot be stated without invention.',
+    '',
+    '证据：the deployment profile is timeoutMs=4000 and retries=3.',
+  ].join('\n')
+  const full = hierarchyView({ text: denial, contextText: 'deployment profile timeoutMs', budget: 300, count: estimateTokens })
+  const slim = hierarchyView({ text: denial, contextText: 'deployment profile timeoutMs', budget: 300, count: estimateTokens, structureDetail: 'slim' })
+  assert.match(full.text, /were not retrievable/, 'full keeps the denial')
+  assert.equal(slim.text.includes('were not retrievable'), false, 'slim drops the contradiction')
+  assert.match(slim.text, /timeoutMs=4000/, 'the fact stays')
+  // An ordinary summary is not a denial and stays in slim mode.
+  const ordinary = [
+    '## Page (pageId: p2)',
+    '',
+    '路径：Root/Page',
+    '',
+    'The retry policy is described in ordinary prose here.',
+    '',
+    '证据：the retry count is retries=3.',
+  ].join('\n')
+  const kept = hierarchyView({ text: ordinary, contextText: 'retry policy prose retries', budget: 300, count: estimateTokens, structureDetail: 'slim' })
+  assert.match(kept.text, /ordinary prose/, 'an ordinary summary survives')
+})
+
 check('slim structure trims paths and caps summaries', () => {
   // The cap itself, in both scripts.
   const longEn = 'This decision record explains, at considerable length, why the project keeps the recall path instead of the pages path, including the request counts, the token budgets, the stale-page caveats and the fallback behaviour that used to run on every turn.'
