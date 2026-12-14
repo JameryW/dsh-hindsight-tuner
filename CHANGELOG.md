@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.201.0
+
+- **Null results recorded** (`eval/README.md`): near-duplicate evidence
+  suppression (Jaccard ≥ 0.7 on top of exact dedupe) produced identical output on
+  the six live-bank questions and was reverted; a distilled recall query returned
+  the same results as the task prompt on the ten needle tasks; a document-title
+  fallback was rejected because real-bank document ids are UUIDs. The client chip
+  is `v0.201.0`.
+
 ## 0.200.0
 
 - **Live delivery after the new defaults** (`eval/README.md`): the journal around

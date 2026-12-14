@@ -537,6 +537,24 @@ that improves an outcome at the shipped settings. The hierarchy view itself stay
 opt-in; `hierarchyEvidenceFloorPct` remains configurable (0..60) and the floor
 falls back to the whole ceiling rather than emitting an empty payload.
 
+### Null results on the way to the defaults (v0.201)
+
+Three ideas were implemented or prototyped and measured before being dropped:
+
+- **Near-duplicate suppression** (Jaccard ≥ 0.7 over normalised word/CJK-bigram
+  sets, on top of exact dedupe): identical output with the switch on and off on
+  the six live-bank questions at all three ceilings (4.7 / 8.5 / 15.3 evidence
+  lines either way; 0.00 / 0.17 / 0.17 remaining near-duplicate pairs). Exact
+  dedupe already covered the bank; the extra complexity was reverted.
+- **Distilled recall query** for fact questions ("deployment profile exact values
+  timeoutMs retries endpoint"): the raw prompt and the distilled query both
+  returned the real profile 3/3 on nine of the ten needle tasks and 0/3 on the
+  tenth. No gain; not shipped.
+- **Document fallback** (search documents by title when recall misses): works on
+  the needle fixture because its document ids are descriptive
+  (`deployment-profile-1`), but real-bank document ids are UUIDs, so title
+  matching cannot generalise. Rejected before implementation.
+
 ## Optimization ledger
 
 Every knob added while looking for a retrieval gain, with what it measured. None
