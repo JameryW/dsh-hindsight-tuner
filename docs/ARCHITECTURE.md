@@ -458,6 +458,7 @@ changing the memory backend.
 | 0.197 | slim structure and evidence dedupe ship on | leaf summaries capped at ~40 tokens and child paths dropped, so delivered evidence rises 2.2 → 15.3 lines at 2,400 tokens (labels and ancestor paths intact); evidence identity ignores source tags/timestamps so the same fact is admitted once |
 | 0.198 | an offline delivery probe finds the contradiction failure | `eval/fact-delivery.mjs` recovers the needle triple from the checker hash and reports delivery without a model; it shows the old config delivered the fact while the page summary denied it — slim mode now drops denial summaries when evidence exists (2,400 tokens: 15.8 → 16.3 evidence lines, labels 2.3 → 2.8) |
 | 0.199 | the ten-task sweep bounds the compiler's contribution | on 9 recoverable tasks both old and new defaults deliver 9/9 at 800 and 2,400 tokens; the tenth task's profile is not returned by recall at all (0/5 repeats) — a retrieval-side gap. Delivery is saturated; the new defaults' gains are contradiction handling, a 26% smaller read and slimmer structure |
+| 0.200 | live delivery triples and the tenth task turns out to be recall variance | journal after the reload: evidence delivery 14.2% → 40.8% (3 views) at the same ceiling; ten-task re-run: new defaults 9/9 vs old 8/9 at 800 tokens; the tenth task's document exists and recall returns it intermittently — bank-side variance, not a compiler gap |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1647,6 +1648,15 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.200 checks the change where it matters and corrects the sweep. The live
+journal after the reload shows evidence delivery rising from 14.2% to 40.8% at the
+same token ceiling (three views after the change). Re-running the ten-task probe
+after the banks settled gives the new defaults 9/9 against the old 8/9 at 800
+tokens — one task rescued at the light ceiling — while both are 9/9 at 2,400. The
+"tenth task" is not a permanent gap: its document exists and recall returns the
+profile intermittently (4/4 at one point, 0/3 and 0/5 at others), so it is bank
+recall variance; the probe retries recovery before calling a task unrecoverable.
 
 v0.199 runs the delivery probe across a fresh ten-task set. Nine tasks have a
 recoverable profile and both the old and the new defaults deliver it 9/9 at both

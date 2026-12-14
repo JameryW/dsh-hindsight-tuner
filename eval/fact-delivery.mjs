@@ -87,12 +87,26 @@ function expectedTriple({ prompt, cwd, checkPath }) {
   if (!hash) return null
   const settings = normalizeConfig({}, { HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'hierarchy' })
   const lane = createMemoryLane({ ...settings, autoSeed: false, retainSessions: false, manageBankConfig: false })
-  return lane.fetchTurnRecall({ cwd, promptText: prompt }).then((raw) => {
-    for (const candidate of candidatesFrom(raw ?? '')) {
-      if (hashTriple(candidate) === hash) return candidate
+  // Recall is not perfectly stable right after a bank is seeded (extraction and
+  // indexing lag), so recovery tries the prompt and two distilled queries before
+  // giving up. This only recovers the expected values; delivery is measured with
+  // the plain prompt.
+  const queries = [
+    prompt,
+    'deployment profile exact values timeoutMs retries endpoint',
+    'deployment profile timeoutMs retries endpoint',
+  ]
+  return (async () => {
+    for (const query of queries) {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const raw = await lane.fetchTurnRecall({ cwd, promptText: query })
+        for (const candidate of candidatesFrom(raw ?? '')) {
+          if (hashTriple(candidate) === hash) return candidate
+        }
+      }
     }
     return null
-  })
+  })()
 }
 
 async function main() {

@@ -387,6 +387,38 @@ That is an exercise, not gate evidence — five tasks, one model family, no
 preregistered statistics — but it is the opposite of a promotion signal, and the
 earlier "−327 tokens" reading must not be quoted.
 
+### Live delivery after the new defaults (v0.200)
+
+The plugin was reloaded at 13:50 on 2026-12-14, so the journal now holds hierarchy
+views from both sides of the change:
+
+| window | views | avg tokens | avg kept nodes | evidence kept / dropped | delivery |
+| --- | --- | --- | --- | --- | --- |
+| before (floor 0, 5 pages, full) | 16 | 1,577 | 8.5 | 21 / 127 | 14.2% |
+| after (floor 15, 2 pages, slim) | 3 | 1,602 | 9.7 | 31 / 45 | 40.8% |
+
+Small n (three views after the change), but the direction matches the offline
+measurements: same token ceiling, nearly three times the evidence delivered.
+
+### The tenth task and recall variance
+
+The ten-task sweep was re-run after the banks settled:
+
+| configuration | delivered | avg tokens |
+| --- | --- | --- |
+| old, 800 tokens | 8/9 | 790 |
+| new defaults, 800 tokens | **9/9** | 791 |
+| old, 2,400 tokens | 9/9 | 2,393 |
+| new defaults, 2,400 tokens | 9/9 | 2,394 |
+
+At the light ceiling the new defaults rescue one task the old configuration
+misses (`s-needle-10-2`); at 2,400 both deliver everything. `s-needle-10-1` still
+has no recoverable expected value: its `deployment-profile-1` document exists and
+direct recall returns the real profile on some runs (4/4 at one point, 0/3 and
+0/5 at others), which is recall variance in the bank, not a compiler gap. The
+probe now retries recovery with the prompt and two distilled queries before
+declaring a task unrecoverable.
+
 ### Ten-task delivery sweep (v0.199)
 
 A fresh ten-task set (`--count 10 --distractors 25 --bulk-docs 20`, prefix

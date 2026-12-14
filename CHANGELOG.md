@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.200.0
+
+- **Live delivery after the new defaults** (`eval/README.md`): the journal around
+  the 13:50 reload shows evidence delivery rising from 14.2% (16 views) to 40.8%
+  (3 views) at the same token ceiling, with avg kept nodes 8.5 → 9.7.
+- **Ten-task re-run after the banks settled**: at 800 tokens the new defaults
+  deliver 9/9 against the old configuration's 8/9 (one task rescued); at 2,400
+  both deliver 9/9. `s-needle-10-1` is recall variance — its document exists and
+  recall returns the profile intermittently — so the probe now retries recovery
+  with the prompt and two distilled queries before declaring a task unrecoverable.
+  The client chip is `v0.200.0`.
+
 ## 0.199.0
 
 - **Ten-task delivery sweep** (`eval/README.md`): a fresh ten-task set probed
