@@ -425,7 +425,11 @@ export function normalizeConfig(input, env = process.env) {
       : (typeof retrievalPolicyRaw === 'string' ? retrievalPolicyRaw.trim().toLowerCase() : retrievalPolicyRaw),
     unifiedDeadline: unifiedDeadlineRaw === undefined ? true : unifiedDeadlineRaw,
     hierarchyReadAhead: readAheadRaw === undefined ? false : readAheadRaw,
-    hierarchyEvidenceFloorPct: evidenceFloorRaw === undefined ? 0 : evidenceFloorRaw,
+    // 15% is the measured knee: it multiplies delivered evidence 2.4-3.3x at the
+    // normal/deep ceilings while paths and summaries lose under 10% (see
+    // eval/README.md). The hierarchy view is opt-in, so this only shapes turns
+    // that already asked for the tree.
+    hierarchyEvidenceFloorPct: evidenceFloorRaw === undefined ? 15 : evidenceFloorRaw,
     hierarchyEvidenceRank: evidenceRankRaw === undefined
       ? 'overlap'
       : (typeof evidenceRankRaw === 'string' ? evidenceRankRaw.trim().toLowerCase() : evidenceRankRaw),

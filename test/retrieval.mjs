@@ -1266,6 +1266,20 @@ await check('preview-hierarchy: the shared builder reads the lane and leaves no 
   assert.match(rendered, /view {6}\d+ of \d+ memory tokens/)
 })
 
+await check('the hierarchy evidence floor ships at the measured 15% knee', async () => {
+  // Measured on the live bank: 15% multiplies delivered evidence 2.4-3.3x at the
+  // normal/deep ceilings while paths and summaries lose under 10%. The hierarchy
+  // view is opt-in, so this default only shapes turns that asked for the tree.
+  const { normalizeConfig } = await import('../index.js')
+  assert.equal(normalizeConfig({}, {}).hierarchyEvidenceFloorPct, 15, 'shipped default')
+  assert.equal(normalizeConfig({}, { HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_FLOOR_PCT: '0' }).hierarchyEvidenceFloorPct, 0, 'env can pin it off')
+  assert.equal(normalizeConfig({ hierarchyEvidenceFloorPct: 30 }, {}).hierarchyEvidenceFloorPct, 30, 'a row value wins')
+  const { validateSettings } = await import('../lib/validate.js')
+  assert.ok(validateSettings({ hierarchyEvidenceFloorPct: 61 }).issues.some((issue) => issue.field === 'hierarchyEvidenceFloorPct'))
+  assert.ok(validateSettings({ hierarchyEvidenceFloorPct: -1 }).issues.some((issue) => issue.field === 'hierarchyEvidenceFloorPct'))
+  assert.equal(validateSettings({ hierarchyEvidenceFloorPct: 15 }).issues.some((issue) => issue.field === 'hierarchyEvidenceFloorPct'), false)
+})
+
 await check('preview-hierarchy: arguments and rendering are pinned', async () => {
   const { parseArgs } = await import('../scripts/preview-hierarchy.mjs')
   const { formatPreview, resolveBudget, PREVIEW_VERSION } = await import('../lib/retrieval/preview.js')

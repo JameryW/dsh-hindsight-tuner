@@ -175,7 +175,7 @@ export const CONFIG_REFERENCE = Object.freeze([
   {
     field: 'hierarchyEvidenceFloorPct',
     group: 'injection',
-    meaning: 'Reserve this share (0..60%) of the hierarchy view ceiling for evidence lines before the tree competes for the rest. Off by default; a reserve never empties the payload because the selection falls back to the whole ceiling.',
+    meaning: 'Reserve this share (0..60%) of the hierarchy view ceiling for evidence lines before the tree competes for the rest. Default 15%: the measured knee where delivered evidence multiplies 2.4-3.3x at the normal/deep ceilings while paths and summaries lose under 10%. A reserve never empties the payload because the selection falls back to the whole ceiling.',
   },
   {
     field: 'hierarchyEvidenceNegation',

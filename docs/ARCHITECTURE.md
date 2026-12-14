@@ -453,6 +453,7 @@ changing the memory backend.
 | 0.192 | first positive light-ceiling result | floor 30% + negation + a rescue that includes unadmitted kept evidence and can evict weaker lines + a wrapper that finally passes the user prompt to the governor: A3-ENF 3/3 at 29,045 tokens per solved task where A3-HL was 0/3 — one task, mechanism check, knobs still off |
 | 0.193 | the light-ceiling win did not reproduce on a fresh set | three fresh needle tasks: A3-HL 3/3 (27,086 tokens/solved) and A3-ENF 3/3 (26,333), cost difference −753 [−1,798, +532], p=0.29 — the knobs fix a specific failure, not a broad gain; both stay off |
 | 0.194 | the optimization ledger closes the loop | every knob with its arm, measurement and verdict; rescue fixes kept, knobs off, and the lexical ceiling named as the boundary that only semantic scoring can move |
+| 0.195 | the 15% evidence floor ships on for the hierarchy view | measured knee: delivered evidence ×2.4–3.3 at the normal/deep ceilings with paths and summaries losing under 10%; at 800 tokens the floor alone takes the needle task from 0/3 to 3/3 |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1642,6 +1643,15 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.195 turns the measured knee into the shipped default for the hierarchy view.
+The floor was the one knob with a real effect: across six live-bank questions and
+three ceilings it multiplies delivered evidence lines 2.4–3.3× while paths and
+summaries lose under 10%, and at an 800-token ceiling it alone moves the
+memory-required needle task from 0/3 to 3/3 (39,473 tokens per solved task against
+136,935 tokens of failed attempts). The view remains opt-in and the setting stays
+configurable; the reserve still falls back to the whole ceiling rather than
+emitting an empty payload.
 
 v0.194 closes the loop with an optimization ledger in `eval/README.md`: each knob,
 its arm, what it measured and the verdict. Rescue fixes are kept because they stop

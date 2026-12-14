@@ -387,6 +387,27 @@ That is an exercise, not gate evidence — five tasks, one model family, no
 preregistered statistics — but it is the opposite of a promotion signal, and the
 earlier "−327 tokens" reading must not be quoted.
 
+### The 15% evidence floor ships on (v0.195)
+
+The ledger below records the floor as "fixes a specific failure". The measured
+knee is now the shipped default for the hierarchy view: on the live bank, across
+six questions and three ceilings, it multiplies delivered evidence lines by
+2.4–3.3× while paths and summaries lose under 10% at the normal and deep ceilings:
+
+| ceiling | evidence lines (floor 0 → 15%) | paths | summaries |
+| --- | --- | --- | --- |
+| 800 | 1.7 → 3.2 | 1.2 → 0.7 | 0.3 → 0.7 |
+| 1,400 | 1.2 → 4.0 | 3.7 → 3.7 | 3.0 → 2.7 |
+| 2,400 | 2.8 → 6.8 | 6.0 → 5.7 | 6.0 → 5.3 |
+
+At the light ceiling the floor alone turns the memory-required needle task from
+0/3 to 3/3 (A3-HL pinned to 0 vs A3-HL15, three repeats, 39,473 tokens per solved
+task against 136,935 tokens of failed attempts). One task, one model family — a
+mechanism result, not a gate result — but it is the first change in this campaign
+that improves an outcome at the shipped settings. The hierarchy view itself stays
+opt-in; `hierarchyEvidenceFloorPct` remains configurable (0..60) and the floor
+falls back to the whole ceiling rather than emitting an empty payload.
+
 ## Optimization ledger
 
 Every knob added while looking for a retrieval gain, with what it measured. None

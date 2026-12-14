@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.195.0
+
+- **The 15% evidence floor ships on for the hierarchy view** (`index.js`,
+  `scripts/config-reference.mjs`, `README.md`, `eval/README.md`): measured on the
+  live bank across six questions and three ceilings, it multiplies delivered
+  evidence lines 2.4–3.3× while paths and summaries lose under 10% at the normal
+  and deep ceilings. At an 800-token ceiling the floor alone moves the
+  memory-required needle task from 0/3 to 3/3 (39,473 tokens per solved task
+  against 136,935 tokens of failed attempts). The hierarchy view stays opt-in and
+  the setting stays configurable (0..60); a reserve never empties the payload.
+  New arm `A3-HL15`; `A3-HL` now pins the floor to 0 as the old baseline. The
+  client chip is `v0.195.0`.
+
 ## 0.194.0
 
 - **The optimization ledger** (`eval/README.md`): every knob added while looking
