@@ -387,6 +387,32 @@ That is an exercise, not gate evidence — five tasks, one model family, no
 preregistered statistics — but it is the opposite of a promotion signal, and the
 earlier "−327 tokens" reading must not be quoted.
 
+### Ten-task delivery sweep (v0.199)
+
+A fresh ten-task set (`--count 10 --distractors 25 --bulk-docs 20`, prefix
+`s-needle-10`) was seeded and probed offline with `fact-delivery.mjs` at both
+ceilings:
+
+| configuration | delivered (recoverable tasks) | avg tokens at 800 | avg tokens at 2,400 |
+| --- | --- | --- | --- |
+| old (floor 0, 5 pages, full) | 9/9 | 785 | 2,393 |
+| new defaults (floor 15, 2 pages, slim) | 9/9 | 785 | 2,393 |
+| new + negation | 9/9 | 795 | — |
+| floor 30 | 9/9 | 785 | — |
+
+The tenth task's expected triple could not be recovered: its real profile line was
+not returned by recall in any of five repeat calls with either the task prompt or
+a focused query, while the bank's distractor notes were. That is a retrieval-side
+gap (the bank's recall ranking), not a compiler one, and it bounds what any
+hierarchy change can do on that task. The earlier seed-time check that reported
+"10/10 retrievable" used separate `includes` checks and was too loose; the probe
+now requires the exact `timeoutMs`/`retries` pair on one line.
+
+So on every task where the fact is retrievable, both the old and the new defaults
+deliver it at both ceilings. The measured gains of the new defaults are not in
+delivery: they are the contradiction handling (v0.198), the 26% smaller read
+(v0.196) and the slimmer structure that lets more distinct evidence fit (v0.197).
+
 ### Offline fact-delivery probe (v0.198)
 
 `eval/fact-delivery.mjs` measures whether the exact needle reaches the governed

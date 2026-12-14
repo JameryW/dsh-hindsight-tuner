@@ -457,6 +457,7 @@ changing the memory backend.
 | 0.196 | the hierarchy branch reads two pages and carries the bank's score | six live questions: payload 17,902 → 13,239 tokens, delivered evidence 2.8 → 3.5, labels and paths nearly unchanged; one page would halve the labels. `打分：<score>` is a control line the compiler accepts only before content |
 | 0.197 | slim structure and evidence dedupe ship on | leaf summaries capped at ~40 tokens and child paths dropped, so delivered evidence rises 2.2 → 15.3 lines at 2,400 tokens (labels and ancestor paths intact); evidence identity ignores source tags/timestamps so the same fact is admitted once |
 | 0.198 | an offline delivery probe finds the contradiction failure | `eval/fact-delivery.mjs` recovers the needle triple from the checker hash and reports delivery without a model; it shows the old config delivered the fact while the page summary denied it — slim mode now drops denial summaries when evidence exists (2,400 tokens: 15.8 → 16.3 evidence lines, labels 2.3 → 2.8) |
+| 0.199 | the ten-task sweep bounds the compiler's contribution | on 9 recoverable tasks both old and new defaults deliver 9/9 at 800 and 2,400 tokens; the tenth task's profile is not returned by recall at all (0/5 repeats) — a retrieval-side gap. Delivery is saturated; the new defaults' gains are contradiction handling, a 26% smaller read and slimmer structure |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
@@ -1646,6 +1647,15 @@ unchanged. The hierarchy line prints only when a turn actually used that
 policy, so a journal that never opted in keeps its old output. Like the rest
 of the insight block, it is counts and labels only: no prompt, page body, or
 recall text.
+
+v0.199 runs the delivery probe across a fresh ten-task set. Nine tasks have a
+recoverable profile and both the old and the new defaults deliver it 9/9 at both
+the 800- and 2,400-token ceilings (785 and 2,393 tokens on average). The tenth
+task's profile line is not returned by recall in five repeat calls with either the
+task prompt or a focused query, so no compiler change can reach it. Delivery is
+therefore saturated on retrievable tasks; what the new defaults buy is
+contradiction handling, a 26% smaller read and a slimmer structure that fits more
+distinct evidence.
 
 v0.198 adds an offline way to judge delivery and uses it to find a second failure
 mode. `eval/fact-delivery.mjs` recovers the expected needle triple by matching the

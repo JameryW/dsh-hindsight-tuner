@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.199.0
+
+- **Ten-task delivery sweep** (`eval/README.md`): a fresh ten-task set probed
+  offline with `fact-delivery.mjs`. On the nine tasks with a recoverable profile,
+  old and new defaults both deliver 9/9 at 800 and 2,400 tokens; the tenth task's
+  profile is not returned by recall at all (0/5 repeats), a retrieval-side gap
+  that bounds any compiler change. Delivery is saturated; the new defaults' gains
+  are contradiction handling, the 26% smaller read and the slimmer structure. The
+  seed-time check that reported 10/10 was too loose and is corrected in the probe
+  (exact `timeoutMs`/`retries` pair on one line). The client chip is `v0.199.0`.
+
 ## 0.198.0
 
 - **Offline fact-delivery probe** (`eval/fact-delivery.mjs`, `npm run delivery`):
