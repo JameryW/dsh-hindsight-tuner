@@ -555,6 +555,23 @@ that improves an outcome at the shipped settings. The hierarchy view itself stay
 opt-in; `hierarchyEvidenceFloorPct` remains configurable (0..60) and the floor
 falls back to the whole ceiling rather than emitting an empty payload.
 
+### Slim excerpts and lists follow the question (v0.208)
+
+A page-body question about page auto-refresh (`refresh_after_consolidation`) showed
+truncation keeping an identifier that the hierarchy view dropped. The identifier
+sits late in a long paragraph, and the slim summary always cut the paragraph's
+first ~40 tokens. Slim now takes query terms: a prose excerpt is cut around the
+sentence containing the earliest matched term, and a bullet list keeps the bullets
+that match the question before filling the rest of its 200-token budget.
+
+Six live questions are unchanged by this (evidence 5.3 / 11.8 / 19.8 at 800 / 1,400
+/ 2,400; labels, paths, summaries and tokens the same), so it is a correctness
+improvement rather than a delivery gain. On the auto-refresh question the
+identifier is still absent from the view, but for a different reason: its paragraph
+node scores 0.21 semantic / 0.30 joint and is not selected at all, while truncation
+keeps it as part of a contiguous section. The view is more selective than
+truncation about prose; that trade-off is deliberate.
+
 ### Summary cap is tunable; default stays readable (v0.207)
 
 At the 2,400-token ceiling the token breakdown of a hierarchy view is dominated by

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.208.0
+
+- **Slim excerpts and lists follow the question's terms**
+  (`lib/retrieval/hierarchy.js`, `test/hierarchy-view.mjs`): a long prose paragraph
+  is cut around the sentence containing the earliest matched query term instead of
+  always at its start, and a bullet list keeps the bullets that match the question
+  before filling the rest of its 200-token budget. Six live questions are unchanged
+  in evidence, labels, paths, summaries and tokens. On the auto-refresh question
+  the identifier is still absent because its paragraph node is not selected
+  (joint 0.30), while truncation keeps it as part of a contiguous section — a
+  selection trade-off, not a truncation bug. The client chip is `v0.208.0`.
+
 ## 0.207.0
 
 - **The summary token cap becomes a setting** (`lib/retrieval/hierarchy.js`,

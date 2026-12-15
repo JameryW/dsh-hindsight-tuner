@@ -1246,6 +1246,18 @@ check('slim structure trims paths and caps summaries', () => {
   assert.ok(estimateTokens(cappedZh) <= 41, 'a Chinese summary stays near the cap')
   assert.match(cappedZh, /…$/)
   assert.equal(slimBody('短句。', estimateTokens), '短句。', 'a short line is untouched')
+  // Query terms steer the excerpt: a long paragraph whose matched sentence sits
+  // late keeps that sentence instead of its opening words.
+  const late = 'This paragraph opens with background that the question does not ask about at all, then continues with more context about deployment history and rollout notes, and finally states that auto-refresh is off (refresh_after_consolidation=false, refresh_cron=null).'
+  const aimed = slimBody(late, estimateTokens, 40, ['refresh_after_consolidation'])
+  assert.match(aimed, /refresh_after_consolidation=false/, 'the matched sentence is kept')
+  assert.equal(aimed.startsWith('This paragraph opens'), false, 'the unrelated opening is skipped')
+  // Lists likewise keep the bullet the question touches, even when it is last.
+  const list = Array.from({ length: 24 }, (_, index) => `- bullet number ${index} with enough filler words to cost tokens in the list budget`).join('\n')
+  const withAnswer = list.replace('- bullet number 18 with enough filler words to cost tokens in the list budget', '- bullet number 18 mentions needle-value in the middle of the list')
+  const picked = slimList(withAnswer, estimateTokens, ['needle-value'])
+  assert.match(picked, /needle-value/, 'the matched bullet survives even late in a long list')
+  assert.match(picked, /…/, 'omitted bullets are marked')
   // The cap is tunable: a 15-token cap cuts prose that a 40-token cap keeps.
   const wide = slimBody(longEn, estimateTokens, 40)
   const narrow = slimBody(longEn, estimateTokens, 15)

@@ -466,6 +466,7 @@ changing the memory backend.
 | 0.205 | slim stops truncating bullet lists | page sections that list facts as bullets kept only the first bullet; prose still caps at ~40 tokens while lists keep whole leading bullets up to 200 tokens (cut marked with …). Local-only section keeps all three layers and probeServer; evidence 18.8 lines at 2,400 with read-ahead+negation |
 | 0.206 | QA at the shipped defaults scores 2/3; the ten-task agent run stays blocked | the failing question had no answer.md while its 800-token block carried all five keywords; with --max-turns 12 two tasks ended agent-exit-1 before the checker. Delivery stays measured offline (9/9 at 800 and 2,400) |
 | 0.207 | the summary token cap becomes a setting; default stays 40 | token breakdown at 2,400: summaries 1,103 of ~2,122 tokens. Cap 25/15 adds 1.2–1.4 evidence lines at 2,400 and 0.9 at 1,400 with labels and paths unchanged, at the cost of shorter prose; exposed as `hierarchySummaryTokens` (10..80) |
+| 0.208 | slim excerpts and lists follow the question's terms | prose is cut around the sentence containing the earliest matched term, lists keep matching bullets first; six live questions unchanged (evidence 5.3 / 11.8 / 19.8). The auto-refresh identifier is still absent because its paragraph node is not selected (joint 0.30), not because of truncation |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
