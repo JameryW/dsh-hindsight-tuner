@@ -555,6 +555,23 @@ that improves an outcome at the shipped settings. The hierarchy view itself stay
 opt-in; `hierarchyEvidenceFloorPct` remains configurable (0..60) and the floor
 falls back to the whole ceiling rather than emitting an empty payload.
 
+### QA with the shipped defaults and the agent-CLI limit (v0.206)
+
+The memory-QA set was also run with the shipped-defaults arm at the light ceiling
+(`A3-HL15RN`, 800 tokens): **2/3** passed. The failing question
+(`qa-llm-stack`) had no `answer.md` on any of three attempts, while the governed
+block at 800 tokens contained all five expected keywords (`venv`,
+`hindsight-api-slim`, `hindsight-embed`, `1.3.0`, `onnx`). That is an agent output
+problem, not a delivery miss; at the adaptive ceiling both `A3-H` and `A3-HV`
+pass 3/3.
+
+The ten-task needle run at the agent level is still not measurable: without a
+turn cap the CLI can sit for many minutes on a task; with `--max-turns 12` the
+first task passed but two others ended with `agent-exit-1` (turn cap) before the
+checker ran. Delivery is measured offline instead (9/9 at 800 and 2,400 for the
+shipped defaults). A reliable agent-level ten-task number needs a CLI or model
+endpoint that finishes a task in a predictable time.
+
 ### Slim mode no longer truncates bullet lists (v0.205)
 
 While probing a page-body question for a harder QA task, the hierarchy view lost

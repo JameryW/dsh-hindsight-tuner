@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.206.0
+
+- **QA with the shipped defaults and the agent-CLI limit** (`eval/README.md`): the
+  memory-QA set at the 800-token ceiling scores 2/3; the failing question had no
+  `answer.md` on any attempt while its governed block carried all five expected
+  keywords — an agent output problem, not a delivery miss. The ten-task needle run
+  at agent level stays unmeasured: no turn cap is too slow, and `--max-turns 12`
+  ends tasks with `agent-exit-1` before the checker. Delivery remains measured
+  offline (9/9 at 800 and 2,400). The client chip is `v0.206.0`.
+
 ## 0.205.0
 
 - **Slim mode no longer truncates bullet lists** (`lib/retrieval/hierarchy.js`,
