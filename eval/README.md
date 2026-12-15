@@ -705,6 +705,14 @@ was not worse in six live questions (276 ms average with read-ahead against
 defaults (A3-HL15RN, 25,047 tokens per solved task). Read-ahead costs a larger
 recall read but does not change the inject ceiling; negation only re-ranks lines.
 
+### Zero-overlap semantic fallback also does not pay (v0.217)
+
+A milder use of the recall scores — under the default `overlap` rank, give a line
+whose lexical overlap is zero `semantic × 0.5` — kept the ten-task needle delivery
+at 9/9 but lowered six-question evidence counts (800 5.2 → 5.0, 1,400 11.3 → 10.8,
+2,400 19.7 → 19.0): the zero-overlap semantic lines displace lexical ones. Reverted;
+the default stays `overlap` and the semantic score is not used in ranking.
+
 ### Semantic blend looked good on counts but not on delivery (v0.216)
 
 A 0.7/0.3 overlap+semantic blend improved the six-question evidence count without a

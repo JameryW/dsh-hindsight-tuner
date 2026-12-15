@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.217.0
+
+- **Zero-overlap semantic fallback does not pay**: semantic×0.5 for lexical-zero
+  lines kept needle delivery at 9/9 but lowered six-question evidence counts
+  (5.2→5.0, 11.3→10.8, 19.7→19.0); reverted, default stays `overlap`.
+  The client chip is `v0.217.0`.
+
 ## 0.216.0
 
 - **Semantic blend looked good on counts but not on delivery**: a 0.7/0.3
