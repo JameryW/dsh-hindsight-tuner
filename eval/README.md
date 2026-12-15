@@ -639,6 +639,20 @@ unbounded lists, 20.3 before the fix at 2,400 — the bullets cost about a line 
 a half of evidence). The local-only question now keeps all three layers and
 `probeServer`. A list of thirty bullets keeps its head and ends with `…`.
 
+### View vs truncation on the same payload (v0.211)
+
+The delivery probe now accepts `view=truncate|hierarchy` so the two views can be
+compared on identical payloads. On the ten-task needle set and the two bulk-page
+tasks both views deliver everything: 9/9 at 800 and 2,400 tokens and 2/2 at both,
+with identical average tokens. The view's contribution is structure, not more
+facts, once the payload contains the fact in a top section.
+
+A fourth QA question ("这个插件有哪些页面、各页面记录什么？") was added because
+offline the view lists all four page names while query-aware truncation keeps only
+one. At agent level both arms still passed 4/4 (A3-H 20,621 and A3-HV 20,723
+tokens per solved task) — the page names also appear in the repo's own README and
+docs, so an agent can answer without memory. The QA set remains a regression check.
+
 ### Memory-QA spot check (v0.204)
 
 A small three-question QA set was built to see the view on real questions rather

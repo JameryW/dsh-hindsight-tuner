@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.211.0
+
+- **View vs truncation on identical payloads** (`eval/fact-delivery.mjs`,
+  `eval/README.md`): the delivery probe accepts `view=truncate|hierarchy`. On the
+  ten-task needle set and the two bulk-page tasks both views deliver everything
+  (9/9 and 2/2 at 800 and 2,400 tokens) with identical tokens. A fourth QA
+  question (page overview) has the view listing all four page names offline while
+  query-aware truncation keeps one, but at agent level both arms pass 4/4 because
+  the page names also appear in repo docs. The client chip is `v0.211.0`.
+
 ## 0.210.0
 
 - **Two ranking ideas re-measured under the current defaults and dropped**
