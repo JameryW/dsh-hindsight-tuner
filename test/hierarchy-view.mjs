@@ -38,6 +38,7 @@ const {
   EVIDENCE_RANKS,
   hasNegationCue,
   slimBody,
+  slimList,
   MAX_EXPANSION_NODES,
   STALE_PENALTY,
   HIERARCHY_RETRIEVAL_VERSION,
@@ -1168,6 +1169,41 @@ check('a page too big for the ceiling keeps its facts', () => {
   })
   assert.ok(view, 'a payload with an oversized page still renders')
   assert.match(view.text, /timeoutMs=4000/, 'the page\'s fact is rescued')
+})
+
+check('slim keeps whole bullets of a list instead of one line', () => {
+  // A section whose body is a bullet list must not be capped to its first line:
+  // that used to drop the request-layer and diagnostics bullets of the local-only
+  // section, which truncation kept.
+  const bullets = [
+    '- **Validation layer** — `serverMode: "cloud"` is not an accepted mode and `apiUrl` must be loopback.',
+    '- **Resolution layer** — `effectiveServer()` maps unknown or cloud modes to the local daemon.',
+    '- **Request layer** — `lib/local-api.js` short-circuits with `LOCAL_ONLY_ERROR` before `fetch`.',
+  ].join('\n')
+  const capped = slimList(bullets, estimateTokens)
+  assert.match(capped, /Validation layer/)
+  assert.match(capped, /Request layer/, 'all three bullets survive the 200-token list budget')
+  // A list longer than the budget keeps whole leading bullets and marks the cut.
+  const long = Array.from({ length: 30 }, (_, index) => `- bullet number ${index} with enough words to cost tokens in the budget`).join('\n')
+  const bounded = slimList(long, estimateTokens)
+  assert.match(bounded, /bullet number 0/)
+  assert.equal(bounded.endsWith('…'), true, 'a cut list ends with an ellipsis')
+  assert.equal(bounded.includes('bullet number 29'), false, 'the tail is dropped')
+  assert.equal(slimList('- single bullet', estimateTokens), '- single bullet')
+  // The renderer applies that cap to list bodies and the prose cap to prose.
+  const text = [
+    '## Page (pageId: p1)',
+    '',
+    '路径：Root/Page',
+    '',
+    '### Local-only policy',
+    '',
+    bullets,
+  ].join('\n')
+  const view = hierarchyView({ text, contextText: 'local-only policy request layer fetch', budget: 600, count: estimateTokens, structureDetail: 'slim' })
+  assert.match(view.text, /Validation layer/)
+  assert.match(view.text, /Request layer/)
+  assert.equal(view.text.includes('摘要：- **Validation'), false, 'bullets are not labelled 摘要')
 })
 
 check('slim drops a summary that denies the fact its page carries', () => {

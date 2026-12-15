@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.205.0
+
+- **Slim mode no longer truncates bullet lists** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): a page section that lists facts as bullets kept only
+  its first bullet because the summary cap treated the list as one leaf body.
+  Prose still caps at one ~40-token line; lists now keep whole leading bullets up
+  to a 200-token budget and mark a cut with `…`. The local-only section keeps all
+  three layers and `probeServer`; delivered evidence is 10.3 lines at 1,400 and
+  18.8 at 2,400 with read-ahead and negation on. The client chip is `v0.205.0`.
+
 ## 0.204.0
 
 - **Memory-QA spot check and the `A3-HV` arm** (`eval/README.md`,

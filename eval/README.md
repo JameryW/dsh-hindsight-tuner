@@ -555,6 +555,22 @@ that improves an outcome at the shipped settings. The hierarchy view itself stay
 opt-in; `hierarchyEvidenceFloorPct` remains configurable (0..60) and the floor
 falls back to the whole ceiling rather than emitting an empty payload.
 
+### Slim mode no longer truncates bullet lists (v0.205)
+
+While probing a page-body question for a harder QA task, the hierarchy view lost
+page facts that truncation kept: under "Local-only policy as an architectural
+boundary" the page lists three layers as bullets, and slim's summary cap treated
+the whole list as one leaf body, keeping only the first bullet. `requestHindsight`
+and `probeServer` were in the dropped bullets.
+
+Slim now distinguishes list bodies from prose: prose still gets the one-line
+~40-token cap, while a list keeps whole leading bullets up to a 200-token budget
+and marks a cut with `…`. On the six live questions with read-ahead and negation
+on, delivered evidence is 10.3 lines at 1,400 and 18.8 at 2,400 (17.8 with
+unbounded lists, 20.3 before the fix at 2,400 — the bullets cost about a line and
+a half of evidence). The local-only question now keeps all three layers and
+`probeServer`. A list of thirty bullets keeps its head and ends with `…`.
+
 ### Memory-QA spot check (v0.204)
 
 A small three-question QA set was built to see the view on real questions rather
