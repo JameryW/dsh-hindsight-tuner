@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.221.0
+
+- **Fix: score markers broke page-bullet dedupe** (`lib/retrieval/hierarchy.js`):
+  the v0.215 `‹s=0.93›` suffix made `alreadyInPage` miss, so a recall bullet a
+  page already carried was re-added as evidence (dedupe 1 → 0 on a fixture).
+  Fusion now compares the bare bullet for the matcher and the covered check while
+  keeping the marker in the emitted bullet for the compiler. Regression test
+  pins the dedupe count. The client chip is `v0.221.0`.
+
 ## 0.220.0
 
 - **Fix: semantic score markers could leak through the null-view fallback**

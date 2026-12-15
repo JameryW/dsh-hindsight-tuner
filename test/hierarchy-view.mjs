@@ -1289,6 +1289,15 @@ check('slim structure trims paths and caps summaries', () => {
   assert.ok(slim.tokens < full.tokens, 'slim is smaller')
 })
 
+check('a semantic score marker does not break page-bullet dedupe', () => {
+  const pages = '## Page (pageId: p1)\n\n路径：x\n\nThe foo bar is 123.\n'
+  const withMarker = '## Hindsight recalled memories\n- [world] The foo bar is 123. ‹s=0.9000›\n- [world] another unrelated fact ‹s=0.9100›'
+  const fused = fuseHierarchyChannels({ pagesText: pages, recallText: withMarker })
+  assert.equal(fused.deduped, 1, 'the covered bullet is still recognised with its score marker')
+  const plain = fuseHierarchyChannels({ pagesText: pages, recallText: withMarker.replace(/\s*‹s=[0-9.]+›/g, '') })
+  assert.equal(fused.deduped, plain.deduped, 'dedupe counts match the marker-free case')
+})
+
 check('marker stripping covers the fallback path too', () => {
   // A one-bullet recall compiles to no view (hierarchyView returns null), so the
   // governor falls back to truncation on the same text. The marker must not leak.

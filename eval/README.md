@@ -705,6 +705,16 @@ was not worse in six live questions (276 ms average with read-ahead against
 defaults (A3-HL15RN, 25,047 tokens per solved task). Read-ahead costs a larger
 recall read but does not change the inject ceiling; negation only re-ranks lines.
 
+### Fix: score markers broke page-bullet dedupe (v0.221)
+
+The v0.215 marker suffix made `fuseHierarchyChannels` stop recognising a recall
+bullet that a page already carries: `alreadyInPage` compared "The foo bar is 123.
+‹s=0.9000›" against the page text and missed, so the bullet was re-added as
+evidence (dedupe 1 → 0 on a constructed fixture). The fusion now compares the
+bare bullet (marker stripped) for the matcher and the covered check while keeping
+the marker in the bullet it emits for the compiler. A regression test pins the
+dedupe count to the marker-free case.
+
 ### Fix: score markers could leak through the null-view fallback (v0.220)
 
 The hierarchy recall bullets carry the `‹s=0.93›` semantic-score marker.
