@@ -677,6 +677,20 @@ was not worse in six live questions (276 ms average with read-ahead against
 defaults (A3-HL15RN, 25,047 tokens per solved task). Read-ahead costs a larger
 recall read but does not change the inject ceiling; negation only re-ranks lines.
 
+### Two more ranking ideas measured after the defaults (v0.210)
+
+Re-tested under the current defaults (read-ahead, negation, slim, floor 15) on the
+six live-bank questions:
+
+- **IDF evidence ranking** is now *worse* than overlap: delivered evidence 3.8 vs
+  5.3 lines at 800 tokens, 8.8 vs 11.8 at 1,400 and 17.7 vs 20.0 at 2,400. With a
+  larger candidate pool the rare-term weights favour long lines that cost more
+  budget per fact. Stays off.
+- **Score-per-length (density) ranking** (`score / sqrt(cost)`) produced output
+  identical to overlap at all three ceilings (5.0 / 11.7 / 19.7 evidence lines).
+  The candidate lines are close enough in length that the ordering does not change;
+  reverted rather than kept as an untested knob.
+
 ### Null results on the way to the defaults (v0.201)
 
 Three ideas were implemented or prototyped and measured before being dropped:

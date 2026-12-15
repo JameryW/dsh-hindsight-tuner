@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.210.0
+
+- **Two ranking ideas re-measured under the current defaults and dropped**
+  (`eval/README.md`): IDF evidence ranking is now worse than overlap (3.8 / 8.8 /
+  17.7 delivered evidence lines against 5.3 / 11.8 / 20.0 at 800 / 1,400 / 2,400),
+  and score-per-length (density) ranking is identical to overlap; the density
+  experiment was reverted. The client chip is `v0.210.0`.
+
 ## 0.209.0
 
 - **A hit page's prior reaches its paragraphs** (`lib/retrieval/hierarchy.js`,

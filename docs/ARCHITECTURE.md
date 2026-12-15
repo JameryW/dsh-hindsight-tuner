@@ -468,6 +468,7 @@ changing the memory backend.
 | 0.207 | the summary token cap becomes a setting; default stays 40 | token breakdown at 2,400: summaries 1,103 of ~2,122 tokens. Cap 25/15 adds 1.2–1.4 evidence lines at 2,400 and 0.9 at 1,400 with labels and paths unchanged, at the cost of shorter prose; exposed as `hierarchySummaryTokens` (10..80) |
 | 0.208 | slim excerpts and lists follow the question's terms | prose is cut around the sentence containing the earliest matched term, lists keep matching bullets first; six live questions unchanged (evidence 5.3 / 11.8 / 19.8). The auto-refresh identifier is still absent because its paragraph node is not selected (joint 0.30), not because of truncation |
 | 0.209 | a hit page's prior reaches its paragraphs | cross-language gap: the bank ranked Key Decisions 1.0 for a Chinese question but the English paragraph with `refresh_after_consolidation=false` scored 0.21 and was dropped. Descendants inherit 75% of the hit prior; the identifier now appears, six live questions unchanged (evidence 5.0 / 11.7 / 19.7), ten-task needle delivery still 9/9 |
+| 0.210 | two ranking ideas re-measured and dropped | under the current defaults IDF is worse (evidence 3.8 / 8.8 / 17.7 against 5.3 / 11.8 / 20.0) and score-per-length density is identical to overlap; neither ships |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
