@@ -639,6 +639,20 @@ unbounded lists, 20.3 before the fix at 2,400 — the bullets cost about a line 
 a half of evidence). The local-only question now keeps all three layers and
 `probeServer`. A list of thirty bullets keeps its head and ends with `…`.
 
+### A memory-only page question at agent level (v0.212)
+
+A fifth QA question was added around a page-only fact that the repo's README does
+not state: the known pitfall of `/hindsight retain --global` (the memory records a
+P1 defect where the flag silently wrote into the project bank). Offline on the
+pages payload, the hierarchy view kept the evidence line and query-aware truncation
+missed it.
+
+At agent level the difference did not hold. A first single run had A3-VH pass on
+attempt one and A3-T fail then pass on attempt two; a three-repeat run then had
+both arms pass 3/3 (A3-T 110,004 tokens per solved task, A3-VH 151,655). The agent
+can recover the answer without the injected line, so the question does not separate
+the views; the one-run gap was variance. The QA set stays a regression check.
+
 ### View vs truncation on the same payload (v0.211)
 
 The delivery probe now accepts `view=truncate|hierarchy` so the two views can be

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.212.0
+
+- **A memory-only page question at agent level** (`eval/README.md`): a fifth QA
+  question around the `/hindsight retain --global` pitfall. Offline the hierarchy
+  view keeps the evidence line and query-aware truncation misses it, but a single
+  run's view win did not reproduce: three repeats had both arms pass 3/3 (A3-T
+  110,004, A3-VH 151,655 tokens per solved task). The agent recovers the answer
+  without the injected line. The client chip is `v0.212.0`.
+
 ## 0.211.0
 
 - **View vs truncation on identical payloads** (`eval/fact-delivery.mjs`,
