@@ -555,6 +555,22 @@ that improves an outcome at the shipped settings. The hierarchy view itself stay
 opt-in; `hierarchyEvidenceFloorPct` remains configurable (0..60) and the floor
 falls back to the whole ceiling rather than emitting an empty payload.
 
+### A hit page's prior reaches its paragraphs (v0.209)
+
+The auto-refresh question exposed a cross-language gap: the bank's page search
+returned `Key Decisions` at score 1.0 and `Conventions` at 0.976 for the Chinese
+question, but the compiler's hit prior only lifted the page heading. The English
+paragraph carrying `refresh_after_consolidation=false` shared almost no words with
+the Chinese question, scored 0.21, and was not selected — truncation kept it only
+because it sat inside a contiguous section.
+
+A hit page now passes 75% of its prior (0.2 × score × 0.75) to its descendants, so
+paragraphs of a page the bank called relevant stay eligible across a language gap.
+The auto-refresh question's view now contains `refresh_after_consolidation`; six
+live questions are essentially unchanged (evidence 5.0 / 11.7 / 19.7 at 800 /
+1,400 / 2,400; labels, paths, summaries the same), and the ten-task needle set
+still delivers 9/9 at 800 and 2,400.
+
 ### Slim excerpts and lists follow the question (v0.208)
 
 A page-body question about page auto-refresh (`refresh_after_consolidation`) showed

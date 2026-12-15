@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.209.0
+
+- **A hit page's prior reaches its paragraphs** (`lib/retrieval/hierarchy.js`,
+  `test/hierarchy-view.mjs`): the bank's page search ranked `Key Decisions` 1.0
+  for a Chinese question, but the hit prior only lifted the page heading, so the
+  English paragraph carrying `refresh_after_consolidation=false` scored 0.21 and
+  was dropped. Descendants now inherit 75% of the page's prior
+  (`HIT_DESCENDANT_FACTOR`). The identifier appears in the view; six live questions
+  are essentially unchanged (evidence 5.0 / 11.7 / 19.7 at 800 / 1,400 / 2,400;
+  labels, paths, summaries the same) and the ten-task needle set still delivers
+  9/9 at 800 and 2,400. The client chip is `v0.209.0`.
+
 ## 0.208.0
 
 - **Slim excerpts and lists follow the question's terms**

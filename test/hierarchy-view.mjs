@@ -1288,6 +1288,35 @@ check('slim structure trims paths and caps summaries', () => {
   assert.ok(slim.tokens < full.tokens, 'slim is smaller')
 })
 
+check('a hit page passes part of its prior to its paragraphs', () => {
+  // A Chinese question over an English page: the page is a bank hit, but its
+  // paragraph shares no word with the question. The paragraph must still be
+  // eligible, or the page keeps only its heading and loses the answer prose.
+  const text = [
+    '## Strong page (pageId: p1)',
+    '',
+    '命中：是',
+    '',
+    '打分：0.900',
+    '',
+    'unrelated prose about lunch options.',
+    '',
+    '### Details',
+    '',
+    'The rollback window is 45 minutes and needs two approvals.',
+    '',
+    '## Plain page (pageId: p2)',
+    '',
+    '### Notes',
+    '',
+    'Another paragraph with no shared words at all.',
+  ].join('\n')
+  const view = hierarchyView({ text, contextText: '回滚窗口有多长，需要几个审批', budget: 200, count: estimateTokens })
+  assert.ok(view, 'the hit page seeds a view')
+  assert.match(view.text, /45 minutes/, 'the hit page\'s paragraph is eligible without lexical overlap')
+  assert.equal(view.text.includes('Another paragraph'), false, 'a non-hit page\'s paragraph stays out')
+})
+
 check('a page carries its real search score as a prior', () => {
   // Two pages, neither matching the question lexically; the bank's own score is
   // the only signal. The compiler must keep the page the bank ranked higher.
