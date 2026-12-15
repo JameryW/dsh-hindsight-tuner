@@ -705,6 +705,15 @@ was not worse in six live questions (276 ms average with read-ahead against
 defaults (A3-HL15RN, 25,047 tokens per solved task). Read-ahead costs a larger
 recall read but does not change the inject ceiling; negation only re-ranks lines.
 
+### Fix: score markers could leak through the null-view fallback (v0.220)
+
+The hierarchy recall bullets carry the `‹s=0.93›` semantic-score marker.
+`hierarchyView` strips it from its nodes — but when the view returns null (e.g. a
+one-bullet recall: fewer than two nodes and fewer than two evidence lines) the
+governor falls back to truncation on the same text, marker included. Added
+`stripEvidenceScoreMarkers` and used it for the fallback base text; a unit test
+covers the one-bullet null-view case. Default view unchanged.
+
 ### A semantic tie-break also lowers the count (v0.219)
 
 Using the recall semantic score only to break equal lexical scores lowered the

@@ -39,6 +39,7 @@ const {
   hasNegationCue,
   slimBody,
   slimList,
+  stripEvidenceScoreMarkers,
   MAX_EXPANSION_NODES,
   STALE_PENALTY,
   HIERARCHY_RETRIEVAL_VERSION,
@@ -1286,6 +1287,15 @@ check('slim structure trims paths and caps summaries', () => {
   assert.equal((slim.text.match(/^(?:主题|子主题)：/gm) ?? []).length, (full.text.match(/^(?:主题|子主题)：/gm) ?? []).length, 'labels stay')
   assert.equal((slim.text.match(/证据：/g) ?? []).length, (full.text.match(/证据：/g) ?? []).length, 'evidence stays')
   assert.ok(slim.tokens < full.tokens, 'slim is smaller')
+})
+
+check('marker stripping covers the fallback path too', () => {
+  // A one-bullet recall compiles to no view (hierarchyView returns null), so the
+  // governor falls back to truncation on the same text. The marker must not leak.
+  const text = '## Hindsight recalled memories\n- [world] one fact ‹s=0.9000›'
+  assert.equal(hierarchyView({ text, contextText: 'x', budget: 200 }), null)
+  assert.equal(stripEvidenceScoreMarkers(text).includes('‹s='), false)
+  assert.match(stripEvidenceScoreMarkers(text), /one fact/)
 })
 
 check('semantic evidence ranking uses the recall score marker', () => {

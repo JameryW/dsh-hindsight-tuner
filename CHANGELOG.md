@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.220.0
+
+- **Fix: semantic score markers could leak through the null-view fallback**
+  (`lib/retrieval/hierarchy.js`, `lib/governor.js`): `hierarchyView` strips the
+  `‹s=0.93›` markers from its nodes, but when the view returns null (e.g. a
+  one-bullet recall) the governor falls back to truncation on the same text with
+  the marker included. Added `stripEvidenceScoreMarkers` and used it for the
+  fallback base text; a unit test covers the one-bullet null-view case.
+  The client chip is `v0.220.0`.
+
 ## 0.219.0
 
 - **A semantic tie-break also lowers the count**: using the recall semantic score
