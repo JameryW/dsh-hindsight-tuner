@@ -705,6 +705,15 @@ was not worse in six live questions (276 ms average with read-ahead against
 defaults (A3-HL15RN, 25,047 tokens per solved task). Read-ahead costs a larger
 recall read but does not change the inject ceiling; negation only re-ranks lines.
 
+### Semantic blend looked good on counts but not on delivery (v0.216)
+
+A 0.7/0.3 overlap+semantic blend improved the six-question evidence count without a
+loss (800 5.2, 1,400 11.8, 2,400 21.0) — but the ten-task needle set at the light
+ceiling fell from 9/9 to 6/9 (three tasks lost the fact to semantically-similar
+noise). Count is not quality: the blend was reverted and only the `semantic`
+experimental rank (not a default) remains. The delivery probe gained a `rank=`
+key for this comparison.
+
 ### Semantic evidence ranking is a mixed result (v0.215)
 
 With recall scores kept, `hierarchyEvidenceRank: semantic` ranks evidence lines by

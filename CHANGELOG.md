@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.216.0
+
+- **Semantic blend looked good on counts but not on delivery**: a 0.7/0.3
+  overlap+semantic blend improved six-question evidence counts (5.2 / 11.8 / 21.0)
+  but the ten-task needle set at the light ceiling fell 9/9 → 6/9 (semantically
+  similar noise crowded out the fact). Reverted; `semantic` stays an experimental
+  rank, not a default. `eval/fact-delivery.mjs` gains a `rank=` key.
+  The client chip is `v0.216.0`.
+
 ## 0.215.0
 
 - **Semantic evidence ranking (experimental)** (`lib/retrieval/hierarchy.js`,

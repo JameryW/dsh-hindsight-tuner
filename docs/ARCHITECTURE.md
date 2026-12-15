@@ -474,6 +474,7 @@ changing the memory backend.
 | 0.213 | retain outbox operation ids become UUIDs | Hindsight validates `operation_id` as a UUID; the outbox sent `op-<40 hex>` so every session retain dead-lettered 422 (437 since Dec 11, 62 in 24h). `operationIdFor` now returns a deterministic UUID; `wireOperationId` maps stale `op-` ids at dispatch; reliability test pins the format |
 | 0.214 | recall scores are kept, not dropped | the http-client normalizer discarded `scores.semantic` (~0.9)/`final`/`keyword` from `/memories/recall`; now kept on each result for a semantic evidence-ranking experiment |
 | 0.215 | semantic evidence ranking is a mixed result | recall bullets carry the bank's semantic score as a stripped `‹s=0.93›` marker; `hierarchyEvidenceRank: semantic` gains 1400 (11.3→11.8) and 2400 (19.7→21.0) but loses at 800 (5.2→4.5); default stays overlap, semantic is an experimental setting |
+| 0.216 | a 0.7/0.3 semantic blend looked good on counts but failed delivery | six-question evidence 5.2 / 11.8 / 21.0; ten-task needle at 800 fell 9/9 → 6/9; reverted; delivery probe gains `rank=` |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
