@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.213.0
+
+- **Retain outbox operation ids become UUIDs** (`lib/retention/outbox.js`,
+  `lib/retention/dispatcher.js`): the Hindsight API validates `operation_id` as a
+  UUID, but the outbox sent `op-<40 hex>` — every session retain was dead-lettered
+  with a 422 (437 since Dec 11; 62 in the last 24h against 13 successful
+  `builtin_retain_ok`). `operationIdFor` now returns a deterministic UUID;
+  `wireOperationId` maps a stale `op-` id to a UUID at dispatch so pending replays
+  can succeed. Reliability test pins the UUID shape.
+- The client chip is `v0.213.0`.
+
 ## 0.212.0
 
 - **A memory-only page question at agent level** (`eval/README.md`): a fifth QA

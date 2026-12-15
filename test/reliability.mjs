@@ -109,6 +109,7 @@ const {
   hashPayload,
   listOperations,
   operationIdFor,
+  wireOperationId,
   outboxStats,
   readOperationFile,
   retentionRoot,
@@ -547,7 +548,10 @@ try {
     const left = operationIdFor({ bankId: BANK, documentIds: ['dsh:s:3-4', 'dsh:s:1-2'] })
     const right = operationIdFor({ bankId: BANK, documentIds: ['dsh:s:1-2', 'dsh:s:3-4', 'dsh:s:1-2'] })
     assert.equal(left, right, 'document id order and duplication do not change the id')
-    assert.match(left, /^op-[0-9a-f]{40}$/)
+    assert.match(left, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/, 'operation ids are UUIDs: the API validates operation_id as one')
+    assert.equal(wireOperationId(left), left, 'a UUID id goes on the wire unchanged')
+    assert.match(wireOperationId('op-legacy'), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/, 'a legacy op-<hex> id is sent as a UUID')
+    assert.equal(wireOperationId('op-legacy'), wireOperationId('op-legacy'), 'the legacy mapping is deterministic')
     assert.notEqual(left, operationIdFor({ bankId: 'another-bank', documentIds: ['dsh:s:1-2', 'dsh:s:3-4'] }))
     assert.notEqual(left, operationIdFor({ bankId: BANK, documentIds: ['dsh:s:1-2'] }))
     const a = hashPayload([{ document_id: 'd1', content: 'x', metadata: { a: 1, b: 2 } }])
