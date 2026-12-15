@@ -480,6 +480,7 @@ changing the memory backend.
 | 0.219 | a semantic tie-break also lowers the count | equal-lexical-score tie-break by semantic: six-question evidence 5.2→4.8 / 11.3→11.0 / 19.7→19.2; reverted — semantic ranking now fully closed |
 | 0.220 | score markers could leak through the null-view fallback | hierarchyView strips `‹s=…›` from its nodes, but a null view (one-bullet recall) falls back to truncation on the same text; `stripEvidenceScoreMarkers` now cleans the fallback base text; unit test covers it |
 | 0.221 | score markers broke page-bullet dedupe | the v0.215 suffix made alreadyInPage miss, so a covered bullet was re-added (dedupe 1→0 on a fixture); fusion compares the bare bullet now; regression test pins it |
+| 0.222 | score markers only ride the hierarchy view | a hierarchy retrieval with an explicit budgeted/utility view still got the ‹s=0.93› marker, which those views do not strip; withScores is gated on the resolved view; test pins both sides |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and

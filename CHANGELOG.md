@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.222.0
+
+- **Fix: score markers only ride the hierarchy view** (`lib/memory-lane.js`): a
+  profile with `retrievalPolicy: hierarchy` but an explicit `viewPolicy: budgeted`
+  or `utility` still attached the `‹s=0.93›` marker to recall bullets, which
+  those views do not strip. `withScores` is now gated on the resolved view being
+  the hierarchy view; a test pins both sides. The client chip is `v0.222.0`.
+
 ## 0.221.0
 
 - **Fix: score markers broke page-bullet dedupe** (`lib/retrieval/hierarchy.js`):

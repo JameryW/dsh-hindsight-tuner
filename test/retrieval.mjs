@@ -780,6 +780,33 @@ await check('hierarchy lane: a fact question reads recall first, then pages', as
   assert.equal(eventRow(optOutRows, 'retrieval_policy').recallBudget, 2000)
 })
 
+await check('hierarchy lane: score markers only ride the hierarchy view', async () => {
+  writeConfig({ autoInject: 'pages' })
+  invalidatePagesCache()
+  requests.length = 0
+  setHandler((entry, send) => {
+    if (entry.method === 'POST' && entry.path === bankPath('/memories/recall')) {
+      return send(200, {
+        results: [
+          { id: 'm1', text: 'Pitfall: a per-request timeout does not bound the whole read.', type: 'fact', scores: { semantic: 0.91, final: 1.0, keyword: 0.5 } },
+          { id: 'm2', text: 'The lane must share one absolute deadline per turn.', type: 'observation', scores: { semantic: 0.88, final: 0.99, keyword: 0.5 } },
+        ],
+      })
+    }
+    send(404, { detail: 'Not Found' })
+  })
+  const { result: hier } = await withJournal(() => runLane(
+    settingsFor({}, { HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'hierarchy' }),
+    { promptText: 'KV Cache 迁移需要传输哪些数据' },
+  ))
+  assert.equal(hier.includes('‹s='), true, 'the hierarchy lane carries the score marker for the hierarchy view')
+  const { result: budgeted } = await withJournal(() => runLane(
+    settingsFor({}, { HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'hierarchy', HINDSIGHT_TUNER_VIEW_POLICY: 'budgeted' }),
+    { promptText: 'KV Cache 迁移需要传输哪些数据' },
+  ))
+  assert.equal(budgeted.includes('‹s='), false, 'a budgeted view never receives a score marker')
+})
+
 await check('hierarchy lane: a summary question reads pages first and still keeps leaf recall', async () => {
   writeConfig({ autoInject: 'recall' })
   invalidatePagesCache()

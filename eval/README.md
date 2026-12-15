@@ -705,6 +705,15 @@ was not worse in six live questions (276 ms average with read-ahead against
 defaults (A3-HL15RN, 25,047 tokens per solved task). Read-ahead costs a larger
 recall read but does not change the inject ceiling; negation only re-ranks lines.
 
+### Fix: score markers only ride the hierarchy view (v0.222)
+
+v0.215 gated `withScores` only by "in the hierarchy branch", so a profile with
+`retrievalPolicy: hierarchy` but an explicit `viewPolicy: budgeted` or `utility`
+still had the `‹s=0.93›` marker on its recall bullets — and those views do not
+strip it. The marker is now attached only when the resolved view is the hierarchy
+view (`settings.viewPolicy` not `budgeted`/`utility`, where the default
+`truncate` infers hierarchy). A test pins both sides with scored recall results.
+
 ### Fix: score markers broke page-bullet dedupe (v0.221)
 
 The v0.215 marker suffix made `fuseHierarchyChannels` stop recognising a recall
