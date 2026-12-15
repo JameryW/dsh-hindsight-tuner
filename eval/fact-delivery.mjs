@@ -37,13 +37,14 @@ function parseConfig(spec) {
   const env = {
     HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'hierarchy',
   }
-  const shown = { floor: 0, page: 5, detail: 'full', negation: 'false', cap: 0 }
+  const shown = { floor: 0, page: 5, detail: 'full', negation: 'false', cap: 0, readahead: 'false' }
   for (const part of rest.split(',').filter(Boolean)) {
     const [key, value] = part.split('=')
     if (key === 'floor') env.HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_FLOOR_PCT = value
     else if (key === 'page') env.HINDSIGHT_TUNER_HIERARCHY_PAGE_LIMIT = value
     else if (key === 'detail') env.HINDSIGHT_TUNER_HIERARCHY_STRUCTURE_DETAIL = value
     else if (key === 'negation') env.HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_NEGATION = value
+    else if (key === 'readahead') env.HINDSIGHT_TUNER_HIERARCHY_READ_AHEAD = value
     else if (key === 'cap') {
       env.HINDSIGHT_TUNER_MAX_INJECT_TOKENS = value
       env.HINDSIGHT_TUNER_BUDGET_POLICY = 'off'
@@ -161,7 +162,7 @@ async function main() {
     const resolved = group.filter((row) => row.delivered !== null)
     const delivered = resolved.filter((row) => row.delivered).length
     const tokens = resolved.length ? Math.round(resolved.reduce((sum, row) => sum + row.tokens, 0) / resolved.length) : 0
-    console.log(`${config.name.padEnd(6)} cap ${config.shown.cap || 'profile'} floor ${config.shown.floor} page ${config.shown.page} ${config.shown.detail} negation ${config.shown.negation}`
+    console.log(`${config.name.padEnd(6)} cap ${config.shown.cap || 'profile'} floor ${config.shown.floor} page ${config.shown.page} ${config.shown.detail} negation ${config.shown.negation} readahead ${config.shown.readahead}`
       + ` | delivered ${delivered}/${resolved.length} | avg tokens ${tokens}`)
   }
   for (const row of rows.filter((entry) => entry.delivered === false || entry.delivered === null)) {

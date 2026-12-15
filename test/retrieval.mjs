@@ -766,9 +766,18 @@ await check('hierarchy lane: a fact question reads recall first, then pages', as
   assert.equal(policy.policyVersion, 'dsh-hindsight-tuner/hierarchy-retrieval@1')
   assert.equal(policy.attached, 0)
   assert.equal(policy.unattached, 2)
-  assert.equal(policy.recallBudget, 2000)
+  // Read-ahead is on by default now: a fact question reads twice its recall
+  // budget (capped at 4,000) so the pool has more candidates to rank.
+  assert.equal(policy.recallBudget, 4000)
   const factRecall = requests.find((entry) => entry.path.includes('/memories/recall'))
-  assert.equal(factRecall.body.max_tokens, 2000)
+  assert.equal(factRecall.body.max_tokens, 4000)
+  // Opting out restores the single read.
+  requests.length = 0
+  const { rows: optOutRows } = await withJournal(() => runLane(
+    settingsFor({}, { HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'hierarchy', HINDSIGHT_TUNER_HIERARCHY_READ_AHEAD: 'false' }),
+    { promptText: 'KV Cache 迁移需要传输哪些数据' },
+  ))
+  assert.equal(eventRow(optOutRows, 'retrieval_policy').recallBudget, 2000)
 })
 
 await check('hierarchy lane: a summary question reads pages first and still keeps leaf recall', async () => {
@@ -1254,7 +1263,15 @@ await check('preview-hierarchy: the shared builder reads the lane and leaves no 
   assert.equal(preview.payload, true, 'the lane produced a payload')
   assert.equal(preview.grain, 'fact')
   assert.deepEqual(preview.channels, ['recall', 'pages'])
-  assert.equal(preview.recallBudget, 777, 'the profile recall ceiling is reported, not the bundle default')
+  // Read-ahead is on by default, so the fact read doubles the profile ceiling
+  // (777) instead of falling back to the bundle default (2000).
+  assert.equal(preview.recallBudget, 1554, 'the profile recall ceiling is doubled by read-ahead')
+  const { result: pinned } = await withJournal(() => buildPreview({
+    query: 'KV Cache 迁移需要传输哪些数据',
+    cwd: scratch,
+    settings: settingsFor({}, { HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'hierarchy', HINDSIGHT_TUNER_HIERARCHY_READ_AHEAD: 'false' }),
+  }))
+  assert.equal(pinned.recallBudget, 777, 'opting out reports the plain profile ceiling')
   assert.ok(preview.pages >= 1, 'the page section is counted')
   assert.equal(preview.unattached, 1, 'the facts are unattached, so the section is reported')
   assert.ok(preview.bullets >= 1, 'the facts are counted as bullets')
@@ -1277,6 +1294,10 @@ await check('the hierarchy evidence floor ships at the measured 15% knee', async
   // for no extra delivered evidence on the live bank.
   assert.equal(normalizeConfig({}, {}).hierarchyPageLimit, 2, 'hierarchy page limit default')
   assert.equal(normalizeConfig({}, {}).hierarchyStructureDetail, 'slim', 'slim structure default')
+  assert.equal(normalizeConfig({}, {}).hierarchyReadAhead, true, 'read-ahead default')
+  assert.equal(normalizeConfig({}, {}).hierarchyEvidenceNegation, true, 'negation-aware admission default')
+  assert.equal(normalizeConfig({}, { HINDSIGHT_TUNER_HIERARCHY_READ_AHEAD: 'false' }).hierarchyReadAhead, false, 'env can pin read-ahead off')
+  assert.equal(normalizeConfig({}, { HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_NEGATION: 'false' }).hierarchyEvidenceNegation, false, 'env can pin negation off')
   assert.equal(normalizeConfig({}, { HINDSIGHT_TUNER_HIERARCHY_STRUCTURE_DETAIL: 'full' }).hierarchyStructureDetail, 'full', 'env override')
   assert.equal(normalizeConfig({ hierarchyStructureDetail: 'FULL' }, {}).hierarchyStructureDetail, 'full', 'row override is normalised')
   assert.ok(validateHierarchy({ hierarchyStructureDetail: 'verbose' }).issues.some((issue) => issue.field === 'hierarchyStructureDetail'))

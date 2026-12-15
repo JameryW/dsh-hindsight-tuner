@@ -190,7 +190,7 @@ export const CONFIG_REFERENCE = Object.freeze([
   {
     field: 'hierarchyEvidenceNegation',
     group: 'injection',
-    meaning: 'De-rank an evidence line when a negation cue sits within a short window of a matched term, so "the legacy profile is not the deployment profile" does not outrank the real fact. Off by default; a heuristic for near-duplicate distractors, not a parser.',
+    meaning: 'De-rank an evidence line when a negation cue sits within a short window of a matched term, so "the legacy profile is not the deployment profile" does not outrank the real fact. Default on: paired with read-ahead it keeps the light-ceiling needle set at 9/9 and demotes retired/canary near-duplicates; it only re-ranks lines, never drops them.',
   },
   {
     field: 'hierarchyEvidenceRank',
@@ -200,7 +200,7 @@ export const CONFIG_REFERENCE = Object.freeze([
   {
     field: 'hierarchyReadAhead',
     group: 'injection',
-    meaning: 'Under `retrievalPolicy: hierarchy`, let a fact question read up to twice its recall budget (capped at 4,000 tokens) before the compiler chooses what to inject. Opt-in: it costs a larger recall read and does not change the inject ceiling.',
+    meaning: 'Under `retrievalPolicy: hierarchy`, let a fact question read up to twice its recall budget (capped at 4,000 tokens) before the compiler chooses what to inject. Default on: with the floor and slim structure it adds about 25% delivered evidence at the normal/deep ceilings; negation-aware admission covers the light ceiling where read-ahead alone missed one needle task. It costs a larger recall read and does not change the inject ceiling.',
   },
   {
     field: 'verifyReminder',

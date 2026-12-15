@@ -555,6 +555,27 @@ that improves an outcome at the shipped settings. The hierarchy view itself stay
 opt-in; `hierarchyEvidenceFloorPct` remains configurable (0..60) and the floor
 falls back to the whole ceiling rather than emitting an empty payload.
 
+### Read-ahead plus negation-aware admission ship on (v0.203)
+
+Read-ahead (a fact question reads twice its recall budget, capped at 4,000 tokens)
+was previously a null result on needle sets. With the floor, slim structure and
+exact dedupe in place it now adds delivered evidence on the live bank:
+
+| ceiling | evidence lines base → read-ahead+negation | labels | paths | tokens |
+| --- | --- | --- | --- | --- |
+| 800 | 4.7 → 5.5 | 2.3 → 2.3 | 1.5 → 1.3 | 511 → 518 |
+| 1,400 | 9.3 → 11.7 | 2.5 → 2.5 | 3.8 → 3.5 | 1,112 → 1,116 |
+| 2,400 | 16.0 → 20.3 | 2.5 → 2.3 | 5.2 → 4.8 | 2,093 → 2,109 |
+
+The ten-task needle set keeps the picture honest: at 800 tokens read-ahead alone
+delivers 8/9 (one task loses its fact to the larger candidate pool), while
+read-ahead plus negation-aware admission delivers 9/9 — the same as before the
+change. At 1,400 and 2,400 all three configurations deliver 9/9. Retrieval latency
+was not worse in six live questions (276 ms average with read-ahead against
+316 ms without; noise at this sample size). The pressure task passes with the new
+defaults (A3-HL15RN, 25,047 tokens per solved task). Read-ahead costs a larger
+recall read but does not change the inject ceiling; negation only re-ranks lines.
+
 ### Null results on the way to the defaults (v0.201)
 
 Three ideas were implemented or prototyped and measured before being dropped:

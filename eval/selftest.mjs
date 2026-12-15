@@ -2807,6 +2807,13 @@ async function abChecks(repoDir, tempRoot) {
     equal(negationArm.env.HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_NEGATION, 'true', 'A3-EN pins negation-aware admission')
     equal(negationArm.env.HINDSIGHT_TUNER_MAX_INJECT_TOKENS, '800', 'A3-EN runs at the light ceiling')
     equal(negationArm.tunerSettings['raw.hierarchyEvidenceNegation'], true, 'the profile pin matches')
+    const currentArm = resolved.arms.find((entry) => entry.name === 'A3-HL15RN')
+    if (!currentArm) throw new Error('A3-HL15RN is missing from the example arms')
+    equal(currentArm.env.HINDSIGHT_TUNER_HIERARCHY_READ_AHEAD, 'true', 'A3-HL15RN pins read-ahead on')
+    equal(currentArm.env.HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_NEGATION, 'true', 'A3-HL15RN pins negation on')
+    const priorArm = resolved.arms.find((entry) => entry.name === 'A3-HL15')
+    equal(priorArm.env.HINDSIGHT_TUNER_HIERARCHY_READ_AHEAD, 'false', 'A3-HL15 pins read-ahead off')
+    equal(priorArm.env.HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_NEGATION, 'false', 'A3-HL15 pins negation off')
 
     const utilityArm = resolved.arms.find((entry) => entry.name === 'A3-U')
     if (!utilityArm) throw new Error('A3-U is missing from the example arms')

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.203.0
+
+- **Read-ahead and negation-aware admission ship on for the hierarchy view**
+  (`index.js`, `scripts/config-reference.mjs`, `README.md`, `eval/README.md`,
+  `eval/arms.example.json`): six live questions show delivered evidence rising
+  4.7 → 5.5 lines at 800 tokens, 9.3 → 11.7 at 1,400 and 16.0 → 20.3 at 2,400 with
+  labels and paths nearly unchanged. On the ten-task needle set read-ahead alone
+  delivers 8/9 at 800 (the larger pool crowds one fact) and read-ahead plus
+  negation-aware admission restores 9/9; at 1,400 and 2,400 all configurations
+  deliver 9/9. The pressure task passes with the new defaults (A3-HL15RN, 25,047
+  tokens per solved task). New arms `A3-HL15RN` (new defaults) and `A3-HL15` pinned
+  to the v0.202 defaults. The client chip is `v0.203.0`.
+
 ## 0.202.0
 
 - **The eval wrapper disables the agent's MCP servers**

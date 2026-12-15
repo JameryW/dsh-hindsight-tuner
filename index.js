@@ -430,7 +430,11 @@ export function normalizeConfig(input, env = process.env) {
       ? 'legacy'
       : (typeof retrievalPolicyRaw === 'string' ? retrievalPolicyRaw.trim().toLowerCase() : retrievalPolicyRaw),
     unifiedDeadline: unifiedDeadlineRaw === undefined ? true : unifiedDeadlineRaw,
-    hierarchyReadAhead: readAheadRaw === undefined ? false : readAheadRaw,
+    // With the floor and slim structure in place, a doubled fact read adds ~25%
+    // delivered evidence at the normal/deep ceilings on the live bank and stays
+    // 9/9 on the ten-task needle set; negation-aware admission covers the light
+    // ceiling where read-ahead alone missed one task (see eval/README.md).
+    hierarchyReadAhead: readAheadRaw === undefined ? true : readAheadRaw,
     // 15% is the measured knee: it multiplies delivered evidence 2.4-3.3x at the
     // normal/deep ceilings while paths and summaries lose under 10% (see
     // eval/README.md). The hierarchy view is opt-in, so this only shapes turns
@@ -449,7 +453,10 @@ export function normalizeConfig(input, env = process.env) {
     hierarchyEvidenceRank: evidenceRankRaw === undefined
       ? 'overlap'
       : (typeof evidenceRankRaw === 'string' ? evidenceRankRaw.trim().toLowerCase() : evidenceRankRaw),
-    hierarchyEvidenceNegation: evidenceNegationRaw === undefined ? false : evidenceNegationRaw,
+    // Off-by-default no longer: paired with read-ahead it keeps the light ceiling
+    // at 9/9 and demotes retired/canary near-duplicates. It only re-ranks lines,
+    // never drops them.
+    hierarchyEvidenceNegation: evidenceNegationRaw === undefined ? true : evidenceNegationRaw,
     // Consumed by the memory-view / decision-trace workstream (PR-12); the lane
     // only normalizes and validates it here so both features ship one config
     // surface instead of two competing spellings.
