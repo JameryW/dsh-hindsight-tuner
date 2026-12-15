@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.202.0
+
+- **The eval wrapper disables the agent's MCP servers**
+  (`eval/agents/memory-lane.mjs`): default arguments now include
+  `--strict-mcp-config --mcp-config '{"mcpServers":{}}'`. The CLI's own codegraph
+  and playwright servers were wedging headless runs (one sat 17 minutes); a
+  trivial call now returns in 3.4 seconds. A ten-task end-to-end run with the fix
+  was still blocked by the CLI's own latency on needle tasks, so the agent-level
+  ten-task success rate remains unmeasured.
+- **Live delivery updated** (`eval/README.md`): five hierarchy views after the
+  reload deliver 53 of 126 evidence lines (42.1%, avg 1,504 tokens) against 14.2%
+  (avg 1,577 tokens) before it. The client chip is `v0.202.0`.
+
 ## 0.201.0
 
 - **Null results recorded** (`eval/README.md`): near-duplicate evidence

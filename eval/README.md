@@ -387,6 +387,24 @@ That is an exercise, not gate evidence — five tasks, one model family, no
 preregistered statistics — but it is the opposite of a promotion signal, and the
 earlier "−327 tokens" reading must not be quoted.
 
+### The eval wrapper disables the agent's MCP servers (v0.202)
+
+Headless evaluation runs through `claude -p` were wedging: the CLI started its own
+codegraph and playwright MCP servers, and a run could sit for 17 minutes without a
+token. The wrapper's default arguments now include `--strict-mcp-config
+--mcp-config '{"mcpServers":{}}'`; a trivial `claude -p` call then returns in 3.4
+seconds. An evaluation agent needs none of those servers. A ten-task end-to-end
+run with the fix was still blocked by the CLI's own latency on the needle tasks
+(one attempt ran past nine minutes without finishing), so the agent-level
+ten-task success rate remains unmeasured; the offline delivery probe and the
+single-task runs stand.
+
+### Live delivery after the new defaults (v0.200)
+
+Updated after the overnight views: five hierarchy views after the reload deliver
+53 of 126 evidence lines (**42.1%**, avg 1,504 tokens) against 21 of 148 (**14.2%**,
+avg 1,577 tokens) before it.
+
 ### Live delivery after the new defaults (v0.200)
 
 The plugin was reloaded at 13:50 on 2026-12-14, so the journal now holds hierarchy

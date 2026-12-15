@@ -460,6 +460,7 @@ changing the memory backend.
 | 0.199 | the ten-task sweep bounds the compiler's contribution | on 9 recoverable tasks both old and new defaults deliver 9/9 at 800 and 2,400 tokens; the tenth task's profile is not returned by recall at all (0/5 repeats) — a retrieval-side gap. Delivery is saturated; the new defaults' gains are contradiction handling, a 26% smaller read and slimmer structure |
 | 0.200 | live delivery triples and the tenth task turns out to be recall variance | journal after the reload: evidence delivery 14.2% → 40.8% (3 views) at the same ceiling; ten-task re-run: new defaults 9/9 vs old 8/9 at 800 tokens; the tenth task's document exists and recall returns it intermittently — bank-side variance, not a compiler gap |
 | 0.201 | three candidate optimisations measured and dropped | near-duplicate suppression identical with the switch on/off on six questions; distilled recall query no better than the task prompt on ten tasks; document-title fallback rejected because real-bank document ids are UUIDs |
+| 0.202 | the eval wrapper stops the agent's own MCP servers from wedging runs | `--strict-mcp-config` with an empty MCP config; a trivial call returns in 3.4s instead of hanging for 17 minutes. Live delivery after the reload: 5 views, 42.1% (53/126) against 14.2% before |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and

@@ -12,7 +12,9 @@
  *
  * The agent CLI is `HINDSIGHT_EVAL_AGENT_BIN` (default `claude`) plus
  * `HINDSIGHT_EVAL_AGENT_ARGS` (JSON array, default `["-p","--output-format","json",
- * "--permission-mode","acceptEdits"]`). Stdout/stderr are inherited so the
+ * "--permission-mode","acceptEdits","--strict-mcp-config","--mcp-config",
+ * "{\"mcpServers\":{}}"]` so the agent's own MCP servers cannot wedge a run).
+ * Stdout/stderr are inherited so the
  * harness sees the agent's JSON usage exactly as without this wrapper.
  *
  * Everything is local: the lane reads the daemon at the configured loopback URL,
@@ -172,9 +174,15 @@ async function main() {
     ? `## Project memory (injected by the plugin)\n\n${governed.text}\n\n---\n\n`
     : ''
   const bin = process.env.HINDSIGHT_EVAL_AGENT_BIN?.trim() || 'claude'
+  // The agent CLI's own MCP servers (codegraph, playwright, ...) start slowly
+  // and can wedge a headless run for many minutes; an evaluation agent needs none
+  // of them, so the default is an empty MCP config.
   const args = process.env.HINDSIGHT_EVAL_AGENT_ARGS
     ? JSON.parse(process.env.HINDSIGHT_EVAL_AGENT_ARGS)
-    : ['-p', '--output-format', 'json', '--permission-mode', 'acceptEdits']
+    : [
+        '-p', '--output-format', 'json', '--permission-mode', 'acceptEdits',
+        '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
+      ]
   if (!Array.isArray(args) || args.some((part) => typeof part !== 'string')) {
     process.stderr.write('memory-lane wrapper: HINDSIGHT_EVAL_AGENT_ARGS must be a JSON string array\n')
     process.exit(2)
