@@ -175,7 +175,7 @@ check('hierarchy retrieval plans both altitudes and does not override an opt-out
   )
   // Admission knobs: both ship off, and the reserve never empties the payload.
   assert.equal(MAX_EVIDENCE_FLOOR_PCT, 60)
-  assert.deepEqual(EVIDENCE_RANKS, ['overlap', 'idf'])
+  assert.deepEqual(EVIDENCE_RANKS, ['overlap', 'idf', 'semantic'])
   const reservedText = ['## Page (pageId: p1)', '', '路径：Root/Page', '', '证据：迁移需要传输块表。', '', '迁移需要传输块表，正文说明。'].join('\n')
   const full = hierarchyView({ text: reservedText, contextText: '迁移需要传输哪些数据', budget: 300, count: estimateTokens })
   const reserved = hierarchyView({ text: reservedText, contextText: '迁移需要传输哪些数据', budget: 300, count: estimateTokens, evidenceFloorPct: 40 })
@@ -1286,6 +1286,27 @@ check('slim structure trims paths and caps summaries', () => {
   assert.equal((slim.text.match(/^(?:主题|子主题)：/gm) ?? []).length, (full.text.match(/^(?:主题|子主题)：/gm) ?? []).length, 'labels stay')
   assert.equal((slim.text.match(/证据：/g) ?? []).length, (full.text.match(/证据：/g) ?? []).length, 'evidence stays')
   assert.ok(slim.tokens < full.tokens, 'slim is smaller')
+})
+
+check('semantic evidence ranking uses the recall score marker', () => {
+  // The hierarchy recall channel appends the bank's semantic score as ‹s=0.99›.
+  // With no lexical overlap, the semantic rank must pick the higher-scored line
+  // and the marker must not leak into the rendered text.
+  const text = [
+    '## Page (pageId: p1)',
+    '',
+    '路径：Root/Page',
+    '',
+    '证据：first candidate has the lower semantic score ‹s=0.1000›',
+    '',
+    '证据：second candidate has the higher semantic score ‹s=0.9900›',
+  ].join('\n')
+  const view = hierarchyView({ text, contextText: 'candidate', budget: 120, count: estimateTokens, evidenceRank: 'semantic' })
+  assert.ok(view)
+  assert.match(view.text, /second candidate has the higher/)
+  assert.equal(view.text.includes('‹s='), false, 'the score marker is stripped from the rendered text')
+  const byOverlap = hierarchyView({ text, contextText: 'candidate', budget: 120, count: estimateTokens })
+  assert.ok(byOverlap)
 })
 
 check('a hit page passes part of its prior to its paragraphs', () => {

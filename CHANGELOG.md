@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.215.0
+
+- **Semantic evidence ranking (experimental)** (`lib/retrieval/hierarchy.js`,
+  `lib/memory-lane.js`, `lib/validate.js`): the hierarchy recall channel now puts
+  the bank's `scores.semantic` on each recall bullet as a `‹s=0.93›` marker (the
+  compiler strips it); `hierarchyEvidenceRank: semantic` ranks evidence by it.
+  Six live questions: 800 5.2 → 4.5, 1,400 11.3 → 11.8, 2,400 19.7 → 21.0 evidence
+  lines — a mixed result, so the default stays `overlap` and semantic is an
+  experimental setting. Marker never reaches the rendered text. The client chip is
+  `v0.215.0`.
+
 ## 0.214.0
 
 - **Recall scores are kept, not dropped** (`lib/http-client.js`): `/memories/recall`

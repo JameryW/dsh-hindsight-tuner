@@ -705,6 +705,22 @@ was not worse in six live questions (276 ms average with read-ahead against
 defaults (A3-HL15RN, 25,047 tokens per solved task). Read-ahead costs a larger
 recall read but does not change the inject ceiling; negation only re-ranks lines.
 
+### Semantic evidence ranking is a mixed result (v0.215)
+
+With recall scores kept, `hierarchyEvidenceRank: semantic` ranks evidence lines by
+the bank's `scores.semantic` (the score rides the recall bullet as a `‹s=0.93›`
+marker that the compiler strips before rendering). Six live questions:
+
+| ceiling | evidence lines overlap → semantic | labels | paths | tokens |
+| --- | --- | --- | --- | --- |
+| 800 | 5.2 → 4.5 | 2.5 → 2.5 | 1.0 → 1.0 | 517 → 510 |
+| 1,400 | 11.3 → 11.8 | 2.3 → 2.3 | 2.7 → 2.7 | 1,109 → 1,111 |
+| 2,400 | 19.7 → 21.0 | 2.7 → 2.7 | 4.7 → 4.7 | 2,115 → 2,109 |
+
+It gains at the normal/deep ceilings but loses a line at the light ceiling, and a
+semantic ordering is not strictly better for a short budget. The default stays
+`overlap`; `semantic` is an experimental setting.
+
 ### Recall scores are kept, not dropped (v0.214)
 
 Hindsight's recall response carries per-item retrieval scores (`scores.semantic`

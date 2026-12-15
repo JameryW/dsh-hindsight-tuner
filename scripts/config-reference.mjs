@@ -200,7 +200,7 @@ export const CONFIG_REFERENCE = Object.freeze([
   {
     field: 'hierarchyEvidenceRank',
     group: 'injection',
-    meaning: 'How the hierarchy view ranks evidence lines: `overlap` (shipped, length-normalised lexical overlap) or `idf` (query terms weighted by how rare they are in this candidate pool). Off by default.',
+    meaning: 'How the hierarchy view ranks evidence lines: `overlap` (shipped, length-normalised lexical overlap), `idf` (query terms weighted by how rare they are in this candidate pool) or `semantic` (the bank\'s recall score, carried on a stripped marker; experimental: 2400 tokens 19.7 → 21.0 evidence lines but 800 tokens 5.2 → 4.5, so it is not the default).',
   },
   {
     field: 'hierarchyReadAhead',
