@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.218.0
+
+- **Optimization report** (`docs/OPTIMIZATION-REPORT.md`): the whole hierarchy
+  optimization campaign in one place — final defaults for the hierarchy view
+  (evidence floor 15, page limit 2, slim, read-ahead, negation, summary 40),
+  headline measurements (live delivery 14.2% → 42.1%; six-question evidence
+  2.2 → 19.7 lines; needle 8/9 → 9/9), all rejected ideas, and the boundary that
+  remains Hindsight-side. The client chip is `v0.218.0`.
+
 ## 0.217.0
 
 - **Zero-overlap semantic fallback does not pay**: semantic×0.5 for lexical-zero
