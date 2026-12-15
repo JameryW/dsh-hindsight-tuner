@@ -462,6 +462,7 @@ changing the memory backend.
 | 0.201 | three candidate optimisations measured and dropped | near-duplicate suppression identical with the switch on/off on six questions; distilled recall query no better than the task prompt on ten tasks; document-title fallback rejected because real-bank document ids are UUIDs |
 | 0.202 | the eval wrapper stops the agent's own MCP servers from wedging runs | `--strict-mcp-config` with an empty MCP config; a trivial call returns in 3.4s instead of hanging for 17 minutes. Live delivery after the reload: 5 views, 42.1% (53/126) against 14.2% before |
 | 0.203 | read-ahead and negation-aware admission ship on for the hierarchy view | six live questions: delivered evidence 4.7 → 5.5 at 800, 9.3 → 11.7 at 1,400, 16.0 → 20.3 at 2,400 with labels and paths nearly unchanged; ten-task needle set: read-ahead alone 8/9 at 800, read-ahead + negation 9/9; pressure task passes at 25,047 tokens per solved task |
+| 0.204 | a memory-QA spot check adds a view-only arm and finds no regression | three memory-only questions: A3-H (truncation view) and A3-HV (hierarchy view, new arm) both pass 3/3 at ~20.2k tokens per solved task; the questions are too easy to separate the views |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and

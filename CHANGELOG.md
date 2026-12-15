@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.204.0
+
+- **Memory-QA spot check and the `A3-HV` arm** (`eval/README.md`,
+  `eval/arms.example.json`, `eval/selftest.mjs`): three memory-only questions
+  (local venv/packages, extraction LLM gateway, user response-language
+  preference) answered into `answer.md`. `A3-H` (hierarchy retrieval, truncation
+  view) and `A3-HV` (the same payload in the hierarchy view) both passed 3/3 at
+  20,161 and 20,230 tokens per solved task — no regression from the view, but the
+  questions are too easy to separate the two. The client chip is `v0.204.0`.
+
 ## 0.203.0
 
 - **Read-ahead and negation-aware admission ship on for the hierarchy view**

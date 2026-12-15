@@ -555,6 +555,23 @@ that improves an outcome at the shipped settings. The hierarchy view itself stay
 opt-in; `hierarchyEvidenceFloorPct` remains configurable (0..60) and the floor
 falls back to the whole ceiling rather than emitting an empty payload.
 
+### Memory-QA spot check (v0.204)
+
+A small three-question QA set was built to see the view on real questions rather
+than delivery counts. The questions have answers only in project memory (nothing
+in the repo mentions them): the local Python venv and package versions, the LLM
+gateway the daemon uses for extraction, and the user's response-language
+preference. The agent must write a short Chinese answer to `answer.md`; a checker
+accepts it only if the key facts appear.
+
+Arms `A3-H` (hierarchy retrieval, truncation view) and `A3-HV` (the same payload,
+hierarchy view; new arm) both passed **3/3** at 1.00 attempts, at 20,161 and 20,230
+tokens per solved task. The hierarchy view neither helped nor hurt: these three
+questions were easy enough that truncation also kept the answers. The QA set is a
+regression check, not a discriminator; a harder set would need answers that sit
+deep in long pages so truncation drops them while the view's evidence admission
+keeps them.
+
 ### Read-ahead plus negation-aware admission ship on (v0.203)
 
 Read-ahead (a fact question reads twice its recall budget, capped at 4,000 tokens)

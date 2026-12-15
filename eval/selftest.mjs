@@ -2814,6 +2814,10 @@ async function abChecks(repoDir, tempRoot) {
     const priorArm = resolved.arms.find((entry) => entry.name === 'A3-HL15')
     equal(priorArm.env.HINDSIGHT_TUNER_HIERARCHY_READ_AHEAD, 'false', 'A3-HL15 pins read-ahead off')
     equal(priorArm.env.HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_NEGATION, 'false', 'A3-HL15 pins negation off')
+    const hvArm = resolved.arms.find((entry) => entry.name === 'A3-HV')
+    if (!hvArm) throw new Error('A3-HV is missing from the example arms')
+    equal(hvArm.env.HINDSIGHT_TUNER_RETRIEVAL_POLICY, 'hierarchy', 'A3-HV keeps hierarchy retrieval')
+    equal(hvArm.env.HINDSIGHT_TUNER_VIEW_POLICY, 'hierarchy', 'A3-HV pins the hierarchy view')
 
     const utilityArm = resolved.arms.find((entry) => entry.name === 'A3-U')
     if (!utilityArm) throw new Error('A3-U is missing from the example arms')
