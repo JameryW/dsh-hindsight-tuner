@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.219.0
+
+- **A semantic tie-break also lowers the count**: using the recall semantic score
+  only to break equal lexical scores cut six-question evidence (5.2→4.8,
+  11.3→11.0, 19.7→19.2); reverted. With semantic rank, blend, zero-overlap
+  fallback and tie-break all negative, the semantic score is not used in evidence
+  ranking. The client chip is `v0.219.0`.
+
 ## 0.218.0
 
 - **Optimization report** (`docs/OPTIMIZATION-REPORT.md`): the whole hierarchy

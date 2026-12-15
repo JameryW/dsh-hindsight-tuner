@@ -477,6 +477,7 @@ changing the memory backend.
 | 0.216 | a 0.7/0.3 semantic blend looked good on counts but failed delivery | six-question evidence 5.2 / 11.8 / 21.0; ten-task needle at 800 fell 9/9 → 6/9; reverted; delivery probe gains `rank=` |
 | 0.217 | zero-overlap semantic fallback does not pay | semantic×0.5 for lexical-zero lines: needle 9/9 unchanged, six-question evidence 5.2→5.0 / 11.3→10.8 / 19.7→19.0; reverted; semantic score unused in ranking |
 | 0.218 | the optimization report closes the campaign | docs/OPTIMIZATION-REPORT.md: final defaults (floor 15, page 2, slim, read-ahead, negation, summary 40), headline measurements, rejected ideas, and the Hindsight-side boundary |
+| 0.219 | a semantic tie-break also lowers the count | equal-lexical-score tie-break by semantic: six-question evidence 5.2→4.8 / 11.3→11.0 / 19.7→19.2; reverted — semantic ranking now fully closed |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and

@@ -705,6 +705,13 @@ was not worse in six live questions (276 ms average with read-ahead against
 defaults (A3-HL15RN, 25,047 tokens per solved task). Read-ahead costs a larger
 recall read but does not change the inject ceiling; negation only re-ranks lines.
 
+### A semantic tie-break also lowers the count (v0.219)
+
+Using the recall semantic score only to break equal lexical scores lowered the
+six-question evidence counts too (800 5.2 → 4.8, 1,400 11.3 → 11.0, 2,400 19.7 →
+19.2). Reverted. With semantic rank, blend, zero-overlap fallback and now the
+tie-break all negative, the semantic score is not used in evidence ranking.
+
 ### Zero-overlap semantic fallback also does not pay (v0.217)
 
 A milder use of the recall scores — under the default `overlap` rank, give a line
