@@ -705,6 +705,14 @@ was not worse in six live questions (276 ms average with read-ahead against
 defaults (A3-HL15RN, 25,047 tokens per solved task). Read-ahead costs a larger
 recall read but does not change the inject ceiling; negation only re-ranks lines.
 
+### Recall scores are kept, not dropped (v0.214)
+
+Hindsight's recall response carries per-item retrieval scores (`scores.semantic`
+about 0.9, `scores.final` about 1.1, `scores.keyword`). The http-client normalizer
+used to drop them, so every evidence ranking step was lexical only. `recallMemories`
+now keeps `scores` (`final`/`semantic`/`keyword`) on each result — an additive field
+for a semantic evidence-ranking experiment. No ranking behaviour changes yet.
+
 ### Two more ranking ideas measured after the defaults (v0.210)
 
 Re-tested under the current defaults (read-ahead, negation, slim, floor 15) on the

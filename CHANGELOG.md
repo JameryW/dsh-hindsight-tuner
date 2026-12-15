@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.214.0
+
+- **Recall scores are kept, not dropped** (`lib/http-client.js`): `/memories/recall`
+  returns per-item `scores.semantic` (~0.9), `scores.final` and `scores.keyword`;
+  the normalizer used to discard them. They are now kept on each result as an
+  additive field for a semantic evidence-ranking experiment. No ranking behaviour
+  changes yet. The client chip is `v0.214.0`.
+
 ## 0.213.0
 
 - **Retain outbox operation ids become UUIDs** (`lib/retention/outbox.js`,

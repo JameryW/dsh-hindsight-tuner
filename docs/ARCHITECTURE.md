@@ -472,6 +472,7 @@ changing the memory backend.
 | 0.211 | view vs truncation on identical payloads | delivery probe gains `view=`; ten-task needle set 9/9 and bulk 2/2 under both views with identical tokens. A fourth QA question (page overview) has the view listing all four page names offline while truncation keeps one, but at agent level both arms pass 4/4 because the page names also exist in repo docs |
 | 0.212 | a memory-only page question does not separate the views at agent level | `/hindsight retain --global` pitfall: offline the view keeps the evidence and truncation misses it, but a single run's view win did not reproduce — three repeats had both arms 3/3 (A3-T 110,004 vs A3-VH 151,655 tokens/solved); the agent can recover the answer without the injected line |
 | 0.213 | retain outbox operation ids become UUIDs | Hindsight validates `operation_id` as a UUID; the outbox sent `op-<40 hex>` so every session retain dead-lettered 422 (437 since Dec 11, 62 in 24h). `operationIdFor` now returns a deterministic UUID; `wireOperationId` maps stale `op-` ids at dispatch; reliability test pins the format |
+| 0.214 | recall scores are kept, not dropped | the http-client normalizer discarded `scores.semantic` (~0.9)/`final`/`keyword` from `/memories/recall`; now kept on each result for a semantic evidence-ranking experiment |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and
