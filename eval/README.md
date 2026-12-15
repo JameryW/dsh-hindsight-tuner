@@ -555,6 +555,24 @@ that improves an outcome at the shipped settings. The hierarchy view itself stay
 opt-in; `hierarchyEvidenceFloorPct` remains configurable (0..60) and the floor
 falls back to the whole ceiling rather than emitting an empty payload.
 
+### Summary cap is tunable; default stays readable (v0.207)
+
+At the 2,400-token ceiling the token breakdown of a hierarchy view is dominated by
+summaries: of ~2,122 tokens, 1,103 are `摘要：` lines, 115 paths, 120 labels, 88
+evidence and 644 other body lines. Tightening the prose cap (new
+`hierarchySummaryTokens`, 10..80, default 40) trades context for evidence on the
+six live questions:
+
+| cap | evidence at 800 | at 1,400 | at 2,400 |
+| --- | --- | --- | --- |
+| 40 (default) | 5.3 | 11.8 | 19.8 |
+| 25 | 5.3 | 11.8 | 21.0 |
+| 15 | 5.3 | 12.7 | 21.2 |
+
+Labels, paths and summary counts are unchanged at every cap. The gain is real but
+modest and costs context on "why" questions, so 40 remains the default and the cap
+is exposed as a setting for users who want more facts.
+
 ### QA with the shipped defaults and the agent-CLI limit (v0.206)
 
 The memory-QA set was also run with the shipped-defaults arm at the light ceiling

@@ -162,6 +162,7 @@ export const TUNER_ENV_KEYS = Object.freeze({
   hierarchyEvidenceFloorPct: 'HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_FLOOR_PCT',
   hierarchyPageLimit: 'HINDSIGHT_TUNER_HIERARCHY_PAGE_LIMIT',
   hierarchyStructureDetail: 'HINDSIGHT_TUNER_HIERARCHY_STRUCTURE_DETAIL',
+  hierarchySummaryTokens: 'HINDSIGHT_TUNER_HIERARCHY_SUMMARY_TOKENS',
   hierarchyEvidenceRank: 'HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_RANK',
   hierarchyEvidenceNegation: 'HINDSIGHT_TUNER_HIERARCHY_EVIDENCE_NEGATION',
   decisionTrace: 'HINDSIGHT_TUNER_DECISION_TRACE',
@@ -346,6 +347,7 @@ export function normalizeConfig(input, env = process.env) {
   const envEvidenceFloor = envString(env, TUNER_ENV_KEYS.hierarchyEvidenceFloorPct)
   const envHierarchyPageLimit = envString(env, TUNER_ENV_KEYS.hierarchyPageLimit)
   const envStructureDetail = envString(env, TUNER_ENV_KEYS.hierarchyStructureDetail)
+  const envSummaryTokens = envString(env, TUNER_ENV_KEYS.hierarchySummaryTokens)
   const envEvidenceRank = envString(env, TUNER_ENV_KEYS.hierarchyEvidenceRank)
   const envEvidenceNegation = envString(env, TUNER_ENV_KEYS.hierarchyEvidenceNegation)
   const envDecisionTrace = envString(env, TUNER_ENV_KEYS.decisionTrace)
@@ -385,6 +387,7 @@ export function normalizeConfig(input, env = process.env) {
   const evidenceFloorRaw = envEvidenceFloor !== undefined ? envInteger(envEvidenceFloor) : raw.hierarchyEvidenceFloorPct
   const hierarchyPageLimitRaw = envHierarchyPageLimit !== undefined ? envInteger(envHierarchyPageLimit) : raw.hierarchyPageLimit
   const structureDetailRaw = envStructureDetail !== undefined ? envStructureDetail : raw.hierarchyStructureDetail
+  const summaryTokensRaw = envSummaryTokens !== undefined ? envInteger(envSummaryTokens) : raw.hierarchySummaryTokens
   const evidenceRankRaw = envEvidenceRank ?? raw.hierarchyEvidenceRank
   const evidenceNegationRaw = envEvidenceNegation !== undefined ? envBoolean(envEvidenceNegation) : raw.hierarchyEvidenceNegation
   const decisionTraceRaw = envDecisionTrace !== undefined ? envBoolean(envDecisionTrace) : raw.decisionTrace
@@ -450,6 +453,9 @@ export function normalizeConfig(input, env = process.env) {
     hierarchyStructureDetail: structureDetailRaw === undefined
       ? 'slim'
       : (typeof structureDetailRaw === 'string' ? structureDetailRaw.trim().toLowerCase() : structureDetailRaw),
+    // Slim caps each prose summary at this many tokens. 40 keeps readable context;
+    // 25 or 15 add ~1.2-1.4 evidence lines at the deep ceiling (see eval/README.md).
+    hierarchySummaryTokens: summaryTokensRaw === undefined ? 40 : summaryTokensRaw,
     hierarchyEvidenceRank: evidenceRankRaw === undefined
       ? 'overlap'
       : (typeof evidenceRankRaw === 'string' ? evidenceRankRaw.trim().toLowerCase() : evidenceRankRaw),

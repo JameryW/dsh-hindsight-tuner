@@ -1162,7 +1162,7 @@ the next DSH restart; the profile keeps its own copy of the row config.
   browser half, it contributes a **记忆系统** conversation tab, a **记忆系统**
   left-sidebar overview, and a matching right-sidebar panel. All three fill
   their pane instead of sitting in a centered column, and each header shows a
-  `v0.206.0` client chip on a one-line page heading. The activity heatmap stays 26px wide and grows down to meet the composition cards, and the page uses the same inset as `dsh-context` (7px dark, 9px light) plus 10px 12px card padding. The left overview
+  `v0.207.0` client chip on a one-line page heading. The activity heatmap stays 26px wide and grows down to meet the composition cards, and the page uses the same inset as `dsh-context` (7px dark, 9px light) plus 10px 12px card padding. The left overview
   follows the **Context Insights** page design of `dsh-context`: a `MEMORY
   INSIGHTS` header with full panel width, a short reading of the busiest
   day (click it to filter sessions to that day), the main failure group, and
@@ -1307,6 +1307,7 @@ node scripts/check-config-docs.mjs --write    # regenerate this table
 | `unifiedDeadline` | `true` | `true` | Share one absolute deadline across every turn-time read (page search/tree/read, recall fallback, daemon wake, reflection) so the per-mode ceilings cannot accumulate; `false` restores the pre-0.24 per-request timeouts. |
 | `hierarchyPageLimit` | `2` | — | How many pages the hierarchy retrieval policy reads per turn (1..10, default 2). The live bank carries the answer in two pages; five cost 26% more payload for no extra delivered evidence. Only the hierarchy branch uses this; the legacy pages mode keeps `pageSearchLimit`. |
 | `hierarchyStructureDetail` | `slim` | — | `slim` (default) keeps the theme labels and ancestor paths but caps each leaf summary at one ~40-token line, so the freed budget goes to evidence; `full` renders the whole prose. On the live bank slim raises delivered evidence from 2 to 15 lines at 2,400 tokens with labels and paths intact. |
+| `hierarchySummaryTokens` | `40` | — | Token cap for each prose summary in slim mode (10..80, default 40). On the live bank 25 or 15 add about 1.2-1.4 evidence lines at the 2,400-token ceiling at the cost of shorter summaries; the default keeps readable context. |
 | `hierarchyEvidenceFloorPct` | `15` | — | Reserve this share (0..60%) of the hierarchy view ceiling for evidence lines before the tree competes for the rest. Default 15%: the measured knee where delivered evidence multiplies 2.4-3.3x at the normal/deep ceilings while paths and summaries lose under 10%. A reserve never empties the payload because the selection falls back to the whole ceiling. |
 | `hierarchyEvidenceNegation` | `true` | — | De-rank an evidence line when a negation cue sits within a short window of a matched term, so "the legacy profile is not the deployment profile" does not outrank the real fact. Default on: paired with read-ahead it keeps the light-ceiling needle set at 9/9 and demotes retired/canary near-duplicates; it only re-ranks lines, never drops them. |
 | `hierarchyEvidenceRank` | `overlap` | — | How the hierarchy view ranks evidence lines: `overlap` (shipped, length-normalised lexical overlap) or `idf` (query terms weighted by how rare they are in this candidate pool). Off by default. |

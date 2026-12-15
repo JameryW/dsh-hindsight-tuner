@@ -183,6 +183,11 @@ export const CONFIG_REFERENCE = Object.freeze([
     meaning: '`slim` (default) keeps the theme labels and ancestor paths but caps each leaf summary at one ~40-token line, so the freed budget goes to evidence; `full` renders the whole prose. On the live bank slim raises delivered evidence from 2 to 15 lines at 2,400 tokens with labels and paths intact.',
   },
   {
+    field: 'hierarchySummaryTokens',
+    group: 'injection',
+    meaning: 'Token cap for each prose summary in slim mode (10..80, default 40). On the live bank 25 or 15 add about 1.2-1.4 evidence lines at the 2,400-token ceiling at the cost of shorter summaries; the default keeps readable context.',
+  },
+  {
     field: 'hierarchyEvidenceFloorPct',
     group: 'injection',
     meaning: 'Reserve this share (0..60%) of the hierarchy view ceiling for evidence lines before the tree competes for the rest. Default 15%: the measured knee where delivered evidence multiplies 2.4-3.3x at the normal/deep ceilings while paths and summaries lose under 10%. A reserve never empties the payload because the selection falls back to the whole ceiling.',

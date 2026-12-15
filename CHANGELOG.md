@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.207.0
+
+- **The summary token cap becomes a setting** (`lib/retrieval/hierarchy.js`,
+  `lib/governor.js`, `index.js`, `lib/validate.js`, `scripts/config-reference.mjs`):
+  `hierarchySummaryTokens` (10..80, default 40) caps each prose summary in slim
+  mode. At the 2,400-token ceiling summaries are about half of the payload
+  (1,103 of ~2,122 tokens); caps of 25 or 15 add 1.2–1.4 delivered evidence lines
+  at 2,400 and 0.9 at 1,400 with labels and paths unchanged. The default stays 40
+  because shorter summaries cost context on "why" questions. The client chip is
+  `v0.207.0`.
+
 ## 0.206.0
 
 - **QA with the shipped defaults and the agent-CLI limit** (`eval/README.md`): the

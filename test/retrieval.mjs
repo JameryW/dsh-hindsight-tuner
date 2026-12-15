@@ -1294,6 +1294,11 @@ await check('the hierarchy evidence floor ships at the measured 15% knee', async
   // for no extra delivered evidence on the live bank.
   assert.equal(normalizeConfig({}, {}).hierarchyPageLimit, 2, 'hierarchy page limit default')
   assert.equal(normalizeConfig({}, {}).hierarchyStructureDetail, 'slim', 'slim structure default')
+  assert.equal(normalizeConfig({}, {}).hierarchySummaryTokens, 40, 'summary token cap default')
+  assert.equal(normalizeConfig({}, { HINDSIGHT_TUNER_HIERARCHY_SUMMARY_TOKENS: '25' }).hierarchySummaryTokens, 25, 'env override')
+  assert.equal(normalizeConfig({ hierarchySummaryTokens: 15 }, {}).hierarchySummaryTokens, 15, 'row override')
+  assert.ok(validateHierarchy({ hierarchySummaryTokens: 9 }).issues.some((issue) => issue.field === 'hierarchySummaryTokens'))
+  assert.ok(validateHierarchy({ hierarchySummaryTokens: 81 }).issues.some((issue) => issue.field === 'hierarchySummaryTokens'))
   assert.equal(normalizeConfig({}, {}).hierarchyReadAhead, true, 'read-ahead default')
   assert.equal(normalizeConfig({}, {}).hierarchyEvidenceNegation, true, 'negation-aware admission default')
   assert.equal(normalizeConfig({}, { HINDSIGHT_TUNER_HIERARCHY_READ_AHEAD: 'false' }).hierarchyReadAhead, false, 'env can pin read-ahead off')

@@ -1246,6 +1246,11 @@ check('slim structure trims paths and caps summaries', () => {
   assert.ok(estimateTokens(cappedZh) <= 41, 'a Chinese summary stays near the cap')
   assert.match(cappedZh, /…$/)
   assert.equal(slimBody('短句。', estimateTokens), '短句。', 'a short line is untouched')
+  // The cap is tunable: a 15-token cap cuts prose that a 40-token cap keeps.
+  const wide = slimBody(longEn, estimateTokens, 40)
+  const narrow = slimBody(longEn, estimateTokens, 15)
+  assert.ok(estimateTokens(narrow) <= 16, 'a narrower cap is honoured')
+  assert.ok(narrow.length < wide.length, 'narrow is shorter than wide')
   // Slim drops child paths (ancestor paths orient, child paths repeat the label)
   // and keeps the same labels and evidence.
   const text = [
