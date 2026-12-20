@@ -22,7 +22,7 @@
  * that — check the daemon profile's `HINDSIGHT_API_LLM_*` settings first.
  */
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
-import { basename, dirname, join, relative, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { listPages, readPage, requestHindsight, retainMemories } from '../lib/http-client.js'
 import { resolveRuntimeTarget } from '../lib/memory-lane.js'
@@ -54,7 +54,7 @@ export function collectFixtureFiles(root) {
       if (files.length >= MAX_FILES) return
       if (name === MEMORY_FILE || name === PAGE_FILE) continue
       if (!ALLOWED.test(name) || stat.size > MAX_FILE_BYTES) continue
-      files.push({ path: full, relative: relative(root, full), content: readFileSync(full, 'utf8') })
+    files.push({ path: full, relative: relative(root, full).split(sep).join('/'), content: readFileSync(full, 'utf8') })
     }
   }
   walk(root)

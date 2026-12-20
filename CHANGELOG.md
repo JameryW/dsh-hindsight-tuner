@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.223.0
+
+- **Continuation prompts recall the task they continue** (`lib/governor.js`): a
+  bare `继续`, `continue`, `好的` or similar continuation/acknowledgement now
+  carries the most recent substantive user prompts from the session log into
+  the retrieval query and view context. Ordinary prompts stay batch-only, a
+  topic-bearing prompt such as `继续优化层级索引效果` keeps its own query, and a
+  tool-continuation step without a user message stays empty. This stops bare
+  continuations from searching Hindsight for the literal word "继续" and
+  injecting generic pages. Regression: `test/continuation-query.mjs`. The
+  client chip is `v0.223.0`.
+- **Fix: fixture relative paths use POSIX separators** (`eval/seed-fixtures.mjs`):
+  Windows now reports `src/index.js` (not `src\index.js`) in fixture prompts,
+  document ids and contexts, matching the cross-platform test and the seed
+  metadata contract.
+
 ## 0.222.0
 
 - **Fix: score markers only ride the hierarchy view** (`lib/memory-lane.js`): a
