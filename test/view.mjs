@@ -155,6 +155,18 @@ check('evidenceHints still accepts explicit page forms', () => {
   assert.deepEqual(evidenceHints('page #12'), ['page 12'])
 })
 
+check('evidenceHints ignores template page placeholders', () => {
+  assert.deepEqual(
+    evidenceHints('None of the supporting memories carries a `[[page:<id>]]` link.'),
+    [],
+    'angle-bracket placeholder is not a page anchor',
+  )
+  assert.deepEqual(evidenceHints('see [[page:{{id}}]] for detail'), [], 'mustache placeholder is not a page anchor')
+  assert.deepEqual(evidenceHints('page=...'), [], 'ellipsis placeholder is not a page anchor')
+  assert.deepEqual(evidenceHints('see [[page:kp-e468e79c443f4ec9aede9629fd2a36e9]]'), ['page kp-e468e79c443f4ec9aede9629fd2a36e9'], 'a real wikilink is still a page anchor')
+  assert.deepEqual(evidenceHints('page: kp-1a976de9 and `[[page:<id>]]`'), ['page kp-1a976de9'], 'the real id survives beside a placeholder')
+})
+
 check('evidence-anchored blocks receive the +0.15 bonus and render Sources', () => {
   assert.equal(EVIDENCE_BONUS, 0.15)
   const context = 'Fix lib/tokens.js trimToBudget boundary'

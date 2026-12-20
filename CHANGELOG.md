@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.224.0
+
+- **Fix: template page placeholders are not evidence sources** (`lib/view.js`):
+  a generated page containing a placeholder such as `[[page:<id>]]` (or
+  `[[page:{{id}}]]` / `page=...`) no longer yields a `page <id>` source hint or
+  `Sources:` entry. Real wikilinks and explicit page ids still render as
+  anchors; real ids beside a placeholder survive. Regression:
+  `test/view.mjs`. The client chip is `v0.224.0`.
+
 ## 0.223.0
 
 - **Continuation prompts recall the task they continue** (`lib/governor.js`): a
