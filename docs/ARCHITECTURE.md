@@ -483,6 +483,7 @@ changing the memory backend.
 | 0.222 | score markers only ride the hierarchy view | a hierarchy retrieval with an explicit budgeted/utility view still got the ‹s=0.93› marker, which those views do not strip; withScores is gated on the resolved view; test pins both sides |
 | 0.223 | bare continuation prompts recall the task they continue | a continuation/ack reuses prior substantive user prompts from the session log for the retrieval query and view context; ordinary and topic-bearing prompts stay batch-only; tool-continuation steps stay empty; no ranking or model change |
 | 0.224 | template page placeholders are not evidence sources | `[[page:<id>]]`, `{{id}}` and `...` placeholders never earn a page source hint or `Sources:` entry; real wikilinks/page ids still do; no ranking change |
+| 0.225 | compound generic continuations carry the prior task | `继续优化和提升`, `继续优化提升`, `继续修复并测试` and similar chained asks reuse prior substantive prompts for query, view context and grain; a prompt with its own topic (`继续优化和提升层级索引效果`) still keeps its query; no ranking or model change |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and

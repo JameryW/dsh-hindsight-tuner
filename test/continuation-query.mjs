@@ -32,6 +32,13 @@ for (const text of [
   '继续',
   '继续吧',
   '继续优化',
+  '继续优化和提升',
+  '继续优化提升',
+  '继续优化、提升',
+  '继续改进和优化',
+  '请继续优化和完善一下',
+  '继续修复并测试',
+  'continue fix and test',
   '请继续',
   '继续分析',
   '继续优化一下',
@@ -50,6 +57,8 @@ for (const text of [
   '',
   '分析层级索引效果',
   '继续优化层级索引效果',
+  '继续优化和提升层级索引效果',
+  '继续修复并测试登录流程',
   '继续分析 legacy 的 token 用量',
   '继续优化 Hindsight 的层级检索并跑回归',
   '需要，然后做全面优化',
@@ -100,6 +109,11 @@ assert.deepEqual(twoPrior.prior, ['Fix the budget accounting', '分析层级索�
 const ack = resolveTurnQuery([human('好的')], sessionOf([userEvent(1, 'Fix the budget accounting')]))
 assert.equal(ack.continuation, true, 'an acknowledgement is enriched')
 assert.equal(ack.queryText, 'Fix the budget accounting\n好的')
+
+const compound = resolveTurnQuery([human('继续优化和提升')], sessionOf([userEvent(1, '分析层级索引效果')]))
+assert.equal(compound.continuation, true, 'a compound generic improvement prompt is enriched')
+assert.deepEqual(compound.prior, ['分析层级索引效果'], 'the compound prompt carries the prior task, not the literal words')
+assert.equal(compound.queryText, '分析层级索引效果\n继续优化和提升')
 
 const ordinary = resolveTurnQuery([human('分析层级索引效果')], sessionOf([userEvent(1, 'Fix the budget accounting')]))
 assert.equal(ordinary.continuation, false, 'an ordinary prompt is not enriched')

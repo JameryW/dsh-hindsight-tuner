@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.225.0
+
+- **Compound generic continuations carry the prior task** (`lib/governor.js`):
+  prompts that keep asking to improve without naming a topic — `继续优化和提升`,
+  `继续优化提升`, `继续改进和优化`, `继续修复并测试`, `continue fix and test` —
+  are now recognized as bare continuations and reuse the substantive prior
+  prompts for the recall query, view context and grain. The anchored matcher
+  still rejects a prompt that adds its own topic
+  (`继续优化和提升层级索引效果`). Regression: `test/continuation-query.mjs`.
+  The client chip is `v0.225.0`.
+
 ## 0.224.0
 
 - **Fix: template page placeholders are not evidence sources** (`lib/view.js`):

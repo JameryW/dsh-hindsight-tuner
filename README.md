@@ -94,13 +94,15 @@ is installed and enabled (`memoryLane: auto`, design rationale and evidence gate
    message never matches, so every turn is re-trimmed to the same ceiling instead
    of letting a full-size payload through on the next turn.
 
-   A bare continuation prompt (`继续`, `continue`, `好的`, …) carries no topic
-   of its own. The governor then builds the retrieval query and the view
-   context from the most recent substantive user prompts in the session log, so
-   a continuation recalls the task being continued instead of searching for the
-   literal word "继续". Ordinary prompts stay batch-only, a prompt that names
-   its own topic (for example `继续优化层级索引效果`) keeps its own query, and a
-   tool-continuation step with no user message still reads as an empty prompt.
+   A bare continuation prompt (`继续`, `continue`, `好的`, …, including chained
+   generic asks such as `继续优化和提升`, `继续改进和优化` or `continue fix and
+   test`) carries no topic of its own. The governor then builds the retrieval
+   query and the view context from the most recent substantive user prompts in
+   the session log, so a continuation recalls the task being continued instead
+   of searching for the literal word "继续". Ordinary prompts stay batch-only, a
+   prompt that names its own topic (for example `继续优化层级索引效果` or
+   `继续优化和提升层级索引效果`) keeps its own query, and a tool-continuation
+   step with no user message still reads as an empty prompt.
 
    By default a turn may spend the whole cap. `budgetPolicy: adaptive` instead
    picks a ceiling per turn from `budgetTiers` (light/normal/deep; schema
@@ -1170,7 +1172,7 @@ the next DSH restart; the profile keeps its own copy of the row config.
   browser half, it contributes a **记忆系统** conversation tab, a **记忆系统**
   left-sidebar overview, and a matching right-sidebar panel. All three fill
   their pane instead of sitting in a centered column, and each header shows a
-  `v0.224.0` client chip on a one-line page heading. The activity heatmap stays 26px wide and grows down to meet the composition cards, and the page uses the same inset as `dsh-context` (7px dark, 9px light) plus 10px 12px card padding. The left overview
+  `v0.225.0` client chip on a one-line page heading. The activity heatmap stays 26px wide and grows down to meet the composition cards, and the page uses the same inset as `dsh-context` (7px dark, 9px light) plus 10px 12px card padding. The left overview
   follows the **Context Insights** page design of `dsh-context`: a `MEMORY
   INSIGHTS` header with full panel width, a short reading of the busiest
   day (click it to filter sessions to that day), the main failure group, and
