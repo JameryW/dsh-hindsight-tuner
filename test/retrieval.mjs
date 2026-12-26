@@ -1398,7 +1398,12 @@ await check('the hierarchy evidence floor ships at the measured 15% knee', async
 })
 
 await check('preview-hierarchy: arguments and rendering are pinned', async () => {
-  const { parseArgs } = await import('../scripts/preview-hierarchy.mjs')
+  const {
+    parseArgs,
+    parseProfileTunerConfigText,
+    previewSettings,
+    resolvePreviewProfilePath,
+  } = await import('../scripts/preview-hierarchy.mjs')
   const { formatPreview, resolveBudget, PREVIEW_VERSION } = await import('../lib/retrieval/preview.js')
   const { planHierarchyRetrieval } = await import('../lib/retrieval/hierarchy.js')
   assert.equal(PREVIEW_VERSION, 'dsh-hindsight-tuner/hierarchy-preview@1')
@@ -1407,6 +1412,7 @@ await check('preview-hierarchy: arguments and rendering are pinned', async () =>
   assert.equal(parseArgs(['--query', 'q', '--budget', '800']).budget, 800)
   assert.equal(parseArgs(['--query=q', '--json']).json, true, 'equals form')
   assert.equal(parseArgs(['--query=q', '--cwd=/tmp']).cwd, '/tmp')
+  assert.equal(parseArgs(['--query', 'q', '--profile-config', '/tmp/p.yml']).profileConfig, '/tmp/p.yml')
   assert.equal(parseArgs([]).query, '')
   assert.equal(parseArgs(['-h']).help, true)
   assert.throws(() => parseArgs(['--bogus']), /unknown argument/, 'unknown flag')
@@ -1415,6 +1421,48 @@ await check('preview-hierarchy: arguments and rendering are pinned', async () =>
   // The grain is classified from the question, so a flag cannot disagree with
   // the payload the lane actually read.
   assert.throws(() => parseArgs(['--query', 'q', '--grain', 'relation']), /unknown argument/)
+
+  const profilePatch = [
+    '- id: other-plugin',
+    '  config:',
+    '    maxInjectTokens: 9999',
+    '- id: hindsight-tuner',
+    '  config:',
+    '    maxInjectTokens: 2400',
+    '    budgetPolicy: adaptive',
+    '    budgetTiers:',
+    '      light: 800',
+    '      normal: 1400',
+    '      deep: 2400',
+    '    viewPolicy: hierarchy',
+    '    verifyReminder: true',
+    '  disabled: false',
+    '- id: next-plugin',
+    '  config: 123',
+  ].join('\n')
+  const row = parseProfileTunerConfigText(profilePatch)
+  assert.equal(row.maxInjectTokens, 2400, 'the hindsight-tuner row wins over unrelated rows')
+  assert.equal(row.budgetTiers.deep, 2400)
+  assert.equal(row.disabled, undefined, 'row control keys stay out of the plugin config')
+  assert.equal(parseProfileTunerConfigText('- id: other\n  config:\n    maxInjectTokens: 1'), null)
+  assert.equal(parseProfileTunerConfigText('not: [valid'), null, 'unparseable YAML falls back to defaults')
+  const fromRow = previewSettings({ profileConfig: row, env: {} })
+  assert.equal(fromRow.maxInjectTokens, 2400, 'preview uses the profile row budget')
+  assert.equal(fromRow.retrievalPolicy, 'hierarchy', 'preview still forces the hierarchy policy')
+  assert.equal(fromRow.viewPolicy, 'hierarchy')
+  assert.equal(
+    previewSettings({ profileConfig: { ...row, viewPolicy: 'budgeted' }, env: {} }).viewPolicy,
+    'budgeted',
+    'other profile knobs are respected',
+  )
+  assert.equal(
+    resolvePreviewProfilePath({ DSH_PROFILE_DIR: join(scratch, 'profile') }),
+    join(scratch, 'profile', 'cordis.patch.yml'),
+  )
+  assert.equal(
+    resolvePreviewProfilePath({ DSH_HOME: scratch, DSH_PROFILE: 'desktop' }),
+    join(scratch, 'profiles', 'desktop', 'cordis.patch.yml'),
+  )
 
   // The preview must show the ceiling a first turn gets, not a constant.
   assert.deepEqual(

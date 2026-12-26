@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.228.0
+
+- **Standalone preview reads the active profile row**
+  (`scripts/preview-hierarchy.mjs`): the CLI used schema/env defaults, so a live
+  profile with `maxInjectTokens: 2400`, adaptive tiers and slim structure was
+  previewed as budget 3000/full. It now locates `cordis.patch.yml` from
+  `$DSH_PROFILE_DIR` or `$DSH_HOME/profiles/$DSH_PROFILE`, parses only the
+  `hindsight-tuner` top-level row (unrelated rows cannot break it), accepts
+  `--profile-config <path>`, and reports `settingsSource` in `--json`. Missing
+  profile/row falls back to defaults; environment overrides still win and
+  hierarchy remains forced.
+- **Slim excerpts snap to English word boundaries**
+  (`lib/retrieval/hierarchy.js`): the query-term excerpt started/ended at fixed
+  character budgets with only a whitespace trim, producing mid-word fragments
+  such as `…pback-only`. It now backtracks or advances to the nearest whole
+  word (never past the matched term) on both edges. Regression:
+  `test/hierarchy-view.mjs`.
+- **Direct hit pages are distinguishable from inherited hits**
+  (`lib/retrieval/hierarchy.js`, `lib/governor.js`): `inject_view` now records
+  `directHits` beside `hits`; descendants that inherited the search prior no
+  longer read as additional embedding-ranked pages. `evidence.candidates` is
+  kept from 0.227.0. Regression: `test/hierarchy-view.mjs`. The client chip is
+  `v0.228.0`.
+
 ## 0.227.0
 
 - **Delta turns use the cumulative seen baseline** (`lib/governor.js`): after a

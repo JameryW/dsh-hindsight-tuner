@@ -348,7 +348,9 @@ across the whole compiled payload, including lines on pages that never made the
 kept tree, so delivery can be read as `kept + rescued` out of `candidates`.
 `hits` counts the kept sections that carry the bank search
 prior, so a tree held up by the server's embedding index is not mistaken for
-one held up by lexical overlap. The fusion count is taken before this trim, so
+one held up by lexical overlap; `directHits` counts only the owning hit pages
+(descendants inherit the prior and are not server hits themselves). The fusion
+count is taken before this trim, so
 without those numbers a reader cannot tell "attached" from "delivered".
 
 The Pages budget is reported separately from the Recall budget, because they are
@@ -1188,7 +1190,7 @@ the next DSH restart; the profile keeps its own copy of the row config.
   browser half, it contributes a **记忆系统** conversation tab, a **记忆系统**
   left-sidebar overview, and a matching right-sidebar panel. All three fill
   their pane instead of sitting in a centered column, and each header shows a
-  `v0.227.0` client chip on a one-line page heading. The activity heatmap stays 26px wide and grows down to meet the composition cards, and the page uses the same inset as `dsh-context` (7px dark, 9px light) plus 10px 12px card padding. The left overview
+  `v0.228.0` client chip on a one-line page heading. The activity heatmap stays 26px wide and grows down to meet the composition cards, and the page uses the same inset as `dsh-context` (7px dark, 9px light) plus 10px 12px card padding. The left overview
   follows the **Context Insights** page design of `dsh-context`: a `MEMORY
   INSIGHTS` header with full panel width, a short reading of the busiest
   day (click it to filter sessions to that day), the main failure group, and
@@ -1571,7 +1573,12 @@ npm run preview -- --query "…"                 # the same, through an npm scri
 question. It asks the real lane for the payload with the hierarchy policy forced
 and the journal muted, so global preferences, the deadline handling and the
 fusion are the code a turn runs; the grain is the one the policy classifies from
-the question, not a flag. It writes no profile and no journal row, changes no default, and
+the question, not a flag. The standalone CLI reads the `hindsight-tuner` row from
+the active profile's `cordis.patch.yml` (`$DSH_PROFILE_DIR`, or
+`$DSH_HOME/profiles/$DSH_PROFILE`; override with `--profile-config <path>`) so
+its ceiling, tiers, view detail and prompt knobs match the plugin row; missing
+profile or row falls back to schema/env defaults. It writes no profile and no
+journal row, changes no default, and
 refuses a non-loopback API URL — so it is safe to run against the live bank:
 
 ```sh

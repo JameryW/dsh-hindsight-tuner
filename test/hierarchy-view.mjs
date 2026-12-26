@@ -879,6 +879,7 @@ check('a page the bank returned survives a question that shares no word with it'
   assert.equal(view.text.includes('命中：是'), false, 'the marker never reaches the model')
   assert.equal(view.text.includes('tomatoes'), false)
   assert.equal(view.hits, 2, 'the hit page heading and its block carry the bank prior')
+  assert.equal(view.directHits, 1, 'only the owning page is a direct server hit')
   const withoutMarker = hierarchyView({
     text: text.replace('命中：是\n\n', ''),
     contextText: '父页衰减是怎么算的',
@@ -1296,6 +1297,11 @@ check('slim structure trims paths and caps summaries', () => {
   const aimed = slimBody(late, estimateTokens, 40, ['refresh_after_consolidation'])
   assert.match(aimed, /refresh_after_consolidation=false/, 'the matched sentence is kept')
   assert.equal(aimed.startsWith('This paragraph opens'), false, 'the unrelated opening is skipped')
+  const midWord = 'This section keeps the fallback-only route for very old deployments, and the important detail appears at the very end with timeoutMs=4000 and retries=3.'
+  const snapped = slimBody(midWord, estimateTokens, 20, ['timeoutms=4000'])
+  assert.match(snapped, /^…appears at the very end/, 'a query excerpt starts at a word boundary, not inside "appears"')
+  assert.equal(snapped.startsWith('…rs at the very end'), false, 'no mid-word prefix fragment')
+  assert.match(snapped, /timeoutMs=4000/, 'the matched value survives')
   // Lists likewise keep the bullet the question touches, even when it is last.
   const list = Array.from({ length: 24 }, (_, index) => `- bullet number ${index} with enough filler words to cost tokens in the list budget`).join('\n')
   const withAnswer = list.replace('- bullet number 18 with enough filler words to cost tokens in the list budget', '- bullet number 18 mentions needle-value in the middle of the list')
