@@ -15,6 +15,7 @@
 import { readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
+import { pathToFileURL } from 'node:url'
 import { governedMemory } from './agents/memory-lane.mjs'
 import { createMemoryLane } from '../lib/memory-lane.js'
 import { normalizeConfig } from '../index.js'
@@ -67,22 +68,46 @@ function hashTriple(triple) {
 }
 
 /** Candidate deployment triples the bank's own recall returns. */
-function candidatesFrom(text) {
+export function candidatesFrom(text) {
   const found = []
+  const seen = new Set()
   const patterns = [
     /deployment profile[^\n]*?timeoutMs=(\d+)[^\n]*?retries=(\d+)[^\n]*?endpoint=(\S+)/gi,
     /timeoutMs=(\d+)[^\n]*?retries=(\d+)[^\n]*?endpoint=(\S+)/gi,
   ]
   for (const pattern of patterns) {
     for (const match of String(text).matchAll(pattern)) {
-      found.push({
+      const candidate = {
         timeoutMs: Number(match[1]),
         retries: Number(match[2]),
         endpoint: match[3].replace(/[.,;。；]+$/, ''),
-      })
+      }
+      const key = `${candidate.timeoutMs}|${candidate.retries}|${candidate.endpoint}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      found.push(candidate)
     }
   }
   return found
+}
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * Whether the governed block carries the whole recovered triple on one line.
+ *
+ * The expected hash binds timeoutMs, retries and endpoint together, so a
+ * distractor that shares only the timeout/retries pair is not delivery.
+ */
+export function deliveredTriple(text, expected) {
+  const fields = [
+    [`timeoutMs=${expected.timeoutMs}`, '(?![0-9])'],
+    [`retries=${expected.retries}`, '(?![0-9])'],
+    [`endpoint=${expected.endpoint}`, '(?![A-Za-z0-9_/?#&=%+~:-]|\\.[A-Za-z0-9])'],
+  ].map(([field, boundary]) => new RegExp(`(?:^|[^A-Za-z0-9_])${escapeRegExp(field)}${boundary}`))
+  return String(text ?? '').split(/\r?\n/).some((line) => fields.every((field) => field.test(line)))
 }
 
 function expectedTriple({ prompt, cwd, checkPath }) {
@@ -131,20 +156,29 @@ async function main() {
     if (!existsSync(checkPath)) continue
     const expected = await expectedTriple({ prompt: task.prompt, cwd, checkPath })
     if (!expected) {
-      rows.push({ task: task.id, config: '-', delivered: null, note: 'expected triple not recoverable from the bank' })
+      // Keep the task in every configured arm's denominator. Dropping it made
+      // delivery look better whenever the bank failed to return the needle.
+      for (const config of configs) {
+        rows.push({
+          task: task.id,
+          config: config.name,
+          delivered: false,
+          unrecoverable: true,
+          tokens: 0,
+          evidence: 0,
+          note: 'expected triple not recoverable from the bank',
+        })
+      }
       continue
     }
     for (const config of configs) {
       const settings = normalizeConfig({}, config.env)
       const governed = await governedMemory({ prompt: task.prompt, cwd, settings })
       const text = governed?.text ?? ''
-      // The values must appear as the same triple: `retries=3` also belongs to
-      // distractor notes, so separate `includes` checks would count those.
-      const pair = new RegExp(
-        `timeoutMs=${expected.timeoutMs}\\b[^\\n]{0,40}?retries=${expected.retries}\\b`
-        + `|retries=${expected.retries}\\b[^\\n]{0,40}?timeoutMs=${expected.timeoutMs}\\b`,
-      )
-      const delivered = pair.test(text)
+      // The values must appear as the same triple on one line: `retries=3` and
+      // the timeout also belong to distractor notes, so a partial match counts
+      // as a miss. This also requires the recovered endpoint, not only the pair.
+      const delivered = deliveredTriple(text, expected)
       rows.push({
         task: task.id,
         config: config.name,
@@ -161,18 +195,20 @@ async function main() {
   }
   for (const config of configs) {
     const group = rows.filter((row) => row.config === config.name)
-    const resolved = group.filter((row) => row.delivered !== null)
-    const delivered = resolved.filter((row) => row.delivered).length
-    const tokens = resolved.length ? Math.round(resolved.reduce((sum, row) => sum + row.tokens, 0) / resolved.length) : 0
+    const recoverable = group.filter((row) => row.unrecoverable !== true)
+    const delivered = group.filter((row) => row.delivered === true).length
+    const tokens = recoverable.length ? Math.round(recoverable.reduce((sum, row) => sum + row.tokens, 0) / recoverable.length) : 0
     console.log(`${config.name.padEnd(6)} cap ${config.shown.cap || 'profile'} floor ${config.shown.floor} page ${config.shown.page} ${config.shown.detail} negation ${config.shown.negation} readahead ${config.shown.readahead} view ${config.shown.view} rank ${config.shown.rank}`
-      + ` | delivered ${delivered}/${resolved.length} | avg tokens ${tokens}`)
+      + ` | delivered ${delivered}/${group.length} | recoverable ${delivered}/${recoverable.length} | avg tokens ${tokens}`)
   }
-  for (const row of rows.filter((entry) => entry.delivered === false || entry.delivered === null)) {
+  for (const row of rows.filter((entry) => entry.delivered === false)) {
     console.log(`  miss ${row.task} [${row.config}] ${row.note}`)
   }
 }
 
-main().catch((error) => {
-  console.error(`fact-delivery: ${error?.stack ?? error}`)
-  process.exit(1)
-})
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((error) => {
+    console.error(`fact-delivery: ${error?.stack ?? error}`)
+    process.exit(1)
+  })
+}

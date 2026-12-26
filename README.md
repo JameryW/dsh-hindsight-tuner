@@ -167,7 +167,11 @@ is installed and enabled (`memoryLane: auto`, design rationale and evidence gate
    stores only the novel blocks as the last delivery, so the tuner keeps the last
    full non-delta base separately: if that base (rather than the later delta) was
    the copy removed by compaction, the re-injection restores the whole base, not
-   the fragment.
+   the fragment. Overlap, repeat suppression and adaptive-tier selection use the
+   cumulative lines the model has actually seen (base plus every delivered
+   delta), so a later recall that repeats the base but adds one fact ships only
+   that fact again instead of mistaking the last small delta for the whole
+   history.
 
    `viewPolicy: budgeted` (default `truncate`) changes how an over-budget recall
    is cut down. Instead of trimming the prefix, the recall is split into
@@ -339,7 +343,10 @@ actually reached the model, and how much of it moved to `未挂接证据` becaus
 page did not fit. `evidence.dropped` counts the lines that belonged to a kept
 page and still did not fit — at a light ceiling the page prose can fill the
 payload, and `status` prints `evidence kept/total` in that case rather than
-implying every fact arrived. `hits` counts the kept sections that carry the bank search
+implying every fact arrived. `evidence.candidates` is the distinct evidence pool
+across the whole compiled payload, including lines on pages that never made the
+kept tree, so delivery can be read as `kept + rescued` out of `candidates`.
+`hits` counts the kept sections that carry the bank search
 prior, so a tree held up by the server's embedding index is not mistaken for
 one held up by lexical overlap. The fusion count is taken before this trim, so
 without those numbers a reader cannot tell "attached" from "delivered".
@@ -1181,7 +1188,7 @@ the next DSH restart; the profile keeps its own copy of the row config.
   browser half, it contributes a **记忆系统** conversation tab, a **记忆系统**
   left-sidebar overview, and a matching right-sidebar panel. All three fill
   their pane instead of sitting in a centered column, and each header shows a
-  `v0.226.0` client chip on a one-line page heading. The activity heatmap stays 26px wide and grows down to meet the composition cards, and the page uses the same inset as `dsh-context` (7px dark, 9px light) plus 10px 12px card padding. The left overview
+  `v0.227.0` client chip on a one-line page heading. The activity heatmap stays 26px wide and grows down to meet the composition cards, and the page uses the same inset as `dsh-context` (7px dark, 9px light) plus 10px 12px card padding. The left overview
   follows the **Context Insights** page design of `dsh-context`: a `MEMORY
   INSIGHTS` header with full panel width, a short reading of the busiest
   day (click it to filter sessions to that day), the main failure group, and

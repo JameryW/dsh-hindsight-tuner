@@ -115,6 +115,9 @@ check('grain and component weights follow the query, not the document', () => {
   assert.equal(classifyQueryGrain('KV Cache 迁移需要传输哪些数据？'), 'fact')
   assert.equal(classifyQueryGrain('概括推理优化的整体技术方向'), 'summary')
   assert.equal(classifyQueryGrain('KV Cache Migration 和 P/D 分离的关系'), 'relation')
+  assert.equal(classifyQueryGrain('这个服务依赖哪些其它服务？'), 'relation')
+  assert.equal(classifyQueryGrain('不要依赖本地ollama'), 'fact', 'a directive using 依赖 is not a relation question')
+  assert.equal(classifyQueryGrain('删除多余依赖的插件'), 'fact', 'the noun 依赖 in a command is not a relation question')
   assert.equal(classifyQueryGrain('概括一下需要哪些参数'), 'fact', 'a concrete fact cue beats a summary cue')
   assert.equal(classifyQueryGrain('全面审查这个插件的设计和实现，继续提升检索质量'), 'summary', 'a broad review/design question takes the upper layer')
   assert.equal(classifyQueryGrain('深入分析当前插件真实的运行状况'), 'summary', 'a status review is an overview')
@@ -976,7 +979,30 @@ check('a page bought for its evidence reports the lines that did not fit', () =>
   assert.ok(view)
   assert.equal(view.evidence.kept, 1, 'the short line fits')
   assert.equal(view.evidence.dropped, 1, 'the long line is reported as left out, not silently missing')
+  assert.equal(view.evidence.candidates, 2, 'the candidate pool counts every distinct evidence line')
   assert.equal(view.text.includes('无关的长证据'), false)
+})
+
+check('evidence candidates include lines on pages that were not kept', () => {
+  const text = [
+    '## Kept (pageId: p1)',
+    '',
+    '证据：',
+    '- 迁移需要传输块表。',
+    '',
+    '迁移需要传输块表。',
+    '',
+    '## Oversized (pageId: p2)',
+    '',
+    '证据：',
+    '- 第二页的独有事实：索引迁移需要保留旧块表。',
+    '',
+    `迁移索引需要保留旧块表。${'无关的大段正文占据预算。'.repeat(40)}`,
+  ].join('\n')
+  const view = hierarchyView({ text, contextText: '迁移需要传输哪些数据', budget: 140, count: estimateTokens })
+  assert.ok(view)
+  assert.equal(view.evidence.candidates, 2, 'the unkept page evidence is still in the candidate denominator')
+  assert.ok(view.evidence.kept + view.evidence.rescued < view.evidence.candidates, 'delivery is visibly below the full candidate pool')
 })
 
 check('an inline evidence line is not prefixed twice', () => {

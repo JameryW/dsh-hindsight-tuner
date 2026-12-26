@@ -514,16 +514,26 @@ async function main() {
         const activity = summarizeActivity({ expectedOrigin, harness: 'dsh' })
         const seen = activity.lastFailure?.endpoint ?? activity.lastEndpoint
         const newest = Date.parse(activity.lastFailure?.ts ?? '')
-        const extSucceeded = Date.parse(activity.lastSuccess?.ts ?? '')
-        const builtinSucceeded = Date.parse(tuner?.builtin?.lastSuccess?.ts ?? '')
+        // A newer success only proves recovery when it came from the configured
+        // origin. Older rows without a recorded endpoint stay accepted for
+        // backward compatibility; new built-in success rows carry `endpoint`.
+        const successOnExpectedOrigin = (ts, endpoint) => {
+          const at = Date.parse(ts ?? '')
+          if (!Number.isFinite(at) || !Number.isFinite(newest) || at <= newest) return -Infinity
+          if (typeof endpoint === 'string' && endpoint.trim() && originOf(endpoint) !== expectedOrigin) return -Infinity
+          return at
+        }
         const succeeded = Math.max(
-          Number.isFinite(extSucceeded) ? extSucceeded : -Infinity,
-          Number.isFinite(builtinSucceeded) ? builtinSucceeded : -Infinity,
+          successOnExpectedOrigin(activity.lastSuccess?.ts, activity.lastSuccess?.endpoint),
+          successOnExpectedOrigin(
+            tuner?.builtin?.lastSuccess?.ts,
+            tuner?.builtin?.lastSuccess?.endpoint,
+          ),
         )
         // lastSuccess counts only server-confirmed work (pages/retain/reflect/recall).
         // A local injection is not recovery: a process still on the old config
         // fails its fetch and then injects its static guide within milliseconds.
-        const recovered = Number.isFinite(succeeded) && Number.isFinite(newest) && succeeded > newest
+        const recovered = Number.isFinite(succeeded)
         const daemonStarted = Date.parse(activity.lastDaemonStart?.ts ?? '')
         const restartedAfterFailure = Number.isFinite(daemonStarted) && Number.isFinite(newest) && daemonStarted > newest
         const seenOrigin = seen ? originOf(seen) : null

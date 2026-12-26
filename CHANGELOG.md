@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.227.0
+
+- **Delta turns use the cumulative seen baseline** (`lib/governor.js`): after a
+  `new-facts delta` delivery, `lastInjectedText` holds only that delta fragment,
+  yet repeat ratio and adaptive-tier overlap compared against it alone. A third
+  recall repeating the original base plus one new fact could re-inject the base
+  and pick a deeper tier than needed. The governor now keeps cumulative
+  substantive and trimmed line sets (base plus every delivered delta) for
+  repeat/threshold/tier decisions while preserving the last fragment for
+  re-entry replay. Regression: `test/delta-baseline.mjs` (A → A+B delta → A+C
+  ships only C; 75% cumulative overlap chooses `light`).
+- **Offline fact-delivery probe requires the full recovered triple**
+  (`eval/fact-delivery.mjs`): the delivery check looked only for `timeoutMs`
+  and `retries`, so a distractor with the right pair and wrong `endpoint` could
+  count as delivered; candidate parsing also emitted the same profile twice.
+  Delivery now requires timeout, retries and endpoint on one line with proper
+  boundaries, candidates are deduped, and unrecoverable tasks stay in every
+  arm's denominator. Regression: `test/fact-delivery.mjs`.
+- **Evidence candidate pool is visible** (`lib/retrieval/hierarchy.js`):
+  `evidence.candidates` publishes the distinct evidence-line count across all
+  parsed nodes, including pages that were never kept; `dropped` keeps its
+  existing meaning so old consumers stay compatible. Regression:
+  `test/hierarchy-view.mjs`.
+- **Built-in success rows carry their endpoint and stale recovery checks it**
+  (`lib/memory-lane.js`, `lib/retention/dispatcher.js`, `lib/log.js`,
+  `lib/diagnostics.js`, `lib/format.js`, `scripts/verify-live.mjs`): a newer
+  success from the old server origin could suppress a stale-process warning
+  after the config switched servers. Built-in `*_ok` rows now record the target
+  API URL, the journal summary preserves it, and both `status` and
+  `verify-live` only accept a success as recovery when its recorded endpoint
+  matches the configured origin (legacy rows without an endpoint keep the old
+  assumption). Regression: `test/origin-recovery.mjs`.
+- **Relation cue no longer fires on bare 依赖 in instructions**
+  (`lib/retrieval/hierarchy.js`): `不要依赖本地ollama` and `删除多余依赖的插件`
+  were classified as `relation`; only relational senses (`依赖关系`, `依赖于`,
+  `依赖哪些/什么`, `依赖…吗`, `depends on`, …) select `relation` now.
+  Regression: `test/hierarchy-view.mjs`. The client chip is `v0.227.0`.
+
 ## 0.226.0
 
 - **Broad review and design questions take the summary grain**
