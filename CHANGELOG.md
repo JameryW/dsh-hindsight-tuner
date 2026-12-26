@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.229.0
+
+- **Read-only retained-context audit and backup** (`lib/retained-context.js`,
+  `scripts/audit-retained-context.mjs`, `npm run audit:retained`): legacy
+  `dsh:session-*` documents retained before v0.226.0 still carry harness
+  reminders/skill catalogs/job notices/goal blocks inside their `User:` segment.
+  The new dry-run tool resolves the local bank, parses the User/Actions/Assistant
+  layout, strips only known host-authored blocks from the User segment, and
+  writes `retained-context-backup.json` + `retained-context-plan.json`; it never
+  mutates Hindsight. Action-only turns are classified `no-user-turn`, a segment
+  left empty by cleanup is flagged `manual-review` instead of producing a
+  guessed document, and assistant prose is never rewritten. Regression:
+  `test/retained-context.mjs`. The client chip is `v0.229.0`.
+
 ## 0.228.0
 
 - **Standalone preview reads the active profile row**
