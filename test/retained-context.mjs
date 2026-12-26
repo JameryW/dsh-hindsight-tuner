@@ -73,6 +73,22 @@ assert.match(trunc.cleanedText, /User: 继续/)
 assert.equal(trunc.cleanedText.includes('godot game build'), false)
 assert.equal(trunc.cleanedText.includes('Assistant: ok'), true, 'the assistant line is a delimiter even after an unclosed reminder')
 
+const goalCut = [
+  'Session turn (dsh):',
+  'User: 保留这段用户文本',
+  'Browser time zone for this request: unavailable. Ask the user to clarify otherwise-unqualified dates and times.',
+  'Elapsed since the preceding step context: 10m 8s.',
+  '<goal_complete>',
+  'Objective: "完成优化"',
+  'The goal is marked complete and this autonomous run is ending. Truncated before its closing tag.',
+].join('\n')
+const cutGoal = analyzeRetainedDocument(id, goalCut)
+assert.equal(cutGoal.action, 'clean-candidate')
+assert.equal(cutGoal.emptyUser, false)
+assert.equal(cutGoal.cleanedText, 'Session turn (dsh):\nUser: 保留这段用户文本', 'an unclosed goal wrapper and time-context tail are removed')
+assert.equal(cutGoal.cleanedText.includes('goal_complete'), false)
+assert.equal(cutGoal.residualHarness, false)
+
 const ordinary = 'Session turn (dsh):\nUser: 这个实现的设计是什么？\nAssistant: Here is a quote: <system-reminder>not a real injected block</system-reminder> and more.'
 const untouched = analyzeRetainedDocument(id, ordinary)
 assert.equal(untouched.affected, false)

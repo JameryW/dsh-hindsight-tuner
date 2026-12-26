@@ -141,6 +141,14 @@ try {
   ])
   assert.equal(documents.get(id).original_text, cleanText)
 
+  // A repeated run is idempotent: an already-clean document is not rewritten.
+  calls = []
+  const repeated = await migrateRetainedDocuments({ apiUrl, apiToken: undefined, bankId: 'scratch-bank', backup })
+  assert.equal(repeated.migrated, 0)
+  assert.equal(repeated.alreadyClean, 1)
+  assert.equal(repeated.failed, 0)
+  assert.deepEqual(calls, [`GET /documents/${encodeURIComponent(id)}`], 'already-clean is a single read, no delete/retain')
+
   // Refuse to overwrite a document whose current text is not the backup text.
   documents = new Map([[id, { ...originalDoc, original_text: 'changed elsewhere' }]])
   calls = []

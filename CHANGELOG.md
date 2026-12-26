@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.232.0
+
+- **Fix: truncated goal wrappers and time-context tails are removed**
+  (`lib/retained-context.js`): a legacy 2000-character User segment can cut
+  inside `<goal_complete>`/other `<goal_*>` before its closing tag, and
+  time-context continues after `Time sampled…` with `Browser time zone…` and
+  `Elapsed since…`. The cleaner now removes an unclosed goal wrapper through
+  the end of the User segment and all three time-context line shapes, and the
+  residual-harness check recognises `goal_complete`/`goal_round` tags. On the
+  live bank post-migration audit found 19 documents with leftover time lines
+  and one with a truncated goal tail; both regression cases are pinned in
+  `test/retained-context.mjs`.
+- **Migration is idempotent** (`scripts/migrate-retained-context.mjs`): a
+  document whose current text already equals its `cleanedText` is reported
+  `already-clean` after a single GET instead of being refused or deleted
+  again; `failed` excludes `already-clean`, and the CLI summary prints the
+  count. Regression: `test/retained-migration.mjs`. The client chip is
+  `v0.232.0`.
+
 ## 0.231.0
 
 - **Migration dry-run names excluded manual-review documents**

@@ -148,6 +148,15 @@ export async function migrateRetainedDocuments({
       if (!before.ok || typeof before.data?.original_text !== 'string') {
         throw new Error(`cannot read current document (${before.status} ${before.error ?? 'missing body'})`)
       }
+      if (before.data.original_text === entry.cleanedText) {
+        // Re-running after a partial pass (or after a later cleaner revision)
+        // must not delete an already-migrated document or count it as a failure.
+        report.status = 'already-clean'
+        report.alreadyClean = true
+        results.push(report)
+        if (typeof onProgress === 'function') onProgress(report)
+        continue
+      }
       if (before.data.original_text !== entry.original?.original_text) {
         throw new Error('current document text differs from backup; refusing to overwrite')
       }
@@ -225,7 +234,8 @@ export async function migrateRetainedDocuments({
     backupBank: backup?.bank ?? null,
     requested: candidates.length,
     migrated: results.filter((row) => row.status === 'migrated').length,
-    failed: results.filter((row) => row.status !== 'migrated').length,
+    alreadyClean: results.filter((row) => row.status === 'already-clean').length,
+    failed: results.filter((row) => row.status !== 'migrated' && row.status !== 'already-clean').length,
     results,
   }
 }
@@ -306,7 +316,7 @@ async function main(argv = process.argv.slice(2)) {
   })
   result.manualReview = manualReview
   if (args.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
-  else process.stdout.write(`migrated ${result.migrated}/${result.requested} · failed ${result.failed} · bank ${result.bank}\n`)
+  else process.stdout.write(`migrated ${result.migrated}/${result.requested} · already clean ${result.alreadyClean} · failed ${result.failed} · bank ${result.bank}\n`)
   return result.failed > 0 ? 1 : 0
 }
 
