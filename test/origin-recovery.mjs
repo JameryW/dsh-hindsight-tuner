@@ -38,6 +38,10 @@ assert.ok(
   staleProcess(statusWith({ event: 'builtin_recall_ok', ts: succeededAt, endpoint: oldOrigin })),
   'an old-origin success cannot mask a stale running process',
 )
+assert.ok(
+  staleProcess(statusWith({ event: 'builtin_recall_ok', ts: succeededAt })),
+  'a success without an endpoint cannot prove recovery either',
+)
 assert.equal(
   staleProcess(statusWith({ event: 'builtin_recall_ok', ts: succeededAt, endpoint: newOrigin })),
   null,

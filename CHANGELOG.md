@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.233.0
+
+- **Missing endpoint is no longer proof of stale-process recovery**
+  (`scripts/verify-live.mjs`, `lib/format.js`): `verify-live` and `status`
+  previously treated a newer success row without endpoint metadata as if it
+  came from the configured origin. An old process could therefore keep
+  injecting its static guide and still clear the stale-config warning. Both
+  consumers now require the success to name an endpoint on the configured
+  origin; endpoint-less legacy/external rows cannot prove recovery. All
+  built-in `*_ok` tool records in `index.js` now record
+  `endpoint: target.server.apiUrl` (as lane records already did), completing
+  endpoint coverage. Regression: `test/origin-recovery.mjs` (now also asserts
+  missing-endpoint success keeps the warning) and `test/smoke.mjs` fixture.
+  The client chip is `v0.233.0`.
+
 ## 0.232.0
 
 - **Fix: truncated goal wrappers and time-context tails are removed**

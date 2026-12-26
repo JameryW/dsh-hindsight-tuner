@@ -514,13 +514,14 @@ async function main() {
         const activity = summarizeActivity({ expectedOrigin, harness: 'dsh' })
         const seen = activity.lastFailure?.endpoint ?? activity.lastEndpoint
         const newest = Date.parse(activity.lastFailure?.ts ?? '')
-        // A newer success only proves recovery when it came from the configured
-        // origin. Older rows without a recorded endpoint stay accepted for
-        // backward compatibility; new built-in success rows carry `endpoint`.
+        // A newer success only proves recovery when it records the configured
+        // origin. A missing endpoint is not proof: it may be an old process's
+        // success against the previous server.
         const successOnExpectedOrigin = (ts, endpoint) => {
           const at = Date.parse(ts ?? '')
           if (!Number.isFinite(at) || !Number.isFinite(newest) || at <= newest) return -Infinity
-          if (typeof endpoint === 'string' && endpoint.trim() && originOf(endpoint) !== expectedOrigin) return -Infinity
+          if (typeof endpoint !== 'string' || !endpoint.trim()) return -Infinity
+          if (originOf(endpoint) !== expectedOrigin) return -Infinity
           return at
         }
         const succeeded = Math.max(

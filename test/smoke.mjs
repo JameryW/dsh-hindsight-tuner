@@ -1955,7 +1955,7 @@ assert.equal(injectIsNotRecovery.activity.lastSuccess, null, 'local injections a
 // A newer server-confirmed success clears the earlier failure.
 writeFileSync(process.env.HINDSIGHT_DIAG_FILE, [
   { ts: new Date(Date.now() - 5000).toISOString(), event: 'pages_failed', error: 'GET http://127.0.0.1:9077/v1/default/banks/coding-agent%3A%3Afixture/pages/tree -> 404' },
-  { ts: new Date().toISOString(), event: 'pages_ok', count: 2 },
+  { ts: new Date().toISOString(), event: 'pages_ok', count: 2, endpoint: 'http://127.0.0.1:9' },
 ].map((entry) => JSON.stringify(entry)).join('\n'))
 const recoveredStale = JSON.parse(await tool.execute({ action: 'status', json: true }, exec))
 assert.equal(recoveredStale.stale, null, 'a newer server success clears an earlier foreign-origin failure')
@@ -3644,7 +3644,7 @@ try {
     const builtinSuggest = await builtinHarness.tools[0].execute({ action: 'suggest' }, exec)
     assert.match(builtinSuggest, /observed recall ~\d+ tok p50/, 'built-in suggest uses builtin.injectSizes despite diag.jsonl')
 
-    record({ event: 'builtin_pages_ok', count: 2, bank: builtinBank })
+    record({ event: 'builtin_pages_ok', count: 2, bank: builtinBank, endpoint: 'http://127.0.0.1:9' })
     flushJournal()
     const clearedStatus = await builtinHarness.tools[0].execute({ action: 'status' }, exec)
     assert.doesNotMatch(clearedStatus, /process\s+newest journal failure/, 'newer builtin_pages_ok clears stale builtin failure')
@@ -3798,7 +3798,7 @@ try {
 
 // --- package contract -------------------------------------------------------
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-assert.equal(pkg.version, '0.232.0', 'version matches this release')
+assert.equal(pkg.version, '0.233.0', 'version matches this release')
 assert.ok(pkg.engines?.node?.includes('>=22'), 'declares a Node floor the tests can rely on')
 assert.equal(pkg.license, 'MIT')
 assert.ok(pkg.files.includes('docs'), 'docs ship with the bundle')
@@ -3820,7 +3820,7 @@ assert.ok(!uiBundle.includes('MEMORY INSIGHTS'), 'the header has no English kick
 assert.ok(!uiBundle.includes('ht-eyebrow'), 'the header is a single title row')
 assert.ok(uiBundle.includes('记忆系统总览'), 'left overview has the explicit overview title')
 assert.ok(uiBundle.includes('搜索会话'), 'left overview can search the session board')
-assert.ok(uiBundle.includes("const UI_VERSION = '0.232.0'"), 'left overview exposes the client version chip')
+assert.ok(uiBundle.includes("const UI_VERSION = '0.233.0'"), 'left overview exposes the client version chip')
 assert.ok(uiBundle.includes('.ht-heat-board .ht-heat-cell { width: 26px; height: auto; min-height: 26px; }'), 'activity cells keep a 26px width and can grow taller')
 assert.ok(uiBundle.includes('repeat(${columns.length}, 26px)'), 'activity cells do not grow with the page width')
 assert.ok(uiBundle.includes('.ht-left-heat > :first-child .ht-heat-board { flex: 1; grid-template-rows: auto repeat(7, minmax(26px, 1fr)); }'), 'the activity grid fills the space beside the composition cards')

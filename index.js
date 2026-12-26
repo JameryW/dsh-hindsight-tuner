@@ -1462,6 +1462,7 @@ export function apply(ctx, rawConfig) {
       record({
         event: 'builtin_init_ok',
         bank: target.resolution.bank,
+        endpoint: target.server.apiUrl,
         createdPages: boot.createdPages.length,
         seeded: seedRes.ok ? seedRes.count : 0,
         surveyed: surveyCount,
@@ -1521,7 +1522,7 @@ export function apply(ctx, rawConfig) {
       }))
       if (!res.ok) return `Survey failed (${res.status}): ${res.error}`
       writeBankSyncState(target.resolution.bank, { lastSurveyAt: new Date().toISOString(), commitsSinceSurvey: 0 })
-      record({ event: 'builtin_survey_ok', bank: target.resolution.bank, files: res.fileCount })
+      record({ event: 'builtin_survey_ok', bank: target.resolution.bank, files: res.fileCount, endpoint: target.server.apiUrl })
       if (options.json === true) {
         return JSON.stringify({ bank: target.resolution.bank, documentId: res.documentId, fileCount: res.fileCount, symbolFiles: res.symbolFiles }, null, 2)
       }
@@ -1576,7 +1577,7 @@ export function apply(ctx, rawConfig) {
           writeBankSyncState(bankId, { lastGitSha: gitRes.headSha })
         }
         if (gitRes.ok && gitRes.count > 0) {
-          record({ event: 'builtin_seed_ok', bank: bankId, count: gitRes.count, incremental: true })
+          record({ event: 'builtin_seed_ok', bank: bankId, count: gitRes.count, incremental: true, endpoint: target.server.apiUrl })
           gitSummary = { status: 'seeded', count: gitRes.count, headSha: gitRes.headSha }
         } else if (gitRes.upToDate) {
           gitSummary = { status: 'up-to-date', count: 0, headSha: gitRes.headSha }
@@ -1638,7 +1639,7 @@ export function apply(ctx, rawConfig) {
       }))
       if (!res.ok) return `Seed failed: ${res.error}`
       if (res.headSha) writeBankSyncState(target.resolution.bank, { lastGitSha: res.headSha })
-      record({ event: 'builtin_seed_ok', bank: target.resolution.bank, count: res.count })
+      record({ event: 'builtin_seed_ok', bank: target.resolution.bank, count: res.count, endpoint: target.server.apiUrl })
       return `Seeded ${res.count} git commit(s) into bank ${target.resolution.bank}${res.operationId ? ` (operation ${res.operationId})` : ''}.`
     }
     if (action === 'pages') {
@@ -1670,7 +1671,7 @@ export function apply(ctx, rawConfig) {
           timeoutMs,
         }))
         if (!res.ok) return `Pages failed (${res.status}): ${res.error}`
-        record({ event: 'builtin_pages_ok', bank: target.resolution.bank, count: res.results.length })
+        record({ event: 'builtin_pages_ok', bank: target.resolution.bank, count: res.results.length, endpoint: target.server.apiUrl })
         if (res.results.length === 0) return `No matching pages in bank ${target.resolution.bank} for "${query}".`
         return [
           `Pages in ${target.resolution.bank} matching "${query}" (${res.results.length}):`,
@@ -1693,7 +1694,7 @@ export function apply(ctx, rawConfig) {
         if (res.status === 404) return `Bank ${target.resolution.bank} is not seeded yet (404).`
         return `Pages failed (${res.status}): ${res.error}`
       }
-      record({ event: 'builtin_pages_ok', bank: target.resolution.bank, count: res.pages.length })
+      record({ event: 'builtin_pages_ok', bank: target.resolution.bank, count: res.pages.length, endpoint: target.server.apiUrl })
       if (res.pages.length === 0) return `Bank ${target.resolution.bank} exists but has no pages yet.`
       const shown = options.limit ? res.pages.slice(0, options.limit) : res.pages
       return [
@@ -1726,7 +1727,7 @@ export function apply(ctx, rawConfig) {
         useCache: false,
       }))
       if (!res.ok) return `Read failed (${res.status}): ${res.error}`
-      record({ event: 'builtin_pages_ok', bank: target.resolution.bank, count: 1 })
+      record({ event: 'builtin_pages_ok', bank: target.resolution.bank, count: 1, endpoint: target.server.apiUrl })
       if (options.json === true) {
         return JSON.stringify({
           bank: target.resolution.bank,
@@ -1770,7 +1771,7 @@ export function apply(ctx, rawConfig) {
         timeoutMs,
       }))
       if (!res.ok) return `Recall failed (${res.status}): ${res.error}`
-      record({ event: 'builtin_recall_ok', bank: target.resolution.bank, count: res.results.length })
+      record({ event: 'builtin_recall_ok', bank: target.resolution.bank, count: res.results.length, endpoint: target.server.apiUrl })
       if (res.results.length === 0) return `No matching memories in bank ${target.resolution.bank}.`
       const items = options.limit ? res.results.slice(0, options.limit) : res.results
       return [
@@ -1853,7 +1854,7 @@ export function apply(ctx, rawConfig) {
         observationScopes: scopes,
       }))
       if (!res.ok) return `Retain failed (${res.status}): ${res.error}`
-      record({ event: 'builtin_retain_ok', bank: bankId, count: 1 })
+      record({ event: 'builtin_retain_ok', bank: bankId, count: 1, endpoint: target.server.apiUrl })
       return `Retained memory item into ${options.global ? 'global preference ' : ''}bank ${bankId}${res.operationId ? ` (operation ${res.operationId})` : ''}.`
     }
     if (action === 'reflect') {
@@ -1881,7 +1882,7 @@ export function apply(ctx, rawConfig) {
         timeoutMs: reflectTimeout,
       }))
       if (!res.ok) return `Reflect failed (${res.status}): ${res.error}`
-      record({ event: 'builtin_reflect_ok', bank: target.resolution.bank })
+      record({ event: 'builtin_reflect_ok', bank: target.resolution.bank, endpoint: target.server.apiUrl })
       return res.text || `No reflection produced for bank ${target.resolution.bank}.`
     }
     if (action === 'stats') {
@@ -2396,7 +2397,7 @@ export function apply(ctx, rawConfig) {
           : deleteDocument({ apiUrl: target.server.apiUrl, apiToken: target.server.token, tokenProvider, bankId: target.resolution.bank, documentId: targetId, timeoutMs })
       ))
       if (!res.ok) return `Forget failed (${res.status}): ${res.error}`
-      record({ event: 'builtin_forget_ok', bank: target.resolution.bank, kind: isPage ? 'page' : 'document', id: targetId })
+      record({ event: 'builtin_forget_ok', bank: target.resolution.bank, kind: isPage ? 'page' : 'document', id: targetId, endpoint: target.server.apiUrl })
       if (options.json === true) {
         return JSON.stringify({ bank: target.resolution.bank, kind: isPage ? 'page' : 'document', id: targetId, deleted: true }, null, 2)
       }
@@ -2429,7 +2430,7 @@ export function apply(ctx, rawConfig) {
         timeoutMs: 15_000,
       }))
       if (!res.ok) return `Consolidate failed (${res.status}): ${res.error}`
-      record({ event: 'builtin_consolidate_ok', bank: target.resolution.bank, operationId: res.operationId })
+      record({ event: 'builtin_consolidate_ok', bank: target.resolution.bank, operationId: res.operationId, endpoint: target.server.apiUrl })
       if (options.json === true) {
         return JSON.stringify({ bank: target.resolution.bank, consolidated: true, operationId: res.operationId }, null, 2)
       }
@@ -2573,7 +2574,7 @@ export function apply(ctx, rawConfig) {
         timeoutMs,
       }))
       if (!res.ok) return `Import failed (${res.status}): ${res.error}`
-      record({ event: 'builtin_import_ok', bank: target.resolution.bank, createdPages: res.createdPages, retainedPages: res.retainedPages })
+      record({ event: 'builtin_import_ok', bank: target.resolution.bank, createdPages: res.createdPages, retainedPages: res.retainedPages, endpoint: target.server.apiUrl })
       if (options.json === true) {
         return JSON.stringify({ bank: target.resolution.bank, file: inPath, ...res }, null, 2)
       }
