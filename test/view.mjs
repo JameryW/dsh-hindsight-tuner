@@ -246,6 +246,27 @@ check('taskContextText reads recent non-memory messages in chronological order i
   assert.deepEqual(VIEW_POLICIES, ['truncate', 'budgeted'])
 })
 
+check('taskContextText ignores harness context and other plugin injections', () => {
+  const messages = [
+    { id: 'u', source: { kind: 'user' }, content: '继续优化和提升' },
+    { id: 'r', source: { kind: 'runtime-context' }, content: '<system-reminder>runtime context ' + 'noise '.repeat(100) + '</system-reminder>' },
+    { id: 's', source: { kind: 'skill-catalog' }, content: '<system-reminder>' + 'Godot game build save/load design review '.repeat(100) + '</system-reminder>' },
+    { id: 't', source: { kind: 'time-context' }, content: '<system-reminder>Time sampled while preparing turn 1</system-reminder>' },
+    { id: 'j', source: { kind: 'tool-jobs' }, content: 'background job finished' },
+    { id: 'g', source: { kind: 'goal' }, content: 'goal round context' },
+    { id: 'm', source: { kind: 'plugin:hindsight' }, content: 'memory text' },
+    { id: 'o', source: { kind: 'plugin:other' }, content: 'other plugin injection' },
+    { id: 'a', source: { kind: 'model' }, content: 'assistant reply' },
+    { id: 'k', source: { kind: 'tool' }, content: 'tool output' },
+    { id: 'l', role: 'assistant', content: 'legacy message without source' },
+  ]
+  assert.equal(
+    taskContextText(messages, 'plugin:hindsight'),
+    '继续优化和提升\nassistant reply\ntool output\nlegacy message without source',
+    'only conversation text reaches the relevance matcher',
+  )
+})
+
 check('repetitionRatio measures what is new, not what is old', () => {
   const old = ['- line one is long enough', '- line two is long enough', '- line three is long enough'].join('\n')
   const superset = `${old}\n- line four is brand new and long enough`

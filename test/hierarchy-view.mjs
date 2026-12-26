@@ -32,6 +32,7 @@ const {
   DEFAULT_MAX_ANCESTOR_DEPTH,
   DEFAULT_PARENT_DECAY,
   HIT_SEMANTIC_FLOOR,
+  HIT_DESCENDANT_FACTOR,
   MAX_CANDIDATE_NODES,
   READ_AHEAD_CAP,
   MAX_EVIDENCE_FLOOR_PCT,
@@ -115,6 +116,16 @@ check('grain and component weights follow the query, not the document', () => {
   assert.equal(classifyQueryGrain('概括推理优化的整体技术方向'), 'summary')
   assert.equal(classifyQueryGrain('KV Cache Migration 和 P/D 分离的关系'), 'relation')
   assert.equal(classifyQueryGrain('概括一下需要哪些参数'), 'fact', 'a concrete fact cue beats a summary cue')
+  assert.equal(classifyQueryGrain('全面审查这个插件的设计和实现，继续提升检索质量'), 'summary', 'a broad review/design question takes the upper layer')
+  assert.equal(classifyQueryGrain('深入分析当前插件真实的运行状况'), 'summary', 'a status review is an overview')
+  assert.equal(classifyQueryGrain('全面审查这个插件现在还有哪些设计问题？'), 'summary', '有哪些 alone does not force a fact grain')
+  assert.equal(classifyQueryGrain('全面审查时具体哪些参数需要改？'), 'fact', 'a concrete parameter question stays fact')
+  assert.equal(classifyQueryGrain('这个bug的修复方案是什么？'), 'fact', '方案 alone is not a review cue')
+  assert.equal(classifyQueryGrain('What does HTTP status code 429 mean?'), 'fact', 'status is not a summary cue')
+  assert.equal(classifyQueryGrain('这个架构用了哪些库？'), 'fact', 'architecture alone does not imply an overview question')
+  assert.equal(classifyQueryGrain('How do I design a retry policy?'), 'fact', 'design alone is not a review cue')
+  assert.equal(classifyQueryGrain('Review the architecture and design of the cache'), 'summary')
+  assert.equal(classifyQueryGrain('Fix the failing test in budget accounting'), 'fact', 'an ordinary debugging prompt stays fact')
   assert.deepEqual(componentWeightsFor('fact'), { ...DEFAULT_COMPONENT_WEIGHTS.fact })
   assert.deepEqual(componentWeightsFor('summary'), { content: 0.25, path: 0.25, summary: 0.4, context: 0.1 })
   assert.deepEqual(componentWeightsFor('relation'), { content: 0.35, path: 0.15, summary: 0.15, context: 0.35 })
@@ -154,6 +165,12 @@ check('hierarchy retrieval plans both altitudes and does not override an opt-out
   assert.equal(fact.policyVersion, HIERARCHY_RETRIEVAL_VERSION)
   assert.equal(fact.budgetTokens, 1500)
   assert.equal(fact.recallBudget, 1500, 'a fact question keeps the full recall budget')
+  const review = planHierarchyRetrieval({ promptText: '全面审查这个插件的设计和实现，继续提升检索质量', recallMaxTokens: 2000 })
+  assert.equal(review.grain, 'summary', 'a broad review prompt reads pages first')
+  assert.deepEqual(review.channels, ['pages', 'recall'])
+  assert.equal(review.recallBudget, 1000, 'a summary-grain recall keeps half the budget as the safety net')
+  const continuedReview = planHierarchyRetrieval({ promptText: '全面审查这个插件的设计和实现，继续提升检索质量\n继续优化和提升', recallMaxTokens: 2000 })
+  assert.equal(continuedReview.grain, 'summary', 'a continuation inherits the review task grain through the enriched query')
   assert.equal(planHierarchyRetrieval({ promptText: '概括一下', recallMaxTokens: 600 }).recallBudget, 600, 'a small recall budget is not raised to 400')
   // Read-ahead is opt-in: a fact question may read more than it injects, and the
   // cap keeps a large configured budget from turning one read into many.
@@ -1357,6 +1374,45 @@ check('a hit page passes part of its prior to its paragraphs', () => {
   assert.equal(view.text.includes('Another paragraph'), false, 'a non-hit page\'s paragraph stays out')
 })
 
+check('a weak hit page does not give its paragraphs the full-strength prior', () => {
+  // The page search score is attached to the page heading. Descendants copy
+  // `hit` as a reachability flag, but must inherit 75% of the owning page's
+  // score, never the default 1.0 used for a hit that has no score marker.
+  const text = [
+    '## Strong page (pageId: p1)',
+    '',
+    '命中：是',
+    '',
+    '打分：0.900',
+    '',
+    '### Details',
+    '',
+    'Alpha rollout window is 45 minutes.',
+    '',
+    '## Weak page (pageId: p2)',
+    '',
+    '命中：是',
+    '',
+    '打分：0.100',
+    '',
+    '### Notes',
+    '',
+    'Beta lunch options are soup.',
+  ].join('\n')
+  const nodes = nodesFromMarkdown(text)
+  const strong = nodes.find((node) => node.body?.includes('Alpha rollout window'))
+  const weak = nodes.find((node) => node.body?.includes('Beta lunch options'))
+  assert.ok(strong && weak, 'both paragraphs were parsed')
+  assert.equal(strong.hit, true, 'a descendant carries the hit reachability flag')
+  assert.equal(strong.hitInherited, true, 'but it is marked as inherited, not an owning page')
+  const owner = nodes.find((node) => node.hit === true && node.hitInherited !== true && node.hitScore === 0.9)
+  assert.ok(owner, 'the owning page keeps its own score and is not marked as inherited')
+  scoreHierarchyNodes({ nodes, contextText: '完全无关的问题', grain: 'fact' })
+  assert.ok(Math.abs(strong.semantic - HIT_SEMANTIC_FLOOR * 0.9 * HIT_DESCENDANT_FACTOR) < 1e-9, `strong paragraph prior ${strong.semantic}`)
+  assert.ok(Math.abs(weak.semantic - HIT_SEMANTIC_FLOOR * 0.1 * HIT_DESCENDANT_FACTOR) < 1e-9, `weak paragraph prior ${weak.semantic}`)
+  assert.ok(strong.semantic > weak.semantic, 'the stronger bank hit still wins')
+})
+
 check('a page carries its real search score as a prior', () => {
   // Two pages, neither matching the question lexically; the bank's own score is
   // the only signal. The compiler must keep the page the bank ranked higher.
@@ -1880,14 +1936,21 @@ await checkAsync('the internal hit marker never reaches the model', async () => 
     '',
     '命中：是',
     '',
+    '打分：0.900',
+    '',
     '迁移需要传输块表。',
+    '',
+    '- [observation] 另一个事实也到达了 ‹s=0.9300›',
   ].join('\n')
   // The payload fits, so no view runs: this is the path where a marker could
   // slip through, because the compiler never sees the text.
   const fits = await governOnce({ viewPolicy: 'hierarchy', maxInjectTokens: 4000 }, 'marker-fit-gov', [], recall)
   try {
     assert.match(fits.text, /迁移需要传输块表/)
+    assert.match(fits.text, /另一个事实也到达了/)
     assert.equal(fits.text.includes('命中'), false, 'a delivered payload carries no internal marker')
+    assert.equal(fits.text.includes('打分：'), false, 'the page search score never reaches the model')
+    assert.equal(fits.text.includes('‹s='), false, 'the recall semantic marker never reaches the model')
     assert.equal(fits.stats.viewTurns, 0, 'the payload fit, so no view ran')
   } finally {
     fits.governor.dispose()

@@ -1,5 +1,68 @@
 # Changelog
 
+## 0.226.0
+
+- **Broad review and design questions take the summary grain**
+  (`lib/retrieval/hierarchy.js`): the lexical grain classifier only recognised
+  explicit "summarize/overview" wording, so real review prompts such as
+  `全面审查这个插件的设计和实现，继续提升检索质量` and
+  `深入分析当前插件真实的运行状况` fell through to `fact`. They now take
+  `summary` (pages first, summary/path-heavy weights, top-level expansion,
+  half recall budget as the safety net); a concrete data/parameter cue such as
+  `具体哪些参数` still keeps `fact`, relationship cues still win, and broad
+  nouns alone do not imply an overview (`修复方案`, `status code`, bare
+  `架构`/`设计`/`design` stay `fact`). On the review prompt this replaces a
+  run-log-heavy fact view with the page's design/scope bullets at the same node
+  count and slightly fewer tokens. Regression: `test/hierarchy-view.mjs`.
+- **Harness context no longer steers the memory view** (`lib/view.js`):
+  DSH delivers `runtime-context`, `skill-catalog`, `time-context`, `tool-jobs`
+  and other plugin notices as `user/message` events. `taskContextText` treated
+  every message except our own memory as task context, so the first turn of a
+  new session scored the hierarchy view against a 32,367-character batch with
+  2,177 terms (the skill catalog's Godot/game/build/skill words dominated).
+  Task context now keeps only conversation sources (`user`, `model`, `tool`;
+  source-less legacy messages stay compatible), and skips harness context and
+  other plugin injections. On the same raw recall for `继续优化和提升`, clean
+  context restores the view from 11 nodes with 3 evidence lines to 8 nodes with
+  6 evidence lines, drops unrelated `eval/harness.mjs` / `eval/bank.mjs`
+  sources, and compiles in 6 ms instead of 132 ms. Regression: `test/view.mjs`.
+- **Retained memories keep only real user turns** (`lib/memory-lane.js`): the
+  same harness messages were also classified as human `User:` turns when a
+  session was retained. A retained document for one turn carried the runtime
+  context and skill-catalog reminder under `User:`; goal/job notices and other
+  plugin injections followed. Session retention now uses the conversation-source
+  whitelist (`user`, `model`, `tool`, source-less legacy events), so extracted
+  memories describe the human request rather than host instructions.
+  Regression: `test/retain-context.mjs`.
+- **A hit page's score reaches its paragraphs at the posted decay**
+  (`lib/retrieval/hierarchy.js`): `propagateHit` copied `hit: true` to
+  descendants, and the scorer treated every hit without a local `hitScore` as
+  full strength (1.0 × 0.2), overriding the intended inherited
+  0.75 × score × 0.2 prior. Weakly ranked pages therefore gave their paragraphs
+  a 0.2 prior instead of e.g. 0.015 for a 0.1 hit. Inherited hits are marked and
+  only an owning hit page supplies the score. Regression:
+  `test/hierarchy-view.mjs`.
+- **Multi-line recall facts are no longer split and lost**
+  (`lib/memory-lane.js`): a recall fact containing a newline rendered as a
+  bullet plus an unbulleted continuation, and `fuseHierarchyChannels` reads only
+  `- ` lines, so with pages present the continuation (or a fact living only
+  there) vanished. Recall bullets and preference lines flatten internal line
+  breaks to a single space. Regression: `test/retrieval.mjs`.
+- **Internal score markers never leak when the payload fits**
+  (`lib/governor.js`): `stripInternalMarkers` removed `命中：是` on the
+  no-compile path but left `打分：…` and `‹s=…›` in delivered text; it now strips
+  all three. Regression: `test/hierarchy-view.mjs`.
+- **An empty page tree recalls once, not twice** (`lib/memory-lane.js`): the
+  hierarchy lane's pages channel returned a recall-fallback payload when the
+  tree was empty and then the recall channel read again, concatenating the same
+  text twice. The hierarchy branch passes `recallFallback: false` and lets the
+  recall channel deliver once. Regression: `test/retrieval.mjs`.
+- **Preview uses the same view knobs** (`lib/retrieval/preview.js`): the
+  read-only preview omitted `structureDetail` and `slimSummaryTokens`, so a
+  profile using slim structure previewed a full tree. Both are forwarded;
+  `test/retrieval.mjs` pins the equal-tree contract with the configured knobs.
+  The client chip is `v0.226.0`.
+
 ## 0.225.0
 
 - **Compound generic continuations carry the prior task** (`lib/governor.js`):

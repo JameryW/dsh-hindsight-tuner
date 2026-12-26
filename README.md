@@ -185,8 +185,10 @@ is installed and enabled (`memoryLane: auto`, design rationale and evidence gate
    footer, and the whole selection is re-measured so it can never exceed the cap.
    With no lexical signal it falls back to the prefix, and a single-paragraph or
    tiny-budget message falls back to `trimToBudget`. `viewContextMessages`
-   (default 8) bounds how many recent non-memory messages are used as the task
-   context; the mode stays opt-in until the P1/P2 A/B gates justify it.
+   (default 8) bounds how many recent conversation messages are used as the task
+   context; harness-injected runtime context, skill catalogs, time reminders,
+   job notices and other plugin injections are not conversation and are skipped.
+   The mode stays opt-in until the P1/P2 A/B gates justify it.
 
    Two further compilers sit behind the same switch and are also opt-in:
    `viewPolicy: utility` scores blocks with configurable weights (see **Utility
@@ -429,6 +431,13 @@ question 0.25/0.25/0.4/0.1, a relation question 0.35/0.15/0.15/0.35. Supplied
 similarities in `[0, 1]` are used as-is; otherwise each component is lexical
 overlap with the current turn, normalized inside this candidate set. That is a
 stand-in for a multi-vector dot product, not a second embedding and not an ANN.
+The grain is picked lexically: a relationship cue wins; explicit summary words
+and broad review, status, architecture or design prompts (for example
+`全面审查这个插件的设计和实现`, `深入分析运行状况`, `review the architecture`)
+take the summary grain unless they also ask for concrete data or parameters.
+A continuation inherits that grain through its enriched prior-task query, so
+`继续优化和提升` after a broad review reads pages first instead of falling back
+to a leaf-fact query.
 One signal does not come from the text: a page the bank's own search returned
 carries a `命中：是` line that the compiler folds away, and its blocks get a
 small semantic prior (`0.2`). Without it a Chinese question over an English
@@ -1172,7 +1181,7 @@ the next DSH restart; the profile keeps its own copy of the row config.
   browser half, it contributes a **记忆系统** conversation tab, a **记忆系统**
   left-sidebar overview, and a matching right-sidebar panel. All three fill
   their pane instead of sitting in a centered column, and each header shows a
-  `v0.225.0` client chip on a one-line page heading. The activity heatmap stays 26px wide and grows down to meet the composition cards, and the page uses the same inset as `dsh-context` (7px dark, 9px light) plus 10px 12px card padding. The left overview
+  `v0.226.0` client chip on a one-line page heading. The activity heatmap stays 26px wide and grows down to meet the composition cards, and the page uses the same inset as `dsh-context` (7px dark, 9px light) plus 10px 12px card padding. The left overview
   follows the **Context Insights** page design of `dsh-context`: a `MEMORY
   INSIGHTS` header with full panel width, a short reading of the busiest
   day (click it to filter sessions to that day), the main failure group, and
@@ -1330,7 +1339,7 @@ node scripts/check-config-docs.mjs --write    # regenerate this table
 | `reflectToolTimeoutMs` | — | — | Deadline for `hindsight_reflect` and `/hindsight reflect`; falls back to a 300 s synthesis floor. |
 | `reflectBudget` | — | — | Synthesis budget requested for a reflection (`low`, `mid`, `high`). |
 | `viewPolicy` | `truncate` | `truncate` | `truncate` orders sections by the current query then cuts the tail (naming what fell off); `budgeted` selects task-relevant fact blocks within the allotment; `utility` (opt-in, v0.26) ranks blocks by a utility formula and buys the highest-priority ones; `hierarchy` (opt-in, v0.72) scores content, path, summary and context by query grain, expands along parent and related edges inside the same version and acl, and renders a tree. It does not embed or search a vector index. Hierarchy retrieval selects this compiler automatically when the recall exceeds the budget and this field is still `truncate`; `budgeted` and `utility` are not replaced (v0.79). |
-| `viewContextMessages` | `8` | — | Recent non-memory messages used as task context by the `budgeted`, `utility` and `hierarchy` views (1..40). |
+| `viewContextMessages` | `8` | — | Recent conversation messages (human, model, tool) used as task context by the `budgeted`, `utility` and `hierarchy` views (1..40). Harness-injected runtime context, skill catalogs, time reminders, job/subagent/goal notices and other plugins' messages are excluded: they are host instructions, not the user's task, and a 31 KB skill catalog otherwise flooded the relevance matcher with unrelated terms. |
 | `utilityAlpha` | `0.75` | — | Priority exponent for the `utility` view (`priority = utility / tokens^alpha`, 0.1..2): higher values favour smaller blocks. The 0.75 default is a starting point to ablate, not a validated optimum. |
 | `utilityWeights` | `{ relevance: 1, evidence: 0.5, freshness: 0, historical: 0, redundancy: 0.35, risk: 0.25 }` | — | Feature weights for the `utility` view: `relevance`, `evidence`, `freshness`, `historical` (reserved; always 0 until the lane supplies page/commit metadata), `redundancy` and `risk`, each 0..5. Unknown keys and out-of-range values are reported by validation and reset, never silently used in an experiment. |
 | `decisionTrace` | `true` | `true` | Record one memory-view and decision-trace entry per governed turn for later attribution; recording never changes the delivered messages. |

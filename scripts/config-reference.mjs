@@ -259,7 +259,7 @@ export const CONFIG_REFERENCE = Object.freeze([
   {
     field: 'viewContextMessages',
     group: 'view',
-    meaning: 'Recent non-memory messages used as task context by the `budgeted`, `utility` and `hierarchy` views (1..40).',
+    meaning: 'Recent conversation messages (human, model, tool) used as task context by the `budgeted`, `utility` and `hierarchy` views (1..40). Harness-injected runtime context, skill catalogs, time reminders, job/subagent/goal notices and other plugins\' messages are excluded: they are host instructions, not the user\'s task, and a 31 KB skill catalog otherwise flooded the relevance matcher with unrelated terms.',
   },
   {
     field: 'utilityAlpha',

@@ -807,6 +807,53 @@ await check('hierarchy lane: score markers only ride the hierarchy view', async 
   assert.equal(budgeted.includes('‹s='), false, 'a budgeted view never receives a score marker')
 })
 
+await check('hierarchy lane: a multi-line recall fact stays on its bullet', async () => {
+  writeConfig({ autoInject: 'pages' })
+  invalidatePagesCache()
+  requests.length = 0
+  setHandler((entry, send) => {
+    if (entry.method === 'POST' && entry.path === bankPath('/memories/recall')) {
+      return send(200, {
+        results: [{
+          id: 'm-multiline',
+          type: 'observation',
+          text: 'KV Cache 的事实第一行：迁移需要传输块表。\n第二行才是唯一的海拔细节：channel 维度是 96。',
+        }],
+      })
+    }
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/search')) {
+      return send(200, { results: [{ id: 'p1', name: 'KV Cache', path: 'inference/kv', content: 'Parent page: cache lives above the chunk.' }] })
+    }
+    send(404, { detail: 'Not Found' })
+  })
+  const { result: text } = await withJournal(() => runLane(
+    settingsFor({}, { HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'hierarchy' }),
+    { promptText: 'KV Cache 迁移需要传输哪些数据' },
+  ))
+  assert.match(text, /KV Cache 的事实第一行/, 'the first line is delivered')
+  assert.match(text, /第二行才是唯一的海拔细节：channel 维度是 96/, 'the continuation line is not dropped when pages exist')
+  assert.ok(text.includes('事实第一行：迁移需要传输块表。 第二行才是唯一的海拔细节'), 'both lines stay in one recall bullet/evidence line')
+})
+
+await check('hierarchy lane: an empty page tree recalls once, not twice', async () => {
+  writeConfig({ autoInject: 'pages' })
+  invalidatePagesCache()
+  requests.length = 0
+  setHandler((entry, send) => {
+    if (entry.method === 'POST' && entry.path === bankPath('/memories/recall')) return send(200, { results: FACT_RESULTS })
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/search')) return send(200, { results: [] })
+    if (entry.method === 'GET' && entry.path === bankPath('/pages/tree')) return send(200, { pages: [], roots: [] })
+    send(404, { detail: 'Not Found' })
+  })
+  const { result: text } = await withJournal(() => runLane(
+    settingsFor({}, { HINDSIGHT_TUNER_RETRIEVAL_POLICY: 'hierarchy' }),
+    { promptText: 'KV Cache 迁移需要传输哪些数据' },
+  ))
+  assert.match(text, /Pitfall: a per-request timeout does not bound the whole read/)
+  assert.equal(countRequests('POST', '/memories/recall'), 1, 'the recall channel is the only recall read on an empty page tree')
+  assert.equal((text.match(/Pitfall: a per-request timeout does not bound the whole read/g) ?? []).length, 1, 'the fallback fact is delivered once')
+})
+
 await check('hierarchy lane: a summary question reads pages first and still keeps leaf recall', async () => {
   writeConfig({ autoInject: 'recall' })
   invalidatePagesCache()
@@ -1242,6 +1289,11 @@ await check('preview-hierarchy: the tree equals what the same turn would inject'
     grain: classifyQueryGrain(query),
     budget: preview.budget - preferenceTokens,
     count: estimateTokens,
+    evidenceFloorPct: settings.hierarchyEvidenceFloorPct,
+    evidenceRank: settings.hierarchyEvidenceRank,
+    evidenceNegation: settings.hierarchyEvidenceNegation === true,
+    structureDetail: settings.hierarchyStructureDetail === 'full' ? 'full' : 'slim',
+    slimSummaryTokens: settings.hierarchySummaryTokens,
   })
   assert.ok(expected, 'the lane copy compiles')
   assert.ok(preview.view, 'the preview compiles')
