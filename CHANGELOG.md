@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.230.0
+
+- **Explicit retained-document migration CLI** (`scripts/migrate-retained-context.mjs`,
+  `npm run migrate:retained`): consumes the audit backup's `clean-candidate`
+  entries. Without `--apply` it is a dry-run listing; applying requires both
+  `--bank` and a matching `--confirm <bank>`, refuses documents whose current
+  text/hash differs from the backup, deletes then re-retains the cleaned text
+  with the original context, metadata, tags, strategy, timestamp and observation
+  scopes, and verifies the stored text afterward. If the clean retain fails it
+  attempts to restore the original document and reports `restored`. Supports
+  `--doc`/`--limit`/`--json`. Regression: `test/retained-migration.mjs` (local
+  mock Hindsight; never touches the live bank). The client chip is `v0.230.0`.
+
 ## 0.229.0
 
 - **Read-only retained-context audit and backup** (`lib/retained-context.js`,
