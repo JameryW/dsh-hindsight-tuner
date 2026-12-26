@@ -103,6 +103,20 @@ export function pendingCandidates(backup, { doc = '', limit = 0 } = {}) {
   return candidates
 }
 
+/** Manual-review entries are never migrated automatically; show them explicitly. */
+export function manualReviewEntries(backup) {
+  const docs = Array.isArray(backup?.documents) ? backup.documents : []
+  return docs
+    .filter((entry) => entry?.analysis?.action === 'manual-review')
+    .map((entry) => ({
+      id: entry.id,
+      reason: entry.analysis?.emptyUser
+        ? 'User segment is empty after cleaning'
+        : 'User segment still contains residual harness text after cleaning',
+      emptyUser: entry.analysis?.emptyUser === true,
+    }))
+}
+
 /**
  * Migrate clean-candidates from a backup into a target bank.
  * Used by the CLI and by the hermetic regression test with a local mock server.
@@ -244,6 +258,7 @@ async function main(argv = process.argv.slice(2)) {
     return 1
   }
   const candidates = pendingCandidates(backup, { doc: args.doc, limit: args.limit })
+  const manualReview = manualReviewEntries(backup)
   if (!args.apply) {
     const preview = {
       version: MIGRATE_VERSION,
@@ -251,6 +266,7 @@ async function main(argv = process.argv.slice(2)) {
       bank: args.bank,
       backupBank: backup?.bank ?? null,
       requested: candidates.length,
+      manualReview,
       documents: candidates.map((entry) => ({
         id: entry.id,
         removedChars: entry.analysis?.removedChars ?? 0,
@@ -262,6 +278,10 @@ async function main(argv = process.argv.slice(2)) {
     else {
       process.stdout.write(`mode dry-run · target ${args.bank} · backup bank ${backup?.bank ?? '?'} · ${candidates.length} clean candidate(s)\n`)
       for (const row of preview.documents) process.stdout.write(`  ${row.id}  removed ${row.removedChars} chars ${JSON.stringify(row.markers)}\n`)
+      if (manualReview.length > 0) {
+        process.stdout.write(`manual review (excluded from migration) · ${manualReview.length}\n`)
+        for (const row of manualReview) process.stdout.write(`  ${row.id}  ${row.reason}\n`)
+      }
       process.stdout.write(`${preview.note}\n`)
     }
     return 0
@@ -284,6 +304,7 @@ async function main(argv = process.argv.slice(2)) {
       process.stdout.write(`${row.status.padEnd(8)} ${row.id}${row.restored ? ' (original restored)' : ''}${row.error ? ` — ${row.error}` : ''}\n`)
     },
   })
+  result.manualReview = manualReview
   if (args.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
   else process.stdout.write(`migrated ${result.migrated}/${result.requested} · failed ${result.failed} · bank ${result.bank}\n`)
   return result.failed > 0 ? 1 : 0

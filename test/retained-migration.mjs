@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import {
   buildRetainItem,
+  manualReviewEntries,
   migrateRetainedDocuments,
   parseArgs,
   pendingCandidates,
@@ -56,6 +57,22 @@ assert.equal(item.observation_scopes, 'shared')
 assert.equal(pendingCandidates(backup).length, 1)
 assert.equal(pendingCandidates(backup, { doc: 'other' }).length, 0)
 assert.equal(pendingCandidates(backup, { limit: 0 }).length, 1)
+const manualBackup = {
+  ...backup,
+  documents: [
+    ...backup.documents,
+    {
+      id: 'dsh:session-goal-only:1-2',
+      analysis: { action: 'manual-review', emptyUser: true },
+      original: { original_text: 'Session turn (dsh):\nUser: <goal_round>only</goal_round>\nAssistant: 完成。' },
+      cleanedText: null,
+    },
+  ],
+}
+assert.equal(pendingCandidates(manualBackup).length, 1, 'manual-review docs are excluded from migration')
+assert.deepEqual(manualReviewEntries(manualBackup), [
+  { id: 'dsh:session-goal-only:1-2', reason: 'User segment is empty after cleaning', emptyUser: true },
+])
 assert.throws(() => buildRetainItem({ ...backup.documents[0], analysis: { action: 'manual-review' } }), /not a clean-candidate/)
 assert.deepEqual(parseArgs(['--backup', 'b.json', '--bank', 'x', '--confirm', 'x', '--apply', '--limit', '2', '--json']), {
   backup: 'b.json', bank: 'x', confirm: 'x', apply: true, doc: '', limit: 2, json: true, help: false,

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.231.0
+
+- **Migration dry-run names excluded manual-review documents**
+  (`scripts/migrate-retained-context.mjs`): the dry-run preview now ships a
+  `manualReview` list (id + reason: empty User segment after cleaning, or
+  residual harness text) and prints those documents explicitly as excluded
+  from migration; `--apply` results also carry the list. They were already
+  excluded from `clean-candidate` migration, so no destructive behaviour
+  changes. Regression: `test/retained-migration.mjs`. The client chip is
+  `v0.231.0`.
+
 ## 0.230.0
 
 - **Explicit retained-document migration CLI** (`scripts/migrate-retained-context.mjs`,
