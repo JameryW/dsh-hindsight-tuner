@@ -492,6 +492,7 @@ changing the memory backend.
 | 0.231 | migration dry-run surfaces manual-review exclusions | `manualReviewEntries()` lists documents whose cleaned User segment is empty or still contains residual harness text; dry-run prints them separately and JSON/preview results include id+reason; clean-candidate-only migration logic unchanged |
 | 0.232 | truncated goal/time tails removed; migration idempotent | cleaner removes unclosed `<goal_*>` through end of User segment and `Browser time zone…`/`Elapsed since…` time lines; residual check covers `goal_complete`/`goal_round`; migration detects already-clean documents with GET-only and reports `already-clean`; regression in retained-context and retained-migration tests |
 | 0.233 | endpoint-less success no longer proves stale-process recovery | verify-live and status require the newer success's recorded endpoint to match the configured origin; all built-in `*_ok` tool rows in index.js now carry endpoint (lane rows already did); missing endpoint keeps stale warning; origin-recovery/smoke regressions |
+| 0.234 | remaining-work phrases join bare continuations | `lib/governor.js` continuation actions add 剩余/余下的/剩下的/收尾/扫尾/跟进 so generic follow-up prompts are skipped instead of carried as the task; a real session probe now carries the review task + migration confirmation and classifies `summary`; continuation-query regression |
 | 1.0 | unified memory governance for distributed DAG agents | only on real production demand |
 
 Decision tree: P0 retry structure solves most repeated failures → keep `R2` and

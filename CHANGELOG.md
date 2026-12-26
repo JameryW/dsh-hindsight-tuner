@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.234.0
+
+- **Remaining-work continuations are recognised as bare continuations**
+  (`lib/governor.js`): `继续剩余`, `继续余下的`, `继续剩下的`, `继续收尾`,
+  `继续扫尾` and `继续跟进` are generic asks to keep going and are now skipped
+  when collecting the prior substantive user prompts instead of being carried
+  as if they were the task. In a real session where `继续剩余` followed
+  `确认全量迁移生产 bank`, the next bare `继续` now inherits the earlier review
+  task and the migration confirmation, and the enriched query classifies as
+  `summary` instead of `fact`. Regression: `test/continuation-query.mjs`.
+  The client chip is `v0.234.0`.
+
 ## 0.233.0
 
 - **Missing endpoint is no longer proof of stale-process recovery**
