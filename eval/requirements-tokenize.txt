@@ -1,0 +1,5 @@
+# Optional local tokenizer dependencies only; no model weights or torch needed.
+transformers==4.57.6
+tokenizers==0.22.2
+Jinja2==3.1.6
+huggingface-hub==0.36.2

@@ -19,7 +19,8 @@
     "audit:retained": "node scripts/audit-retained-context.mjs",
     "migrate:retained": "node scripts/migrate-retained-context.mjs",
     "trajectory": "node eval/trajectory-export.mjs",
-    "trajectory:revenue-pack": "node eval/trajectory-revenue-pack.mjs"
+    "trajectory:revenue-pack": "node eval/trajectory-revenue-pack.mjs",
+    "trajectory:tokenize": "node eval/trajectory-tokenize.mjs"
   },
   "exports": {
     ".": "./index.js",

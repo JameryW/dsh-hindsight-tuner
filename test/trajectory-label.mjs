@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import {createServer} from 'node:http'
 import {spawn,spawnSync} from 'node:child_process'
-import {mkdtempSync,readFileSync,writeFileSync,readdirSync,rmSync,existsSync} from 'node:fs'
+import {mkdtempSync,readFileSync,writeFileSync,readdirSync,rmSync,existsSync,mkdirSync,copyFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
@@ -161,5 +161,20 @@ try{
     const a=plans.anthropic;const result=produceDecisionLabels({report:a.report,captures:a.caps,plan:a.pack.plan});assert.equal(a.report.rows[0].passed,true);assert.equal(result.audit.accepted,2);assert.equal(result.audit.masked,1)
     const final=compileTrajectories({report:a.report,captures:a.caps,labels:result.labels});assert.equal(final.eligibleDecisions,2)
   })
+  const [arg,destination,...extra]=process.argv.slice(2)
+  if(arg!==undefined){
+    assert.equal(arg,'--export-fixture');assert.ok(destination&&!extra.length)
+    // Explicit synthetic-only export for tokenizer integration, exclusive directory.
+    mkdirSync(destination,{mode:0o700})
+    try{
+      const openaiOut=join(destination,'openai');mkdirSync(openaiOut,{mode:0o700})
+      for(const name of ['manifest.json','decisions.jsonl'])copyFileSync(join(exportDir,name),join(openaiOut,name))
+      const anth=plans.anthropic,anthLabel=produceDecisionLabels({report:anth.report,captures:anth.caps,plan:anth.pack.plan})
+      const {examples,...manifest}=compileTrajectories({report:anth.report,captures:anth.caps,labels:anthLabel.labels})
+      const antOut=join(destination,'anthropic');mkdirSync(antOut,{mode:0o700})
+      writeFileSync(join(antOut,'manifest.json'),JSON.stringify({...manifest,examplesHash:digest(examples)},null,2)+'\n',{mode:0o600})
+      writeFileSync(join(antOut,'decisions.jsonl'),examples.map(r=>JSON.stringify(r)).join('\n')+'\n',{mode:0o600})
+    }catch(e){rmSync(destination,{recursive:true,force:true});throw e}
+  }
   console.log(`trajectory label test: ${n} checks passed (actual eval CLI + mock HTTP; no real model)`)
 }finally{await new Promise(resolve=>server.close(resolve));rmSync(root,{recursive:true,force:true})}
