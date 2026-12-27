@@ -76,6 +76,7 @@ jobs:
         run: |
           node test/trace-capture.mjs
           node test/trajectory.mjs
+          node test/trajectory-label.mjs
           node test/trace-audit.mjs
           node test/outcomes.mjs
       - name: Strict memory snapshot and durable retain outbox

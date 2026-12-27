@@ -3,6 +3,7 @@
 import { mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { compileTrajectories, digest, parseTrajectory, LABEL_SCHEMA } from './trajectory.mjs'
+import { produceDecisionLabels } from './trajectory-label.mjs'
 
 function loadJson(file) { return JSON.parse(readFileSync(file, 'utf8')) }
 function loadCaptures(dir) {
@@ -14,12 +15,12 @@ function loadCaptures(dir) {
 }
 function args(argv) {
   const [mode,...rest] = argv, out={ mode }
-  const allowed = new Set(['--report','--captures','--labels','--out','--budget','--ratio','--threshold'])
+  const allowed = new Set(['--report','--captures','--labels','--plan','--out','--budget','--ratio','--threshold'])
   for (let i=0;i<rest.length;i+=2) {
     if (!allowed.has(rest[i]) || !rest[i+1] || rest[i+1].startsWith('--') || Object.hasOwn(out,rest[i].slice(2))) throw new Error(`invalid argument: ${rest[i]}`)
     out[rest[i].slice(2)] = rest[i+1]
   }
-  if (!['inspect','compile'].includes(mode) || !out.report || !out.captures || !out.out || (mode==='compile' && !out.labels)) throw new Error('Usage: trajectory-export.mjs inspect|compile --report report.json --captures DIR --out NEW_DIR [--labels labels.json --budget N --ratio N --threshold F]')
+  if (!['inspect','label','compile'].includes(mode) || !out.report || !out.captures || !out.out || (mode==='compile' && !out.labels) || (mode==='label' && !out.plan)) throw new Error('Usage: trajectory-export.mjs inspect|label|compile --report report.json --captures DIR --out NEW_DIR [--plan plan.json | --labels labels.json --budget N --ratio N --threshold F]')
   return out
 }
 function main() {
@@ -38,6 +39,8 @@ function main() {
       decisions:captures.filter(c=>bySession.has(c.header.sessionId)).flatMap(c=>c.decisions.map(d=>({ sessionId:d.sessionId,step:d.step,stateHash:d.stateHash,stage:'',decision:'mask',source:'observed',
         observedActionHash:d.actionHash, visibleMessages:d.request.messages.map((m,i)=>({messageIndex:i,hash:digest(m)})), receipt:null }))),
     }
+  } else if (opt.mode==='label') {
+    result=produceDecisionLabels({report,captures,plan:loadJson(opt.plan)})
   } else {
     result=compileTrajectories({report,captures,labels:loadJson(opt.labels),
       ...(opt.budget===undefined?{}:{budget:Number(opt.budget)}), ...(opt.ratio===undefined?{}:{ratio:Number(opt.ratio)}), ...(opt.threshold===undefined?{}:{threshold:Number(opt.threshold)})})
@@ -47,6 +50,10 @@ function main() {
     if (opt.mode==='inspect') {
       writeFileSync(join(folder,'labels.template.json'),JSON.stringify(result,null,2)+'\n',{mode:0o600,flag:'wx'})
       console.log(`wrote ${result.decisions.length} decision label slots (all masked; no verifier receipts)`)
+    } else if (opt.mode==='label') {
+      writeFileSync(join(folder,'labels.json'),JSON.stringify(result.labels,null,2)+'\n',{mode:0o600,flag:'wx'})
+      writeFileSync(join(folder,'label-audit.json'),JSON.stringify(result.audit,null,2)+'\n',{mode:0o600,flag:'wx'})
+      console.log(`labelled ${result.audit.accepted} verified and ${result.audit.masked} masked decisions`)
     } else {
       const {examples,...manifest}=result
       const rows=examples.map(e=>JSON.stringify(e)).join('\n')
