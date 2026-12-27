@@ -11,6 +11,7 @@ import { isSafeSessionId } from './trace-capture.mjs'
 
 export const TRAJECTORY_ENV = 'HINDSIGHT_EVAL_TRAJECTORY_DIR'
 export const CAPTURE_SCHEMA = 'dsh-hindsight-tuner/trajectory@1'
+export const EXECUTION_CAPTURE_SCHEMA = 'dsh-hindsight-tuner/trajectory@2'
 export const LABEL_SCHEMA = 'dsh-hindsight-tuner/decision-labels@1'
 export const EXPORT_SCHEMA = 'dsh-hindsight-tuner/sft-export@1'
 const record = (x) => x !== null && typeof x === 'object' && !Array.isArray(x)
@@ -23,8 +24,9 @@ export const stateDigest = (provider, request) => digest({ provider, request })
 /** Explicit directory, outside the tool workspace; no implicit home writes.
  * The operator must provision a private directory; this is not an OS sandbox.
  */
-export function createTrajectoryCapture({ directory, rootDir, sessionId, provider, hinted }) {
+export function createTrajectoryCapture({ directory, rootDir, sessionId, provider, hinted, recordExecution = false }) {
   if (!directory) return null
+  require(!recordExecution||provider!=='anthropic','execution capture currently requires OpenAI-compatible provider')
   require(isAbsolute(directory), 'trajectory directory must be absolute')
   const dir = realpathSync(directory)
   const info = statSync(dir)
@@ -34,18 +36,26 @@ export function createTrajectoryCapture({ directory, rootDir, sessionId, provide
   require(rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel), 'trajectory directory must be outside the agent workspace')
   require(isSafeSessionId(sessionId) && sessionId === sessionId.trim(), 'invalid trajectory sessionId')
   const fd = openSync(join(dir, `${sessionId}.trajectory.jsonl`), 'wx', 0o600)
-  let count = 0
+  let count = 0, current = null, lastCall = -1
   let closed = false
   const write = (value) => appendFileSync(fd, `${JSON.stringify(value)}\n`, 'utf8')
-  try { write({ schema: CAPTURE_SCHEMA, kind: 'header', sessionId, provider, hinted: Boolean(hinted) }) }
+  try { write({ schema: recordExecution ? EXECUTION_CAPTURE_SCHEMA : CAPTURE_SCHEMA, kind: 'header', sessionId, provider, hinted: Boolean(hinted) }) }
   catch (e) { closeSync(fd); throw e }
   return {
     decision(request, action) {
       require(!closed, 'trajectory already closed')
       const step = count + 1
-      write({ kind: 'decision', sessionId, step, request, action,
-        stateHash: stateDigest(provider, request), actionHash: digest(action) })
-      count = step
+      current = { kind: 'decision', sessionId, step, request, action,
+        stateHash: stateDigest(provider, request), actionHash: digest(action) }
+      write(current)
+      count = step; lastCall = -1
+    },
+    execution(callIndex, result) {
+      if (!recordExecution) return
+      require(!closed && current && callIndex > lastCall, 'invalid execution event order')
+      const event = {kind:'execution',sessionId,step:count,callIndex,stateHash:current.stateHash,actionHash:current.actionHash,result}
+      require(validExecutionEvent(current,event), 'invalid execution event')
+      write({...event,eventHash:digest(event)});lastCall=callIndex
     },
     finish(reason) {
       require(['final', 'step-limit'].includes(reason), 'invalid trajectory end reason')
@@ -58,18 +68,44 @@ export function createTrajectoryCapture({ directory, rootDir, sessionId, provide
 export function parseTrajectory(text) {
   const lines = text.trim().split('\n').map((line) => JSON.parse(line))
   const [header, ...rest] = lines
-  require(header?.schema === CAPTURE_SCHEMA && header.kind === 'header' && isSafeSessionId(header.sessionId) && typeof header.hinted === 'boolean', 'invalid trajectory header')
+  require([CAPTURE_SCHEMA,EXECUTION_CAPTURE_SCHEMA].includes(header?.schema) && header.kind === 'header' && isSafeSessionId(header.sessionId) && typeof header.hinted === 'boolean', 'invalid trajectory header')
   require(['openai', 'deepseek', 'ollama', 'anthropic'].includes(header.provider), 'invalid provider')
   const last = rest.at(-1)
   const ended = last?.kind === 'end'
-  const decisions = ended ? rest.slice(0, -1) : rest
-  for (const [i, d] of decisions.entries()) {
-    require(d.kind === 'decision' && d.sessionId === header.sessionId && d.step === i + 1, 'non-contiguous trajectory')
+  const decisions = [], executions = []
+  let lastCall=-1
+  for (const d of ended ? rest.slice(0,-1) : rest) {
+    if(d.kind==='execution'){
+      const {eventHash,...event}=d
+      require(header.schema===EXECUTION_CAPTURE_SCHEMA && header.provider!=='anthropic' && event.callIndex>lastCall &&
+        eventHash===digest(event)&&validExecutionEvent(decisions.at(-1),event),'invalid execution event binding/order')
+      executions.push(d);lastCall=event.callIndex;continue
+    }
+    require(d.kind === 'decision' && d.sessionId === header.sessionId && d.step === decisions.length + 1, 'non-contiguous trajectory')
     require(record(d.request) && Array.isArray(d.request.messages) && Array.isArray(d.request.tools) && nonempty(d.request.model), 'invalid captured request')
     require(d.stateHash === stateDigest(header.provider, d.request) && d.actionHash === digest(d.action), 'trajectory content hash mismatch')
+    decisions.push(d);lastCall=-1
   }
   if (ended) require(last.sessionId === header.sessionId && last.steps === decisions.length && ['final', 'step-limit'].includes(last.reason), 'invalid trajectory footer')
-  return { header, decisions, ended, reason: ended ? last.reason : null }
+  return { header, decisions, ended, reason: ended ? last.reason : null, ...(header.schema===EXECUTION_CAPTURE_SCHEMA?{executions}:{}) }
+}
+
+/** A runner-owned return from an actual call, not model text. Hashes bind
+ * local capture bytes; they are not signatures or proof of arbitrary effects. */
+function validExecutionEvent(d,e){
+  const call=d?.action?.tool_calls?.[e.callIndex]
+  return Boolean(d&&Number.isInteger(e.callIndex)&&e.callIndex>=0&&call&&nonempty(call.id)&&
+    d.sessionId===e.sessionId&&d.step===e.step&&d.stateHash===e.stateHash&&d.actionHash===e.actionHash&&
+    e.result?.role==='tool'&&e.result.tool_call_id===call.id&&typeof e.result.content==='string'&&
+    Object.keys(e.result).sort().join(',')==='content,role,tool_call_id')
+}
+export function recordedExecution(cap,d){
+  if(cap?.header?.schema!==EXECUTION_CAPTURE_SCHEMA||!cap.ended||cap.header.sessionId!==d.sessionId||
+    !Array.isArray(d.action.tool_calls)||d.action.tool_calls.length!==1)return null
+  const matches=(cap.executions??[]).filter(e=>e.step===d.step)
+  if(matches.length!==1)return null
+  const {eventHash,...event}=matches[0]
+  return eventHash===digest(event)&&validExecutionEvent(d,event)&&event.callIndex===0?matches[0]:null
 }
 
 /** Only content-bearing public assistant actions. No hidden reasoning target.
@@ -145,7 +181,7 @@ export function allocate(weights, budget) {
  * episode or mistake rejection from a failing one. Each trained turn requires
  * its own independent verification. Only explicit train tasks are exported.
  */
-export function compileTrajectories({ report, captures, labels, budget, ratio = 8, threshold = 0.1 }) {
+export function compileTrajectories({ report, captures, labels, budget, ratio = 8, threshold = 0.1, replayOnlySessions = [] }) {
   require(Array.isArray(report?.rows), 'eval report must contain rows')
   require(labels?.schema === LABEL_SCHEMA && record(labels.tasks) && record(labels.families) && Array.isArray(labels.decisions), 'invalid label manifest')
   require(Number.isFinite(ratio) && ratio >= 1 && ratio <= 32 && threshold > 0 && threshold <= 1, 'invalid bottleneck parameters')
@@ -163,10 +199,12 @@ export function compileTrajectories({ report, captures, labels, budget, ratio = 
     require(!bySession.has(id), 'duplicate captured sessionId'); bySession.set(id,cap)
     for (const d of cap.decisions) indexed.set(key(id,d.step),d)
   }
+  const replayOnly=new Set(replayOnlySessions)
+  require(replayOnly.size===replayOnlySessions.length&&[...replayOnly].every(id=>sessions.has(id)&&bySession.has(id)), 'invalid replay-only sessions')
   const labelMap = new Map(), receiptCounts = new Map()
   for (const label of labels.decisions) {
     const id = key(label.sessionId,label.step), d = indexed.get(id)
-    require(d && sessions.has(label.sessionId) && d.stateHash === label.stateHash && !labelMap.has(id), 'unknown, unjoined, mismatched or duplicate decision label')
+    require(d && sessions.has(label.sessionId) && !replayOnly.has(label.sessionId) && d.stateHash === label.stateHash && !labelMap.has(id), 'unknown, unjoined, mismatched or duplicate decision label')
     labelMap.set(id,label)
     if (label.decision === 'accept' && nonempty(label.receipt?.receiptId)) receiptCounts.set(label.receipt.receiptId,(receiptCounts.get(label.receipt.receiptId) ?? 0)+1)
   }
@@ -180,6 +218,7 @@ export function compileTrajectories({ report, captures, labels, budget, ratio = 
     const task = Object.hasOwn(labels.tasks,row.taskId) ? labels.tasks[row.taskId] : null
     if (!task || !['train','heldout'].includes(task.split)) { skip('unassigned-task'); continue }
     for (const d of cap.decisions) (task.split === 'train' ? trainStates : heldoutStates).add(d.stateHash)
+    if(replayOnly.has(id)){require(task.split==='train','replay-only must be train');skip('replay-only-episode');continue}
     if (task.split === 'heldout') { skip('heldout-episode'); continue }
     if (!cap.ended || !cap.decisions.length) { skip('incomplete-capture'); continue }
     if (cap.header.hinted) { skip('hinted-episode'); continue }
@@ -218,12 +257,19 @@ export function compileTrajectories({ report, captures, labels, budget, ratio = 
             !replayDecision || replayDecision.stateHash !== d.stateHash || replayDecision.actionHash !== digest(label.action)) {
           skip('unmatched-recorded-replay'); continue
         }
+        if(rr.replayExecutionHash&&!replayOnly.has(rr.replaySessionId)){skip('replay-execution-scope-mismatch');continue}
+        if(replayOnly.has(rr.replaySessionId)){
+          const event=recordedExecution(replayCap,replayDecision)
+          if(!replayRow.passed||!event||event.eventHash!==rr.replayExecutionHash||event.result.content!=='Wrote result.json'){
+            skip('unconfirmed-replay-execution');continue
+          }
+        }
       }
       const target = label.source === 'observed' ? d.action : label.action
       eligible.push({ sessionId:id, step:d.step, taskId:row.taskId, arm:row.arm, repeat:row.repeat, attempt:row.attempt, episodePassed:row.passed,
         family:task.family, cohortKey, stage:label.stage, provider:cap.header.provider, stateHash:d.stateHash, actionHash:digest(target),
         source:label.source, receiptId:label.receipt.receiptId, verifierId:label.receipt.verifierId, snapshotId:label.receipt.snapshotId,
-        ...(label.source === 'replayed' ? { replaySessionId:label.receipt.replaySessionId, replayStep:label.receipt.replayStep } : {}), evidence:label.receipt.evidence,
+        ...(label.source === 'replayed' ? { replaySessionId:label.receipt.replaySessionId, replayStep:label.receipt.replayStep, ...(label.receipt.replayExecutionHash?{replayExecutionHash:label.receipt.replayExecutionHash}:{}) } : {}), evidence:label.receipt.evidence,
         request:d.request, target, lossMask:{ request:0,target:1 } })
     }
   }

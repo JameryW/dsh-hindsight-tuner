@@ -505,7 +505,8 @@ export async function runOpenAiCompatibleAgent({
     let capture = null
     try {
       capture = createTrajectoryCapture({ directory: env[TRAJECTORY_ENV], rootDir, sessionId: session.header.id,
-        provider: endpoint.provider, hinted: effectivePrompt !== String(prompt ?? '') })
+        provider: endpoint.provider, hinted: effectivePrompt !== String(prompt ?? ''),
+        recordExecution: endpoint.provider !== 'anthropic' && env.HINDSIGHT_EVAL_TRAJECTORY_EXECUTION === 'true' })
       let userMessages = [{ role: 'user', content: effectivePrompt }]
       if (memoryActive) {
         const decision = await runPreStepWaterfall(
@@ -647,7 +648,7 @@ export async function runOpenAiCompatibleAgent({
           tool_calls: toolCalls,
         })
 
-        for (const call of toolCalls) {
+        for (const [callIndex,call] of toolCalls.entries()) {
           const toolName = call?.function?.name ?? ''
           let args = {}
           try {
@@ -657,7 +658,9 @@ export async function runOpenAiCompatibleAgent({
             continue
           }
           const toolOut = await executeAgentTool(toolName, args, toolCtx)
-          messages.push({ role: 'tool', tool_call_id: call.id, content: String(toolOut) })
+          const result = { role: 'tool', tool_call_id: call.id, content: String(toolOut) }
+          capture?.execution(callIndex,result)
+          messages.push(result)
         }
       }
 

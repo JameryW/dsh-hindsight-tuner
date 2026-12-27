@@ -261,13 +261,23 @@ def arm_summary(rows, counts):
     return summary
 
 
+def source_stage_summary(rows,counts):
+    # Source and stage are correlated in a mixed oracle/behavior pool. Report
+    # this separately from arm_summary to preserve older trainer manifests.
+    cells=defaultdict(lambda:{'draws':0,'supervised_tokens':0,'sequence_tokens':0})
+    for r,n in zip(rows,counts):
+        c=cells[(r['cohortKey'],r.get('source','unspecified'),r['stage'])]
+        c['draws']+=n;c['supervised_tokens']+=n*r['supervised_tokens'];c['sequence_tokens']+=n*r['sequence_tokens']
+    return [{'cohortKey':k[0],'source':k[1],'stage':k[2],**v} for k,v in sorted(cells.items())]
+
+
 def token_arms(rows,budget,kind,min_draws=0):
     need(rows and kind in ('supervised','sequence'),'invalid token-budget kind or empty pool')
     key=kind+'_tokens';costs=[r[key] for r in rows]
     uniform=allocate_tokens(costs,[1]*len(rows),budget,min_draws);cdup=allocate_tokens(costs,[r['sampleWeight'] for r in rows],budget,min_draws)
     a,b=arm_summary(rows,uniform),arm_summary(rows,cdup)
     need(a[key]==b[key]==budget,'budget equality mismatch')
-    return uniform,cdup,{'uniform':a,'cdup':b,'budget_kind':kind,'budget':budget,'minimum_draws_per_decision':min_draws,'equal_budget':True,'identical_draw_schedule':uniform==cdup,'stage_supervised_mix_changed':[(x['cohortKey'],x['stage'],x['supervised_tokens']) for x in a['stages']]!=[(x['cohortKey'],x['stage'],x['supervised_tokens']) for x in b['stages']]}
+    return uniform,cdup,{'uniform':a,'cdup':b,'budget_kind':kind,'budget':budget,'minimum_draws_per_decision':min_draws,'equal_budget':True,'identical_draw_schedule':uniform==cdup,'stage_supervised_mix_changed':[(x['cohortKey'],x['stage'],x['supervised_tokens']) for x in a['stages']]!=[(x['cohortKey'],x['stage'],x['supervised_tokens']) for x in b['stages']], 'source_stage_mix':{'uniform':source_stage_summary(rows,uniform),'cdup':source_stage_summary(rows,cdup)}}
 
 
 def file_hash(path):
