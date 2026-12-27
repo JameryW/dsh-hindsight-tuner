@@ -59,8 +59,9 @@ def render_prefix(tokenizer,request):
 
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--decode-diagnostics',action='store_true');p.add_argument('--factorial-output');p.add_argument('--factorial-result-sha256');p.add_argument('--heldout-dataset');p.add_argument('--split-proof');p.add_argument('--training-output');p.add_argument('--dataset');p.add_argument('--preflight-model');p.add_argument('--base-model');p.add_argument('--dtype',choices=['float32','bfloat16'],default='float32');p.add_argument('--tokenizer',required=True);p.add_argument('--arm',choices=['baseline','uniform','cdup','observed_uniform','observed_cdup','mixed_uniform','mixed_cdup'],required=True);p.add_argument('--port',type=int,default=0);p.add_argument('--max-new-tokens',type=int,default=128);p.add_argument('--threads',type=int,default=2);args=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--decode-diagnostics',action='store_true');p.add_argument('--curriculum-output');p.add_argument('--curriculum-result-sha256');p.add_argument('--curriculum-dataset');p.add_argument('--curriculum-proof');p.add_argument('--curriculum-proof-sha256');p.add_argument('--curriculum-arm',choices=['frozen','targeted']);p.add_argument('--factorial-output');p.add_argument('--factorial-result-sha256');p.add_argument('--heldout-dataset');p.add_argument('--split-proof');p.add_argument('--training-output');p.add_argument('--dataset');p.add_argument('--preflight-model');p.add_argument('--base-model');p.add_argument('--dtype',choices=['float32','bfloat16'],default='float32');p.add_argument('--tokenizer',required=True);p.add_argument('--arm',choices=['baseline','uniform','cdup','observed_uniform','observed_cdup','mixed_uniform','mixed_cdup'],required=True);p.add_argument('--port',type=int,default=0);p.add_argument('--max-new-tokens',type=int,default=128);p.add_argument('--threads',type=int,default=2);args=p.parse_args()
     need(0<=args.port<=65535 and 1<=args.max_new_tokens<=512 and 1<=args.threads<=64,'invalid serve options')
+    need(not args.curriculum_output or args.factorial_output,'curriculum requires original factorial checkpoint')
     from transformers import AutoModelForCausalLM
     import torch
     tok,identity=load_tokenizer(args.tokenizer,None,None)
@@ -69,6 +70,10 @@ def main():
         from trajectory_factorial import ARMS
         need(args.arm in ARMS and all((args.factorial_result_sha256,args.dataset,args.heldout_dataset,args.split_proof,args.base_model)) and not args.training_output and not args.preflight_model,'explicit factorial checkpoint inputs required')
         model,train_prefixes,provenance=load_factorial_policy(args,identity)
+        if args.curriculum_output:
+            need(all((args.curriculum_result_sha256,args.curriculum_dataset,args.curriculum_proof,args.curriculum_proof_sha256,args.curriculum_arm)) and args.arm=='mixed_cdup','explicit curriculum policy inputs required')
+            from trajectory_curriculum_policy import load_curriculum_policy
+            model,train_prefixes,provenance=load_curriculum_policy(args,model,train_prefixes,provenance)
     elif args.preflight_model:
         need(args.arm=='baseline' and not args.training_output and not args.dataset and not args.base_model,'preflight is baseline only, not a trained pair')
         cp=Path(args.preflight_model).resolve(strict=True);need(list(cp.glob('*.safetensors')),'local safetensors required')

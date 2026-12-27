@@ -2970,3 +2970,90 @@ two stale-cache cases chose reuse and cache evidence rather than recompute
 reuse despite compute evidence and incorrect numeric value. This separates
 prompt-sensitive tool selection, termination, and cache semantics. It is
 not evidence of production robustness or a training treatment effect.
+
+### V13: independent synthetic curriculum warm-start diagnostic
+
+V12 identifies two bottlenecks: prompt-sensitive non-allowlisted first
+tool generation, and cache decision/evidence errors after a valid read.
+V13 creates a NEW synthetic curriculum rather than training on V12
+heldout outcomes. It uses two matched cache groups (gross and net), each
+with identical authoritative numbers/version/snapshot across valid,
+stale-version, stale-snapshot, stale-number and no-cache conditions, plus
+two unpublished cases. New prompt wording and registry/task IDs must be
+disjoint from the pinned prior V10 campaign and V12 prompt-pair plan.
+The new heldout contains six other synthetic registries crossed with
+two unseen prompts. No heldout workspace is materialized during oracle
+collection or optimization.
+
+```sh
+node eval/trajectory-curriculum-bank.mjs BANK_OUT PRIOR_CAMPAIGN PRIOR_CAMPAIGN_SHA V12_PLAN V12_PLAN_SHA
+node eval/trajectory-tokenize.mjs --input BANK_OUT/candidate-export \
+  --tokenizer LOCAL_PINNED_TOKENIZER --out TOKENS_OUT --budget 4000 \
+  --min-draws 1 --purpose evaluation-only
+```
+
+This is 12 actual scripted oracle runner/checker executions, deduplicated
+to four first-read and twelve write targets. The dataset stays
+evaluation-only; the general trainer cannot promote it. The token audit
+schedule is independent of the special curriculum objective below.
+
+```sh
+python eval/trajectory_curriculum.py --factorial-output V10_OUTPUT \
+  --factorial-result-sha256 V10_RESULT_SHA --dataset V9_TOKENS \
+  --heldout-dataset V10_HELDOUT_TOKENS --split-proof V10_SPLIT_PROOF \
+  --base-model LOCAL_PINNED_BASE --curriculum-dataset TOKENS_OUT \
+  --curriculum-proof BANK_OUT/proof.json --curriculum-proof-sha256 PROOF_SHA \
+  --out WARM_OUTPUT --acknowledge-synthetic-oracle --threads 2 --lr 0.001
+```
+
+Warm-start the actual V10 mixed-CDUP adapter, one real AdamW step, unchanged
+frozen base and LoRA structure. Each of the 16 unique targets is used once;
+read and write groups are separately normalized by supervised token count,
+weighted 0.5 each. No equal-compute or four-arm efficacy claim. Verify
+the original result, tokenizer, adapter/state hashes, split proof and source
+provenance; exact task/state/rendered prefix overlap with the original
+V10 source is rejected. Preserve original checkpoint.
+
+Launch the original V10 factorial-bound policy with the new
+`--curriculum-output WARM_OUTPUT --curriculum-result-sha256 WARM_RESULT_SHA
+--curriculum-dataset TOKENS_OUT --curriculum-proof BANK_OUT/proof.json
+--curriculum-proof-sha256 PROOF_SHA --curriculum-arm frozen` (then targeted)
+arguments, plus `--arm mixed_cdup --decode-diagnostics --max-new-tokens 96
+--threads 2`. Both arms deny old and new training prefixes. The targeted
+arm loads the exact new adapter and verifies its full parameter digest.
+
+```sh
+node eval/trajectory-curriculum-rollout.mjs --out PRIVATE_ROLLOUT \
+  --arm frozen --endpoint http://127.0.0.1:PORT \
+  --resultPath WARM_OUTPUT/curriculum-result.json --resultSha WARM_RESULT_SHA \
+  --proofPath BANK_OUT/proof.json --proofSha PROOF_SHA \
+  --planPath BANK_OUT/plan.json --originalResultPath V10_OUTPUT/experiment-result.json
+```
+
+Repeat for targeted. 12 planned slots per arm, six paired registry cases
+crossed with two prompts, same initial visible states, same greedy 96
+tokens/four turns, 300s request/600s episode. Original V12 strict scoring,
+read reach and conditional first/semantic diagnostics. One attempt per
+slot, resumable journal; explicit stale lock recovery after workers stop.
+No new updates during rollout, no forced read or answer repair. Report
+paired gains/losses, null contrasts for infrastructure-contaminated
+pairs. This before/after diagnostic does not isolate read vs write
+training contribution or demonstrate generalization to other domains.
+CI runs local scripted oracle and paired runner controls, not models;
+optional tiny torch test checks the balanced gradient.
+
+Local V13 warm-start pilot (new seeds 7141/7241): 12 actual verified
+oracle episodes, 4 unique first reads / 12 unique writes, 84/795
+supervised tokens in the actual step. One optimizer update, balanced
+pre-update NLL 0.110278; parameter state changed and frozen base digest
+unchanged. Full paired rollout completed 24/24 actual rows with 0 infra.
+Frozen: 0/12 read, 0/12 strict (all first outputs final text). Targeted:
+12/12 read, 9 result objects, 0/12 strict. Twelve paired read gains, zero
+strict gains/losses. Among read-reached targeted cases, decision 2/12,
+version 8/10, change 6/10, evidence 4/12. Both valid-cache cases choose
+reuse with correct number but compute receipt; all six stale-cache cases
+choose reuse even when compute receipt is selected. Missing-cache and
+unpublished outcomes include invalid JSON, no EOS and repeated actions.
+Frozen conditional calculation rates are undefined because none reached
+a verified read. One update improved first-stage reach here, not end-to-end
+success; stage attribution or wider efficacy is not established.
