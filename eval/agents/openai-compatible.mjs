@@ -708,6 +708,9 @@ function invokedDirectly() {
 if (invokedDirectly()) {
   ;(async () => {
     const cli = parseCliArgs(process.argv.slice(2))
+    const timeoutMs = process.env.HINDSIGHT_EVAL_LLM_REQUEST_TIMEOUT_MS === undefined
+      ? 120_000 : Number(process.env.HINDSIGHT_EVAL_LLM_REQUEST_TIMEOUT_MS)
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 600_000) throw new Error('invalid eval LLM request timeout')
     const prompt = await readStdin()
     const allowShell = cli.allowShell !== false && parseBoolEnv(process.env.HINDSIGHT_EVAL_ALLOW_SHELL, true)
     const out = await runOpenAiCompatibleAgent({
@@ -718,6 +721,7 @@ if (invokedDirectly()) {
       provider: cli.provider,
       model: cli.model,
       maxSteps: cli.maxSteps,
+      timeoutMs,
       allowShell,
     })
     process.stdout.write(`${JSON.stringify(out)}\n`)
