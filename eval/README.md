@@ -3155,3 +3155,104 @@ Absent cache/unpublished remain incorrect. This is a descriptive
 six-registry matched pilot; preserve positive valid-cache and defer
 controls in a class-balanced next intervention, no claim of statistical
 significance or production improvement.
+
+### V15: macro-class balancing, numeric contrast and explicit positive-control gate
+
+V14 moved from reuse bias to over-recompute. V15 freezes two NEW matched
+gross/net training groups (valid, stale version, stale snapshot, stale
+number, no cache) plus two unpublished cases. Twelve positive and 24
+negative checker executions: 12 decision, 10 receipt, two stale-number
+contrasts. Negative numeric field uses the actually observed incorrect
+cache value while preserving all other fields. Each negative is an actual
+independent checker rejection with the exact same observed request state
+and one altered field. No V14 heldout answer is used. Six new heldout
+registries are crossed with the prior evaluation prompts for comparability,
+not fresh-prompt generalization. Train task IDs/registry/prompt bytes are
+distinct; exact rendered training prefixes from V10/V13/V14 are excluded.
+
+```sh
+node eval/trajectory-balanced-bank.mjs BANK_OUT V14_BANK_PLAN V14_PLAN_SHA
+```
+
+Train from the exact V14 full parameter state, not merely a similarly
+named adapter. Use the same V10/V13/V14 input arguments as in the semantic
+trainer, adding:
+
+```sh
+python eval/trajectory_balanced.py \
+  --factorial-output V10_OUTPUT --factorial-result-sha256 V10_RESULT_SHA \
+  --dataset V9_TOKENS --heldout-dataset V10_HELDOUT_TOKENS --split-proof V10_SPLIT_PROOF \
+  --base-model LOCAL_PINNED_BASE --curriculum-output V13_WARM_OUTPUT \
+  --curriculum-result-sha256 V13_RESULT_SHA --curriculum-dataset V13_TOKENS \
+  --curriculum-proof V13_PROOF --curriculum-proof-sha256 V13_PROOF_SHA \
+  --expected-v13-state V13_FULL_STATE_SHA --semantic-output V14_WARM_OUTPUT \
+  --semantic-result-sha256 V14_RESULT_SHA --semantic-bank V14_BANK \
+  --semantic-proof V14_PROOF --semantic-proof-sha256 V14_PROOF_SHA \
+  --expected-v14-state V14_FULL_STATE_SHA --balanced-bank BANK_OUT \
+  --balanced-proof BANK_OUT/proof.json --balanced-proof-sha256 PROOF_SHA \
+  --out BALANCED_OUT --acknowledge-synthetic-balanced --threads 2 --lr 0.0005
+```
+
+One real AdamW step, 5 equal-weight objectives: read per-token CE
+(six prior **training** read anchors plus four fresh anchors), macro-class
+positive write CE (each of reuse/recompute/defer separately normalized by
+supervised tokens; then equal weights), macro-class decision first-token
+logistic contrast (each class separately normalized by pair count),
+macro-role receipt contrast (reuse/cache vs recompute/compute equally
+weighted), numeric contrast from two observed stale-number counterfactuals.
+Actual positive decision classes 2/8/2; their write and decision objective
+weights are exactly equal, not proportional to sample count. This is
+reference-free first-divergence contrast, not DPO; shared prompt and
+preceding tokens required. The initial/final/frozen parameter and adapter
+hashes are checked, no heldout training. Margins measured on training
+pairs are not heldout metrics.
+
+Launch original V10 + targeted V13 + targeted V14 policy with
+`--semantic-arm targeted` and additionally
+`--balanced-output BALANCED_OUT --balanced-result-sha256 BALANCED_RESULT_SHA
+--balanced-bank BANK_OUT --balanced-proof BANK_OUT/proof.json
+--balanced-proof-sha256 PROOF_SHA --balanced-arm frozen
+--expected-v14-state V14_FULL_STATE_SHA`; repeat with targeted.
+Both arms deny exact prior and fresh training prefixes.
+
+```sh
+node eval/trajectory-balanced-rollout.mjs --out PRIVATE_ROLLOUT \
+  --arm frozen --endpoint http://127.0.0.1:PORT \
+  --resultPath BALANCED_OUT/balanced-result.json --resultSha BALANCED_RESULT_SHA \
+  --proofPath BANK_OUT/proof.json --proofSha PROOF_SHA \
+  --planPath BANK_OUT/plan.json --semanticResultPath V14_WARM_OUTPUT/semantic-result.json
+```
+
+Then run targeted using the same output; 12 slots/arm, greedy 96 tokens,
+4 steps, 300s request/600s episode; sealed paired rows, same initial state
+and unchanged strict score. Predeclared local control gate requires all
+verified reads, 2/2 valid-cache strict, 4/4 stale-version/snapshot strict,
+at least 1/2 stale-number and no-cache strict each, 2/2 defer strict, no
+paired strict loss and positive net strict gain. Explicitly report each
+failed condition; it is not a production promotion gate or an inferential
+statistical result. CI tests actual synthetic 12/24 checker runs, 24
+scripted evaluator rows, gate failure control and offline Python class
+denominators (optional actual tiny torch gradient equivalence).
+
+Local V15 pilot (seeds 7151/7251): parent V14 and frozen base hashes
+verified unchanged before update. One actual AdamW step (lr .0005),
+10 read and 12 write unique forwards, 210/783 supervised tokens.
+Write class token totals reuse 135 / recompute 556 / defer 92; each class
+has equal objective weight, not proportional to token count. Twenty-four
+actual first-divergence pairs. Train reuse decision mean margin
+-3.4375 -> -1.625 (0/2 positive both); reuse receipt positive 0/2 -> 2/2;
+numeric mean -5.71875 -> -3.8125 (0/2 positive both). Training margins
+are not rollout metrics.
+
+24/24 actual heldout rows and post receipts, 0 infrastructure failures.
+Both arms verified reads 12/12. Strict success V14-frozen 2/12 -> V15
+targeted 0/12: 0 gains, two losses (stale snapshot under both prompts),
+ten both fail. Decision 6/12 unchanged, evidence 7/12 unchanged,
+numeric 6/10 unchanged, version 4/10 -> 0/10. The two lost cases retain
+correct recompute, number and compute receipt but fail version and/or
+termination. The targeted valid cache still unnecessarily recomputes;
+numeric stale still copies the wrong value. Local gate fails all
+conditions except read reach. Do not treat this checkpoint as a success
+or promote it. Next diagnose version copying and numeric reasoning
+independently, preserve valid-cache positive controls, and compare
+new interventions against an unchanged frozen baseline.
