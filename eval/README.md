@@ -2346,3 +2346,65 @@ reference trainer executed the actual optimizer steps, respected the masks,
 and recorded exactly which denominators were (and were not) matched. The next
 scientific experiment requires a pretrained policy, a richer verified corpus,
 multiple seeds and independently held-out environment rollouts.
+
+### V5: paired closed-loop rollout, not teacher-forced loss
+
+Use `trajectory:train` with `--save-checkpoints`; V5 also saves the exact
+**baseline** before optimizer updates alongside `uniform` and `cdup`. Start
+three local servers (in separate shells, using the same Python environment as
+training). Each independently reloads the safe checkpoint and verifies its
+parameter hash against the training manifest, training dataset bytes and
+pinned tokenizer assets. No implicit model download, no repair of invalid
+generated calls, no shell, no memory, no forced tool selection. The restricted
+policy adapter allows only `read_file(registry.json)` and
+`write_file(result.json, content)`; every other generation terminates as an
+invalid action. Evaluation is synthetic and not an OS sandbox.
+
+```sh
+python eval/trajectory_policy.py --training-output /private/trained --dataset /private/train-tokens --tokenizer /local/qwen-tokenizer --arm baseline --port 18081
+python eval/trajectory_policy.py --training-output /private/trained --dataset /private/train-tokens --tokenizer /local/qwen-tokenizer --arm uniform --port 18082
+python eval/trajectory_policy.py --training-output /private/trained --dataset /private/train-tokens --tokenizer /local/qwen-tokenizer --arm cdup --port 18083
+# Once all 3 servers have printed their identities:
+npm run trajectory:rollout -- --baseline http://127.0.0.1:18081 --uniform http://127.0.0.1:18082 --cdup http://127.0.0.1:18083 --seed 42 --max-steps 4 --timeout 60000 --training-manifest /private/trained/training-manifest.json --training-dataset /private/train-tokens --out /private/rollout-42
+```
+
+The local endpoint identity is self-reported; the provided Python adapter
+verifies actual loaded tensors. Without the manifest and dataset flags, the
+runner accepts trusted operator-provided loopback endpoints for mock controls,
+with identity explicitly null. Do not use the unverified mode as model evidence.
+The supplied manifest and dataset must be paired; same decode budget, training
+manifest hash, seed and expected baseline/arm hash are required for all three.
+V4 checkpoints lack a baseline file; rerun training with V5 for that comparison.
+
+Six fixture episodes per arm: identical unpublished twins, valid gross reuse,
+stale gross cache under net definition with negative change, positive net
+change, and gross recompute without cache. The frozen fixture plan (including
+prompt and registry hash) is shared across fresh workspaces. Train task IDs are
+excluded in identity-bound mode; the local policy also rejects each exact
+rendered training-token prefix at generation time. First captured state hashes must agree across
+arms where present. The two unpublished twins are **not independent samples**;
+task-ID disjointness and a distinct prompt are not proof of semantic novelty.
+Choose the seed before training and keep evaluation files outside training.
+One attempt, equal max steps, greedy decoding, and the existing A0 CLI.
+
+Report checker pass separately from evidence pass. Strict success requires
+both, a source-bound registry read, correct write and actual tool acknowledgement
+in the following request, and final termination. A correct number/receipt guessed
+without reading cannot pass. Missing/incomplete capture remains a failed episode
+and is separately counted as infrastructure failure. Report paired gains/losses
+rather than comparing independent aggregate denominators. The output directory
+contains private raw synthetic captures; only share `rollout-summary.json` if
+appropriate. Mock policies are designed controls, not training results.
+Multiple independently trained seeds and more diverse tasks are required for
+inference about real policy improvement. No FLOP or production quality claims.
+
+Offline CI: `node test/trajectory-rollout.mjs` (18 actual CLI/workspace episodes
+with deliberately different mock policies) and `python test/trajectory-policy.py`
+(strict parser, EOS, path allowlist and V3 rendering contract).
+
+Optional end-to-end local smoke (starts/stops all three policy servers and
+checks all 18 actual episodes have complete captures; no expected accuracy):
+
+```sh
+node test/trajectory-rollout-real.mjs /private/trained /private/train-tokens /local/qwen-tokenizer /private/actual-rollout /venv/bin/python
+```
