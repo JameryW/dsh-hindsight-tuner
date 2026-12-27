@@ -2007,3 +2007,91 @@ provider request loops against a local fake API, checked attempt/report joins,
 privacy opt-in, CLI inspect/compile, receipt binding, exact budget allocation,
 cohort separation, and synthetic revenue cases. No network model calls or model
 quality claims are involved.
+
+### V2: automatic trusted verifier labeling and executable revenue pack
+
+For fixture-owned verifiers, the manual `inspect`/label-authoring step now has
+an explicit `label` command. It accepts a **trusted** label plan with task IDs,
+train/heldout/ignore assignments, ordered families/stages, allowed source arms,
+versioned verifier IDs and verifier configuration. Every report task must be
+explicitly assigned. The versioned label producer calls an allowlisted local
+adapter for one **current** decision and its trusted config. It never passes the
+attempt outcome, later steps or the full trajectory to the verifier. It labels
+only joined, complete, non-hinted training episodes; every such step gets a
+stage and either a bound receipt or a masked reason. No labels are generated
+for heldout, ignored, incomplete, hinted or orphaned sessions. Exact observation
+overlap still fails closed. No executable module/URL can be selected from the
+plan: additional adapters require a trusted library caller explicitly passing a
+registry to `produceDecisionLabels`. This is not a general-purpose judge or
+model-based rollout optimizer.
+
+The revenue pack supplies six **synthetic** fixture tasks. Two independent task
+IDs have identical unpublished observations and no future definition in their
+workspaces; other tasks exercise published gross, published net, changed values
+(net +26%), and a distinct heldout example. These are fixed snapshots, not an
+online timed publication/replay environment. The task must read `registry.json`
+and write `result.json`; the independent eval checker sees the pinned registry
+hash passed by the harness, verifies original bytes, and checks the exact
+result (including receipt ID). It does not print the correct answer on failure.
+Each task has a separate workspace. The plan and checker are outside task
+workspaces; run with **shell disabled** and A0 (no memory); the fixture is not a
+security sandbox for hostile agents. Generate a fresh pack for a new run, or
+clear results only in your own disposable fixture workspaces to avoid stale
+files being mistaken for current outputs.
+
+```sh
+# 1. New private disposable directory; no network/model call during generation.
+npm run trajectory:revenue-pack -- make --out /absolute/private/revenue-pack
+# 2. Actual eval using YOUR already configured model endpoint; shell disabled.
+# This command spends model tokens if you use a live endpoint. A0, one attempt,
+# no worktree: tasks are already independent fresh directories, not git repos.
+HINDSIGHT_EVAL_ALLOW_SHELL=false \
+HINDSIGHT_EVAL_TRAJECTORY_DIR=/absolute/private/revenue-pack/captures \
+node eval/ab.mjs --tasks /absolute/private/revenue-pack/tasks.json \
+  --arms A0 --agent-preset deepseek --no-isolate --attempts 1 --repeats 1 \
+  --report /absolute/private/revenue-pack/report.json
+# 3. Generate trusted labels offline; no manual per-step annotations.
+npm run trajectory -- label --report /absolute/private/revenue-pack/report.json \
+  --captures /absolute/private/revenue-pack/captures \
+  --plan /absolute/private/revenue-pack/label-plan.json \
+  --out /absolute/private/revenue-pack/labels
+# 4. Existing fixed-draw compiler, consuming those labels.
+npm run trajectory -- compile --report /absolute/private/revenue-pack/report.json \
+  --captures /absolute/private/revenue-pack/captures \
+  --labels /absolute/private/revenue-pack/labels/labels.json \
+  --threshold 0.7 --ratio 8 --budget 18 --out /absolute/private/revenue-pack/sft
+```
+
+The `0.7` threshold and `18` draws above illustrate allocation on this tiny
+fixture set; they are NOT production hyperparameters or a token-matched
+training run. Default threshold remains 0.1. The `label-audit.json` output
+records the report/plan/capture/label digests, used verifier IDs, cohort input
+scope and accepted/masked reason counts. Verifier configuration is not copied
+into `labels.json` or the training target. The compiler still independently
+checks the receipt's binding and loss-mask contract; do not trust an arbitrary
+label file simply because it uses the same schema.
+
+The V2 revenue adapter pins the prompt, system prompt, tool schema and exact
+current fixture registry bytes. It joins each `read_file` result to its actual
+previous tool-call ID and expected `registry.json` path before assigning a
+calculation stage. A newer invalid read invalidates older observations. A valid
+pre-read retrieval action uses a receipt referencing the visible prompt (not
+future data). Only a correct `write_file` to `result.json` with the exact
+expected result and evidence ID is admitted; polluted contexts, other side
+effects, duplicate successful writes, redundant reads and final prose are
+masked. A receipt certifies correctness of an observed fixture decision at its
+captured state, not that a tool action completed successfully; task check and
+observed action outcomes remain separate. Hashes are not signatures and this
+adapter does not establish production authority or prove full environment
+identity; use your own independently pinned evidence sources in custom domains.
+
+`node test/trajectory-label.mjs` rehearses the **actual `eval/ab.mjs` CLI** and
+built-in agent HTTP loop with a fake local provider, real tool reads and writes,
+independent checker, capture, label and compile. OpenAI-compatible and Anthropic
+paths are covered. The six synthetic tasks include a matched unpublished pair
+and a deliberately wrong-evidence response: five pass the actual checker, four
+of the five train episodes produce valid result writes, and five initial read
+actions are valid (nine accepted targets, six masked turns, heldout excluded).
+For the 18-draw illustrative comparison, the two verified calculation-stage
+targets receive 4 uniform draws or 12 CDUP draws, with the same total 18 draws.
+This validates the plumbing, not training or real model capability.

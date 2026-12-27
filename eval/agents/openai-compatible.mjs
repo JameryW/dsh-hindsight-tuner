@@ -104,6 +104,9 @@ const SHELL_TOOL = {
 const SYSTEM_PROMPT =
   'You are an engineering agent working inside a local repository. Use tools cleanly, verify your edits when shell execution is available, and stay concise.'
 
+/** Fixture verifier plan can pin the exact no-shell, no-memory prompt and schema. */
+export function getEvalAgentContract() { return { system: SYSTEM_PROMPT, tools: structuredClone(BASE_TOOLS) } }
+
 function normalizeProviderName(raw) {
   if (typeof raw !== 'string' || !raw.trim()) return ''
   const lowered = raw.trim().toLowerCase()
