@@ -11,6 +11,7 @@ import json
 import math
 import os
 import random
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -34,7 +35,10 @@ def read_dataset(directory, purpose):
     mbytes=mf.read_bytes();jbytes=jf.read_bytes();need(len(mbytes)<=8*1024*1024 and len(jbytes)<=MAX_DATA_BYTES,'dataset size limit exceeded')
     mhash=hashlib.sha256(mbytes).hexdigest();jhash=hashlib.sha256(jbytes).hexdigest()
     data=strict_json(mbytes.decode('utf-8'));need(data.get('schema')==SCHEMA,'unsupported token dataset schema')
-    need(data.get('source',{}).get('purpose','training')==purpose,'dataset purpose mismatch')
+    source=data.get('source',{});need(source.get('purpose','training')==purpose,'dataset purpose mismatch')
+    if 'campaignHash' in source:
+        need(isinstance(source['campaignHash'],str) and re.fullmatch(r'[a-f0-9]{64}',source['campaignHash']) and type(source.get('campaignComparisonReady')) is bool,'invalid collection campaign provenance')
+        need(purpose!='training' or source['campaignComparisonReady'] is True,'collection campaign is not ready for training')
     need(data.get('files_sha256',{}).get('tokenized.jsonl')==jhash,'token dataset file hash mismatch')
     meta=data.get('tokenizer',{});need(meta.get('profile')==PROFILE and meta.get('template_sha256')==TEMPLATE_SHA and isinstance(meta.get('assets_sha256'),dict) and all(name in meta['assets_sha256'] for name in ('tokenizer.json','tokenizer_config.json')) and type(meta.get('eos_id')) is int and meta['eos_id']>=0,'missing tokenizer identity')
     rows=[strict_json(line) for line in jbytes.decode('utf-8').splitlines() if line.strip()]
