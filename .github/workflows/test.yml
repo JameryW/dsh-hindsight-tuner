@@ -113,3 +113,5 @@ jobs:
         run: python test/trajectory-train.py
       - name: Offline local policy decode and action safety tests
         run: python test/trajectory-policy.py
+      - name: Offline low-rank base model identity tests
+        run: python test/trajectory-lora.py

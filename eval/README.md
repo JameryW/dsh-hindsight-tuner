@@ -2408,3 +2408,63 @@ checks all 18 actual episodes have complete captures; no expected accuracy):
 ```sh
 node test/trajectory-rollout-real.mjs /private/trained /private/train-tokens /local/qwen-tokenizer /private/actual-rollout /venv/bin/python
 ```
+
+### V6: local pretrained policy preflight and frozen-base LoRA
+
+A pretrained model is not assumed to support the actual tool protocol. This
+preflight executes a single policy against a separate fixture seed; it is not
+an A/B comparison. For a pinned Qwen2.5-Instruct local folder containing
+safetensors and the V3 tokenizer files, e.g.:
+
+```sh
+python eval/trajectory_policy.py --preflight-model /local/qwen --tokenizer /local/qwen --arm baseline --dtype bfloat16 --port 18081 --threads 4 --max-new-tokens 128
+npm run trajectory:rollout -- --baseline-only true --baseline http://127.0.0.1:18081 --seed 41 --max-steps 4 --timeout 180000 --out /private/preflight-41
+```
+
+The original V5 parser rejects `./registry.json` even though it is the same
+fixture file. V6 canonicalizes only `./registry.json` and `./result.json` to
+those two exact filenames; all other paths, malformed JSON, multi-call or
+mixed text, and missing EOS are still rejected. This is a **tool protocol
+change**, not a model gain. Do not compare pre/post-normalization success as
+training effect. The returned identity pins the path policy and generation
+configuration hash across all compared policies. The baseline-only report has
+no paired metrics; keep its seed separate from the final rollout. Stage counts
+(verified registry reads, verified result writes, acknowledgements) locate
+bottlenecks; strict final success still requires all evidence and the checker.
+The supplementary clean-protocol success metric also requires a non-invalid
+final response; it does not replace the V5 primary task metric.
+
+The optional LoRA reference trainer freezes all base tensors and attaches
+rank-r float32 A/B residuals to every Qwen2 attention `q_proj` and `v_proj`.
+B starts at zero. It reuses V4's whole-example planner, shifted masked CE,
+token-normalized accumulation, equal selected budgets and update accounting.
+Base dtype is explicit (CPU BF16 or FP32); adapter matrices stay FP32, residual
+is cast to base output dtype. It checks initial full tensor hashes, frozen
+base hashes before/after, and actual adapter change. It stores only small
+safetensors matrices for baseline/uniform/CDUP, and verifies base config and
+weights, adapter file bytes, tensor keys/shapes/dtypes and full loaded
+parameter state on replay. No optimizer-state resume, remote loading, adapter
+merging, or distributed training. No implicit weight download.
+
+```sh
+python eval/trajectory_lora.py --input /private/train-tokens --model /local/qwen --model-tokenizer /local/qwen --out /private/lora --updates 2 --seed 42 --rank 4 --alpha 8 --threads 6 --dtype bfloat16 --tail-logits
+node test/trajectory-rollout-real.mjs /private/lora /private/train-tokens /local/qwen /private/rollout-42 /venv/bin/python /local/qwen 128 6 42
+```
+
+The second command starts three local checkpoint services, all using the same
+base files and independently verified LoRA matrices, then runs the same six
+held-out fixtures per arm. It requires enough memory for three CPU model
+instances. For a larger model, start services on separate resources or use a
+sequential evaluation implementation before increasing model size. V5 full
+checkpoint mode remains supported without `baseModel`, with default 64 decode
+tokens and two threads. All real experiments are explicit opt-in; CI uses fake
+file identities and scripted mock endpoints only. `python test/trajectory-lora.py
+--torch` additionally tests real tiny Qwen zero-start equivalence, frozen-base
+invariance, optimizer updates and safe adapter reload (no model download).
+
+The synthetic V2 trajectories are independently verified but scripted, not
+on-policy samples of a pretrained model. Real pretrained SFT on these examples
+is an engineering feasibility test, not a CDUP causal-efficacy result. Use
+separate on-policy collection seeds, multiple independent training seeds and a
+larger semantically diverse frozen holdout for one. Do not reuse a preflight
+seed for confirmatory evaluation.
