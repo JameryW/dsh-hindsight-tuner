@@ -49,18 +49,23 @@ def render_prefix(tokenizer,request):
 
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--training-output');p.add_argument('--dataset');p.add_argument('--preflight-model');p.add_argument('--base-model');p.add_argument('--dtype',choices=['float32','bfloat16'],default='float32');p.add_argument('--tokenizer',required=True);p.add_argument('--arm',choices=['baseline','uniform','cdup'],required=True);p.add_argument('--port',type=int,default=0);p.add_argument('--max-new-tokens',type=int,default=128);p.add_argument('--threads',type=int,default=2);args=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--factorial-output');p.add_argument('--factorial-result-sha256');p.add_argument('--heldout-dataset');p.add_argument('--split-proof');p.add_argument('--training-output');p.add_argument('--dataset');p.add_argument('--preflight-model');p.add_argument('--base-model');p.add_argument('--dtype',choices=['float32','bfloat16'],default='float32');p.add_argument('--tokenizer',required=True);p.add_argument('--arm',choices=['baseline','uniform','cdup','observed_uniform','observed_cdup','mixed_uniform','mixed_cdup'],required=True);p.add_argument('--port',type=int,default=0);p.add_argument('--max-new-tokens',type=int,default=128);p.add_argument('--threads',type=int,default=2);args=p.parse_args()
     need(0<=args.port<=65535 and 1<=args.max_new_tokens<=512 and 1<=args.threads<=64,'invalid serve options')
     from transformers import AutoModelForCausalLM
     import torch
     tok,identity=load_tokenizer(args.tokenizer,None,None)
-    if args.preflight_model:
+    if args.factorial_output:
+        from trajectory_factorial_policy import load_factorial_policy
+        from trajectory_factorial import ARMS
+        need(args.arm in ARMS and all((args.factorial_result_sha256,args.dataset,args.heldout_dataset,args.split_proof,args.base_model)) and not args.training_output and not args.preflight_model,'explicit factorial checkpoint inputs required')
+        model,train_prefixes,provenance=load_factorial_policy(args,identity)
+    elif args.preflight_model:
         need(args.arm=='baseline' and not args.training_output and not args.dataset and not args.base_model,'preflight is baseline only, not a trained pair')
         cp=Path(args.preflight_model).resolve(strict=True);need(list(cp.glob('*.safetensors')),'local safetensors required')
         seed_all(0,args.threads);model=AutoModelForCausalLM.from_pretrained(str(cp),local_files_only=True,trust_remote_code=False,use_safetensors=True,dtype=getattr(torch,args.dtype)).eval()
         train_prefixes=set();provenance={'arm':'baseline','kind':'local-preflight','state_sha256':parameter_digest(model),'weights_sha256':{f.name:file_hash(f) for f in sorted(cp.glob('*.safetensors'))},'tokenizer_assets_sha256':identity['assets_sha256'],'max_new_tokens':args.max_new_tokens,'decode':'greedy','dtype':args.dtype}
     else:
-        need(args.training_output and args.dataset,'training output and dataset required')
+        need(args.arm in ('baseline','uniform','cdup') and args.training_output and args.dataset,'training output and dataset required')
         root=Path(args.training_output).resolve(strict=True);manifest=strict_json((root/'training-manifest.json').read_text());dataset=read_dataset(args.dataset,'training')
         need(manifest.get('schema')=='dsh-hindsight-tuner/sft-trainer@1' and manifest['data_sha256']==dataset['data_sha256'] and manifest['manifest_sha256']==dataset['manifest_sha256'],'training manifest/dataset mismatch')
         train_prefixes=set(map(prefix_hash,dataset['rows']))
@@ -80,6 +85,11 @@ def main():
         need(parameter_digest(model)==expected,'model parameter hash mismatch')
         provenance={'arm':args.arm,'state_sha256':expected,'training_manifest_sha256':file_hash(root/'training-manifest.json'),'dataset_sha256':dataset['data_sha256'],'max_new_tokens':args.max_new_tokens,'decode':'greedy','seed':manifest['settings']['seed']}
     need(model.config.model_type=='qwen2','unsupported model type')
+    if args.factorial_output:
+        import transformers
+        provenance['inference_threads']=torch.get_num_threads()
+        provenance['torch_version']=torch.__version__
+        provenance['transformers_version']=transformers.__version__
     provenance['path_policy']='fixture-explicit-dot-alias@1'
     provenance['decode_config_sha256']=hashlib.sha256(json.dumps(model.generation_config.to_dict(),sort_keys=True,separators=(',',':')).encode()).hexdigest()
     provenance['generation_repetition_penalty']=model.generation_config.repetition_penalty

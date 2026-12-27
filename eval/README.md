@@ -2822,3 +2822,75 @@ must all match before it is skipped. Baseline is reevaluated too. An unsealed
 partial arm is rejected rather than relabeled successful or overwritten; keep
 the partial artifacts private for diagnosis. A fully finalized experiment is
 not resumed. This is per-arm recovery, not mid-optimizer-step recovery.
+
+### V11: four-arm heldout policy rollout (no further optimizer updates)
+
+Use the V10 **actual** factorial result and all four sealed LoRA checkpoints;
+the V9 source and V10 oracle targets retain evaluation-only purpose. This
+test uses the same frozen heldout fixtures as the V10 teacher-forced metric,
+not a new independent benchmark. Do not use this test as a promotion gate
+or infer general model improvements from six synthetic paired cases.
+
+For each of `observed_uniform`, `observed_cdup`, `mixed_uniform`,
+`mixed_cdup`, launch a separate localhost policy with:
+
+```sh
+python eval/trajectory_policy.py --factorial-output FACTORIAL_OUTPUT \
+  --factorial-result-sha256 RESULT_SHA256 --dataset V9_TOKEN_DATASET \
+  --heldout-dataset V10_HELDOUT_TOKENS --split-proof SPLIT_PROOF_JSON \
+  --base-model LOCAL_PINNED_BASE --tokenizer LOCAL_PINNED_TOKENIZER \
+  --arm observed_uniform --max-new-tokens 64 --threads 2
+```
+
+The policy validates all four checkpoint files, original plan, exact quotas,
+source/holdout provenance, tokenizer and frozen-base identity and reconstructs
+the selected adapter; the full parameter digest must match V10. It rejects
+exact training prefixes rather than injecting training/heldout answers.
+The loopback identity is checked before and after each task (not cryptographic
+attestation of arbitrary remote endpoints). The same greedy generation,
+64-token response budget, four turns, and explicit request/episode wall-time limits per episode apply
+across all arms. Use the returned loopback endpoint in:
+
+```sh
+node eval/trajectory-factorial-rollout.mjs --out PRIVATE_ROLLOUT_DIR \
+  --arm observed_uniform --endpoint http://127.0.0.1:PORT \
+  --resultPath FACTORIAL_OUTPUT/experiment-result.json --resultSha RESULT_SHA256 \
+  --planPath FACTORIAL_OUTPUT/plan.json --proofPath SPLIT_PROOF_JSON \
+  --campaignPath FROZEN_CAMPAIGN_JSON --decode 64 --maxSteps 4 --requestTimeout 300000 --timeout 600000
+```
+
+Repeat for all four arms using the same output directory. The journal
+pins code, campaign, result, protocol and policy identities; each fresh
+single-task workspace remains heldout. The actual AB evaluator seals the
+row and runner capture before cleanup; the controller additionally seals
+a post-episode identity receipt. Completed tasks are never rerun. Set
+`--maxNew 1` for a tranche, or zero to only examine the journal. If a
+writer was interrupted, verify the old writer and workers have stopped
+before explicit `--recoverLock true`; unconfirmed attempts remain
+infrastructure failures, not silently retried or treated as semantic fails.
+Keep these local directories private (raw traces, result JSON, model and
+tokenizer artifacts must not be committed).
+
+Completion requires all 24 planned slots; strict success uses the existing
+checker plus verified read, write acknowledged in next request and final
+termination. Clean protocol success and runner-owned verified write (including
+a successful final-step write) are separate diagnostics, not a redefinition of
+strict success. Read/write and per-field counts, exact paired gains/losses,
+and difference-in-differences are descriptive. Infrastructure pairs are
+reported explicitly and contaminated contrasts are null. No optimizer
+updates or training exports occur. CI exercises a local scripted control
+through the real evaluator, not downloading or executing a model.
+
+Local diagnostic (V10 result SHA256
+`1be0af0d428822e795c36df150f0b9ba95095857bd9a71fcc8062af2bef96f02`):
+the 64-token run completed 24/24 with zero infrastructure failures and
+0/6 strict successes in each arm. Four of five exact calculation oracle
+targets require 65–66 supervised tokens, so this cap can exclude those
+canonical sequences. A separately declared 96-token sensitivity run,
+same six cases/checkpoints and all other generation bounds, also completed
+24/24 with zero infrastructure failures. All arms achieved 1/6 strictly
+(the same gross-valid case); no paired treatment gain/loss. All read 3/6,
+and all failed the stale-version case despite matching the numeric change.
+Observed uniform produced two result objects, the other three arms produced
+three; more complete tool output was not correctness. This is a floor and
+small-sample diagnostic, not proof of no treatment effect elsewhere.

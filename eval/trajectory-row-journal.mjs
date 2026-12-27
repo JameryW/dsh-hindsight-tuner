@@ -38,7 +38,7 @@ export function contextFor(contextPath){
   need(basename(contextPath)==='row-context.json'&&c.schema==='dsh-hindsight-tuner/episode-row-context@1'&&typeof c.taskId==='string'&&/^revenue-v7-[0-9]+-[0-9]{2}$/.test(c.taskId)&&Number.isInteger(c.ordinal)&&c.ordinal>=1&&c.ordinal<=3&&[c.runHash,c.planHash,c.tasksFileSha,c.planFileSha,c.registryHash].every(x=>HASH.test(x))&&typeof c.model==='string'&&Number.isInteger(c.maxSteps)&&c.maxSteps>=3&&c.maxSteps<=10&&Number.isInteger(c.timeoutMs)&&c.timeoutMs>=1000&&c.timeoutMs<=600000,'invalid durable row context')
   need(fileSha(join(p,'tasks.json'))===c.tasksFileSha&&fileSha(join(p,'label-plan.json'))===c.planFileSha,'attempt input file hash mismatch')
   const tasks=load(join(p,'tasks.json')).tasks,plan=load(join(p,'label-plan.json'))
-  need(Array.isArray(tasks)&&tasks.length===1&&tasks[0].id===c.taskId&&sameWorkspace(tasks[0].cwd,w)&&tasks[0].maxAttempts===1&&digest(plan)===c.planHash&&plan.tasks[c.taskId].split==='train'&&plan.tasks[c.taskId].config.registryHash===c.registryHash,'attempt plan/task mismatch')
+  need(Array.isArray(tasks)&&tasks.length===1&&tasks[0].id===c.taskId&&sameWorkspace(tasks[0].cwd,w)&&tasks[0].maxAttempts===1&&digest(plan)===c.planHash&&['train','heldout'].includes(c.split??'train')&&plan.tasks[c.taskId].split===(c.split??'train')&&plan.tasks[c.taskId].config.registryHash===c.registryHash,'attempt plan/task mismatch')
   return {contextPath,attemptDir:a,pack:p,workspace:w,captureDir:join(p,'captures'),context:c,contextHash:digest(c),plan,tasks}
 }
 function artifacts(x,sync=false){
