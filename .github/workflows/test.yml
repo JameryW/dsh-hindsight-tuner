@@ -85,6 +85,7 @@ jobs:
           node test/trajectory-factorial-rollout.mjs
           node test/trajectory-prompt-diagnostic.mjs
           node test/trajectory-curriculum.mjs
+          node test/trajectory-semantic.mjs
           node test/trace-audit.mjs
           node test/outcomes.mjs
       - name: Strict memory snapshot and durable retain outbox
@@ -128,3 +129,5 @@ jobs:
         run: python test/trajectory-factorial-policy.py
       - name: Offline targeted phase-balanced warm-start tests
         run: python test/trajectory-curriculum.py
+      - name: Offline semantic first-divergence tests
+        run: python test/trajectory-semantic.py
