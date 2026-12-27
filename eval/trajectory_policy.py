@@ -31,6 +31,11 @@ def decode_action(text, eos, call_id, specials=()):
         call=strict_json(match.group(1));need(isinstance(call,dict) and set(call)=={'name','arguments'},'invalid call')
         args=call['arguments'];need(isinstance(args,dict),'invalid args');no_reserved(args,specials)
         name=call['name']
+        # A single explicit './' prefix names the same fixture file. Resolve
+        # this lexical alias before strict receipt validation; never normalize
+        # arbitrary paths or repair malformed JSON/content.
+        if args.get('path') in ('./registry.json','./result.json'):
+            args={**args,'path':args['path'][2:]}
         allowed=(name=='read_file' and args=={'path':'registry.json'}) or (name=='write_file' and set(args)=={'path','content'} and args['path']=='result.json' and isinstance(args['content'],str) and len(args['content'].encode())<=4096)
         need(allowed,'disallowed tool/path')
         return {'content':None,'tool_calls':[{'id':call_id,'type':'function','function':{'name':name,'arguments':json.dumps(args,ensure_ascii=False,separators=(',',':'))}}]}
@@ -44,20 +49,40 @@ def render_prefix(tokenizer,request):
 
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--training-output',required=True);p.add_argument('--dataset',required=True);p.add_argument('--tokenizer',required=True);p.add_argument('--arm',choices=['baseline','uniform','cdup'],required=True);p.add_argument('--port',type=int,default=0);p.add_argument('--max-new-tokens',type=int,default=128);p.add_argument('--threads',type=int,default=2);args=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--training-output');p.add_argument('--dataset');p.add_argument('--preflight-model');p.add_argument('--base-model');p.add_argument('--dtype',choices=['float32','bfloat16'],default='float32');p.add_argument('--tokenizer',required=True);p.add_argument('--arm',choices=['baseline','uniform','cdup'],required=True);p.add_argument('--port',type=int,default=0);p.add_argument('--max-new-tokens',type=int,default=128);p.add_argument('--threads',type=int,default=2);args=p.parse_args()
     need(0<=args.port<=65535 and 1<=args.max_new_tokens<=512 and 1<=args.threads<=64,'invalid serve options')
-    root=Path(args.training_output).resolve(strict=True);manifest=strict_json((root/'training-manifest.json').read_text());dataset=read_dataset(args.dataset,'training')
-    need(manifest.get('schema')=='dsh-hindsight-tuner/sft-trainer@1' and manifest['data_sha256']==dataset['data_sha256'] and manifest['manifest_sha256']==dataset['manifest_sha256'],'training manifest/dataset mismatch')
-    train_prefixes=set(map(prefix_hash,dataset['rows']))
-    trained=manifest['training'];expected=trained['initial_state_sha256'] if args.arm=='baseline' else trained['arms'][args.arm]['final_state_sha256']
-    tok,identity=load_tokenizer(args.tokenizer,None,None);meta=dataset['manifest']['tokenizer'];need(identity['assets_sha256']==meta['assets_sha256'] and identity['template_sha256']==meta['template_sha256'] and identity['eos_id']==meta['eos_id'],'tokenizer assets differ from training')
     from transformers import AutoModelForCausalLM
     import torch
-    seed_all(manifest['settings']['seed'],args.threads)
-    cp=root/args.arm;need(cp.is_dir() and list(cp.glob('*.safetensors')),'local safetensors checkpoint required')
-    model=AutoModelForCausalLM.from_pretrained(str(cp),local_files_only=True,trust_remote_code=False,use_safetensors=True,dtype=torch.float32).eval()
-    need(model.config.model_type=='qwen2' and parameter_digest(model)==expected,'model parameter hash mismatch')
-    provenance={'arm':args.arm,'state_sha256':expected,'training_manifest_sha256':file_hash(root/'training-manifest.json'),'dataset_sha256':dataset['data_sha256'],'max_new_tokens':args.max_new_tokens,'decode':'greedy','seed':manifest['settings']['seed']}
+    tok,identity=load_tokenizer(args.tokenizer,None,None)
+    if args.preflight_model:
+        need(args.arm=='baseline' and not args.training_output and not args.dataset and not args.base_model,'preflight is baseline only, not a trained pair')
+        cp=Path(args.preflight_model).resolve(strict=True);need(list(cp.glob('*.safetensors')),'local safetensors required')
+        seed_all(0,args.threads);model=AutoModelForCausalLM.from_pretrained(str(cp),local_files_only=True,trust_remote_code=False,use_safetensors=True,dtype=getattr(torch,args.dtype)).eval()
+        train_prefixes=set();provenance={'arm':'baseline','kind':'local-preflight','state_sha256':parameter_digest(model),'weights_sha256':{f.name:file_hash(f) for f in sorted(cp.glob('*.safetensors'))},'tokenizer_assets_sha256':identity['assets_sha256'],'max_new_tokens':args.max_new_tokens,'decode':'greedy','dtype':args.dtype}
+    else:
+        need(args.training_output and args.dataset,'training output and dataset required')
+        root=Path(args.training_output).resolve(strict=True);manifest=strict_json((root/'training-manifest.json').read_text());dataset=read_dataset(args.dataset,'training')
+        need(manifest.get('schema')=='dsh-hindsight-tuner/sft-trainer@1' and manifest['data_sha256']==dataset['data_sha256'] and manifest['manifest_sha256']==dataset['manifest_sha256'],'training manifest/dataset mismatch')
+        train_prefixes=set(map(prefix_hash,dataset['rows']))
+        trained=manifest['training'];expected=trained['initial_state_sha256'] if args.arm=='baseline' else trained['arms'][args.arm]['final_state_sha256']
+        meta=dataset['manifest']['tokenizer'];need(identity['assets_sha256']==meta['assets_sha256'] and identity['template_sha256']==meta['template_sha256'] and identity['eos_id']==meta['eos_id'],'tokenizer assets differ from training')
+        seed_all(manifest['settings']['seed'],args.threads)
+        cp=root/args.arm;need(cp.is_dir() and list(cp.glob('*.safetensors')),'local safetensors checkpoint required')
+        if trained['model']['kind']=='local-lora-qwen2':
+            from trajectory_lora import load_adapter_model
+            need(args.base_model,'LoRA checkpoint requires explicit local base model')
+            expected_file=trained['baseline_adapter_file_sha256'] if args.arm=='baseline' else trained['arms'][args.arm]['adapter_file_sha256']
+            need(file_hash(cp/'adapter.safetensors')==expected_file,'adapter file digest mismatch')
+            model=load_adapter_model(args.base_model,cp,trained['model'],manifest['settings']['seed']).eval()
+        else:
+            need(not args.base_model and args.dtype=='float32','full checkpoint must use original FP32 path')
+            model=AutoModelForCausalLM.from_pretrained(str(cp),local_files_only=True,trust_remote_code=False,use_safetensors=True,dtype=torch.float32).eval()
+        need(parameter_digest(model)==expected,'model parameter hash mismatch')
+        provenance={'arm':args.arm,'state_sha256':expected,'training_manifest_sha256':file_hash(root/'training-manifest.json'),'dataset_sha256':dataset['data_sha256'],'max_new_tokens':args.max_new_tokens,'decode':'greedy','seed':manifest['settings']['seed']}
+    need(model.config.model_type=='qwen2','unsupported model type')
+    provenance['path_policy']='fixture-explicit-dot-alias@1'
+    provenance['decode_config_sha256']=hashlib.sha256(json.dumps(model.generation_config.to_dict(),sort_keys=True,separators=(',',':')).encode()).hexdigest()
+    provenance['generation_repetition_penalty']=model.generation_config.repetition_penalty
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*a):pass
         def send_json(self,status,value):
