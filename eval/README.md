@@ -1870,3 +1870,140 @@ builds synthetic reports through the real `evaluate()` path, asserts every gate
 check flips on the expected measured change (MIDR 6%, cost reduction 10%, success
 below the truncation arm, missing fingerprint, missing category rows), and drives
 the gates CLI exit codes with temporary report files.
+
+## Frontier SFT: opt-in decision trajectories and bottleneck export
+
+This is an **offline data-preparation prototype**, not an automatic online
+trainer. It complements the existing content-free memory decision trace; it
+never replaces an eval gate or changes whether a task passed. Inputs and outputs
+can contain personal information, repository content, injected memory and tool
+results. Capture is off by default. Use isolated, synthetic/authorized eval
+workspaces only; keep raw captures and training exports private and never commit
+or upload them automatically. No HTTP credentials/headers are stored, but
+secrets present in a model prompt or tool response are part of that observation.
+
+### 1. Record the actual policy observations
+
+```sh
+mkdir -m 700 /absolute/private/captures
+export HINDSIGHT_EVAL_TRAJECTORY_DIR=/absolute/private/captures
+# Use your frozen task set, configured endpoint, and independently checked tasks.
+node eval/ab.mjs --tasks my-tasks.json --arms A0 --agent-preset deepseek \
+  --report /absolute/private/report.json
+unset HINDSIGHT_EVAL_TRAJECTORY_DIR
+```
+
+The built-in OpenAI-compatible runner (OpenAI/DeepSeek/Ollama/Anthropic) records
+one JSONL file per session, with the **actual request body** before that decision
+(including tool schema and previous observations), normalized public assistant
+response, SHA-256 over canonical observation and response, step index, and end
+marker. The directory must already exist, be absolute and outside the tool
+workspace; POSIX directory permissions must exclude group and other users.
+Files are created exclusively with mode 0600 (Windows: set directory ACLs).
+The eval runner correlates the session ID with its independently checked attempt
+row even when the old content-free trace capture is disabled. Other external
+agent entry points are not instrumented. The capture is not a sandbox: especially
+with shell tools, keeping the directory outside the workspace is not sufficient
+for isolation from an untrusted agent. Train only on authorized data and protect
+label production and assessment files from the rollout process.
+
+The observation hash does not reconstruct the environment or attest to worktree
+or memory snapshots. A snapshot ID in a verifier receipt is independently supplied;
+no semantic validity is inferred from a hash, and the log is not a signed journal.
+Unfinished, orphaned and unjoined captures are reported, not admitted as targets.
+A malformed capture fails closed. Runs with an injected eval hint are excluded
+rather than stripping the hint from their observations.
+
+### 2. Classify and independently verify decisions
+
+```sh
+npm run trajectory -- inspect --report /absolute/private/report.json \
+  --captures /absolute/private/captures --out /absolute/private/label-template
+```
+
+The template enumerates decision and visible-message hashes, with every target
+masked. A domain verifier/operator sets task splits, task-family stage ordering,
+and labels every step in complete training episodes. Labels are a **trusted,
+separate input**: do not derive them solely from the generating agent, an LLM
+judge's unverified claims, or an episode's final `passed` bit. Example shape:
+
+```json
+{
+  "schema": "dsh-hindsight-tuner/decision-labels@1",
+  "tasks": {"revenue-1":{"split":"train","family":"revenue"},"revenue-2":{"split":"heldout","family":"revenue"}},
+  "families": {"revenue":["definition","calculation"]},
+  "decisions":[{
+    "sessionId":"eval-example","step":1,"stateHash":"<captured state hash>",
+    "stage":"definition","decision":"accept","source":"observed",
+    "receipt":{
+      "verdict":"pass","observability":"verified","verifierId":"fixture-checker-v1",
+      "receiptId":"unique-independent-receipt-1","snapshotId":"fixture-registry-version",
+      "sessionId":"eval-example","step":1,"stateHash":"<captured state hash>",
+      "actionHash":"<verified target hash>",
+      "evidence":[{"messageIndex":1,"hash":"<hash of actual visible message 1>"}]
+    }
+  }]
+}
+```
+
+A verifier can import `digest`/`stateDigest` from `eval/trajectory.mjs`. See
+`eval/trajectory-revenue-fixture.mjs` for an independent deterministic verifier
+for a **synthetic** gross/net metric task: it checks that a definition was actually
+published, the cache is still valid or a current computation receipt exists,
+correct arithmetic, and the selected evidence. It is not a generic natural
+language or production business-data verifier.
+
+`source: observed` uses the actual captured action, never a substituted answer.
+For a candidate executed on a separately recorded matching observation, the
+label uses `source: replayed`, includes its `action`, and supplies
+`receipt.replaySessionId`, `receipt.replayStep`, and `receipt.replaySnapshotId`
+matching `snapshotId`. The compiler requires another joined, completed,
+non-hinted capture of the same task, exact observation and action hashes; the
+trusted verifier must independently establish that the snapshots are equivalent
+and the candidate actually executed correctly. This is **not automatic environment
+replay**; equal serialized observations alone may hide different external states.
+Unexecuted teacher suggestions cannot become targets. For an invalid action, use
+`decision: mask` and keep its stage: later verified recovery can still be learned
+from the actual preceding context. Receipt reuse, cross-session binding, unknown
+future message references, missing snapshots and malformed tool targets fail
+closed. Heldout task IDs are excluded and exact observation overlap between
+train and heldout is rejected; semantic/near-duplicate leakage still needs the
+operator's task-split audit.
+
+### 3. Allocate a fixed draw budget and export
+
+```sh
+npm run trajectory -- compile --report /absolute/private/report.json \
+  --captures /absolute/private/captures --labels /absolute/private/labels.json \
+  --budget 1000 --threshold 0.1 --ratio 8 --out /absolute/private/sft-export
+```
+
+The compiler computes stage reach over **complete, non-hinted, classified train
+attempts with joined captures** (including failed checked episodes), before
+filtering verified actions. It reports missing/unjoined/incomplete/hinted/
+heldout attempts separately. Per `family × arm × provider × model` cohort, it
+identifies the first stage whose episode reach is below the threshold and boosts
+targets at that and successive stages. A cohort where the bottleneck has no
+eligible target is explicitly flagged for new coverage, not magically repaired.
+`manifest.json` reports aggregate and cohort reach, eligible counts, draw
+allocation per stage, receipt exclusions, distinct state/action pairs and input
+hashes. Duplicate receipt IDs invalidate both labels. `decisions.jsonl` stores
+one target per verified decision, the exact request as conditioning context,
+`lossMask: {request:0,target:1}`, and uniform/bottleneck draw counts for the SAME
+examples and exact decision budget. The largest-remainder allocation is stable;
+small budgets can leave some rows at zero draws (reported in manifest).
+
+**Decision draws are not trainable token counts or FLOPs.** A downstream trainer
+must expand counts (or sample by their weights), preserve provider tool formats,
+mask all request tokens including old assistant turns, and train only on the
+`target`. This export intentionally does not emit a misleading chat fine-tuning
+file with every historical assistant turn marked trainable. It has no optimizer,
+automatic teacher calls, automatic verifier, or automatic promotion. For a real
+experiment compare equal measured token/compute budgets, new task-family splits,
+heldout harnesses, and independent current-evidence tests before deployment.
+
+Offline validation: `node test/trajectory.mjs` exercises both actual built-in
+provider request loops against a local fake API, checked attempt/report joins,
+privacy opt-in, CLI inspect/compile, receipt binding, exact budget allocation,
+cohort separation, and synthetic revenue cases. No network model calls or model
+quality claims are involved.

@@ -1451,7 +1451,8 @@ export function createRunner(options) {
       const usage = parseUsage(agentResult.stdout)
       // A missing/unparsable session id never fails the attempt: outcome
       // attribution is observational and the row simply stays unjoined.
-      const sessionId = traceDir ? parseAgentSessionId(agentResult.stdout) : null
+      const captureTrajectory = Boolean(env.HINDSIGHT_EVAL_TRAJECTORY_DIR)
+      const sessionId = traceDir || captureTrajectory ? parseAgentSessionId(agentResult.stdout) : null
       if (traceDir && traceCapture) {
         if (sessionId) traceCapture.sessions = (traceCapture.sessions ?? 0) + 1
         else traceCapture.errors = (traceCapture.errors ?? 0) + 1
@@ -1460,7 +1461,7 @@ export function createRunner(options) {
         tokens: usage.tokens,
         usage: usage.usage,
         durationMs: agentResult.durationMs,
-        ...(traceDir && sessionId ? { sessionId } : {}),
+        ...((traceDir || captureTrajectory) && sessionId ? { sessionId } : {}),
       }
       if (agentResult.timedOut) {
         return {
