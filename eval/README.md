@@ -2894,3 +2894,79 @@ and all failed the stale-version case despite matching the numeric change.
 Observed uniform produced two result objects, the other three arms produced
 three; more complete tool output was not correctness. This is a floor and
 small-sample diagnostic, not proof of no treatment effect elsewhere.
+
+### V12: prompt-paired definition gate and decode diagnosis
+
+Reopening the V11 96-token rows showed a perfect confound: the first of
+two heldout prompt variants had 0/12 verified reads (12/12 initial invalid
+generations); the other had 12/12 verified reads, 4/12 strict successes.
+Because scenario assignment was deterministic and alternating, this was
+observational, not a causal prompt comparison.
+
+Use one fixed V10 checkpoint (the lowest teacher-forced NLL arm,
+`mixed_cdup`), not a new training run. V12 freezes six new synthetic
+registries from a new heldout seed; each is evaluated with both original
+V11 heldout prompt variants. Registry bytes are deliberately identical
+within a pair; task IDs are newly allocated, train and prior holdout
+registry content is excluded, and prompt variants were not in the train
+split. This is a counterfactual comparison on six pairs, NOT twelve
+independent cases and NOT a new four-arm efficacy experiment.
+
+Start the V10-bound policy as above with `--decode-diagnostics`,
+`--arm mixed_cdup --max-new-tokens 96 --threads 2`. This adds a closed
+diagnostic enum to the otherwise unchanged response: EOS/budget,
+empty/reserved output, malformed envelope/JSON/schema, disallowed
+tool/path/arguments, accepted action or final response. Tool and path
+names are bounded categories, never copied raw. No raw generated text
+or token IDs are present in the diagnostic extension. A rejected action
+is still the same explicit failure; no normalization beyond the
+existing two exact fixture dot aliases.
+
+```sh
+node eval/trajectory-prompt-diagnostic.mjs --out PRIVATE_PAIR_RUN \
+  --arm mixed_cdup --seed 7227 --endpoint http://127.0.0.1:PORT \
+  --resultPath FACTORIAL_OUTPUT/experiment-result.json --resultSha RESULT_SHA256 \
+  --planPath FACTORIAL_OUTPUT/plan.json --proofPath SPLIT_PROOF_JSON \
+  --campaignPath V10_FROZEN_CAMPAIGN_JSON --decode 96 --maxSteps 4 \
+  --requestTimeout 300000 --timeout 600000
+```
+
+The local proxy forwards the actual runner request without injecting
+answers or repairing responses. It validates content-free diagnostic
+metadata and usage; each step is sealed with the exact runner state/action
+hashes. The actual row/capture/result is independently reopened and the
+diagnostic joined to each decision. The original strict score (checker,
+verified read, matching write acknowledgment in next request, final
+termination) is preserved. Unconfirmed attempts are infrastructure
+failures and never silently retried. The protocol/code/campaign/checkpoint
+are pinned; resume with the same arguments, optionally `--maxNew N` or
+explicit abandoned writer recovery `--recoverLock true` only after all
+orphan workers are stopped. Private data stays local, no training export.
+
+Reports separate first-turn rejection, verified read reach, actual
+result objects and strict success; field matching is conditional on
+verified read, with explicit denominators. Paired contrasts use all six
+pairs and are null if contaminated by infrastructure. Read-conditioned
+field rates are descriptive, not a causal calculation-only estimate.
+CI runs a scripted control via the actual evaluator (12 rows, matched
+registries, resume and tamper gates), not a model.
+
+For a read-only, content-free semantic cache audit, use
+`node eval/trajectory-cache-diagnostic.mjs PRIVATE_PAIR_RUN SUMMARY_SHA NEW_OUTPUT_JSON`.
+It reopens the sealed row/artifacts, checks the same strict score, and
+classifies cache validity (version/snapshot/number/receipt, absent, or
+unpublished), actual decision enum, receipt class and independent numeric
+match only after verified read. It is a post-episode diagnosis, not a new
+training label or model input.
+
+Local 7227 pilot: 12/12 actual authoritative rows, 0 infrastructure
+failures, 0 optimizer updates, one V10 mixed-CDUP checkpoint. Prompt A
+had 0/6 verified reads and 0/6 strict passes: 6/6 first responses ended
+with EOS at 27 tokens but attempted a non-allowlisted tool. Prompt B had
+6/6 verified reads and 2/6 strict passes (gross-valid and net-valid),
+five result objects. The unpublished case reached 96 tokens without EOS,
+two stale-cache cases chose reuse and cache evidence rather than recompute
+(one correct and one incorrect numeric value); the absent-cache case chose
+reuse despite compute evidence and incorrect numeric value. This separates
+prompt-sensitive tool selection, termination, and cache semantics. It is
+not evidence of production robustness or a training treatment effect.
