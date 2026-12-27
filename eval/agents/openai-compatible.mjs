@@ -19,6 +19,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { apply, parseTierEnv } from '../../index.js'
 import { hintedPrompt } from './claude-hint.mjs'
+import { createTrajectoryCapture, TRAJECTORY_ENV } from '../trajectory.mjs'
 
 const SUPPORTED_PROVIDERS = new Set(['openai', 'deepseek', 'anthropic', 'ollama'])
 
@@ -498,7 +499,10 @@ export async function runOpenAiCompatibleAgent({
       events: [],
     }
 
+    let capture = null
     try {
+      capture = createTrajectoryCapture({ directory: env[TRAJECTORY_ENV], rootDir, sessionId: session.header.id,
+        provider: endpoint.provider, hinted: effectivePrompt !== String(prompt ?? '') })
       let userMessages = [{ role: 'user', content: effectivePrompt }]
       if (memoryActive) {
         const decision = await runPreStepWaterfall(
@@ -544,6 +548,7 @@ export async function runOpenAiCompatibleAgent({
       const toolCtx = { rootDir, allowShell, memoryActive, registeredTools, session }
       let finalText = ''
       let steps = 0
+      let endReason = 'step-limit'
 
       if (endpoint.provider === 'anthropic') {
         const headers = {
@@ -564,14 +569,15 @@ export async function runOpenAiCompatibleAgent({
 
         for (let step = 0; step < stepLimit; step += 1) {
           steps = step + 1
-          const data = await requestJson(endpoint.url, headers, {
+          const request = {
             model: activeModel,
             max_tokens: 4096,
             temperature: 0,
             system: SYSTEM_PROMPT,
             messages,
             tools: anthropicTools,
-          }, timeoutMs)
+          }
+          const data = await requestJson(endpoint.url, headers, request, timeoutMs)
           accumulateUsage(usage, data.usage, 'anthropic')
 
           const blocks = Array.isArray(data?.content) ? data.content : null
@@ -583,7 +589,10 @@ export async function runOpenAiCompatibleAgent({
             .map((b) => b.text)
             .join('\n')
           const toolUses = blocks.filter((b) => b?.type === 'tool_use')
-          if (toolUses.length === 0) break
+          capture?.decision(request, { role: 'assistant', content: blocks
+            .filter(b => b?.type === 'text' || b?.type === 'tool_use')
+            .map(b => b.type === 'text' ? { type:'text', text:b.text } : { type:'tool_use', id:b.id, name:b.name, input:b.input }) })
+          if (toolUses.length === 0) { endReason = 'final'; break }
 
           messages.push({ role: 'assistant', content: blocks })
           const results = []
@@ -595,6 +604,7 @@ export async function runOpenAiCompatibleAgent({
           messages.push({ role: 'user', content: results })
         }
 
+        capture?.finish(endReason)
         // The eval harness captures this id beside the attempt row so the run's
         // decision traces (written under HINDSIGHT_TUNER_TRACE_DIR) can be joined
         // back to it offline. Unknown to non-eval consumers.
@@ -610,12 +620,13 @@ export async function runOpenAiCompatibleAgent({
 
       for (let step = 0; step < stepLimit; step += 1) {
         steps = step + 1
-        const data = await requestJson(endpoint.url, headers, {
+        const request = {
           model: activeModel,
           temperature: 0,
           messages,
           tools: openAiTools,
-        }, timeoutMs)
+        }
+        const data = await requestJson(endpoint.url, headers, request, timeoutMs)
         accumulateUsage(usage, data.usage, endpoint.provider)
 
         const choiceMsg = data?.choices?.[0]?.message
@@ -624,7 +635,8 @@ export async function runOpenAiCompatibleAgent({
         }
         finalText = typeof choiceMsg.content === 'string' ? choiceMsg.content : ''
         const toolCalls = Array.isArray(choiceMsg.tool_calls) ? choiceMsg.tool_calls : []
-        if (toolCalls.length === 0) break
+        capture?.decision(request, { role:'assistant', content:choiceMsg.content ?? null, tool_calls:toolCalls })
+        if (toolCalls.length === 0) { endReason = 'final'; break }
 
         messages.push({
           role: 'assistant',
@@ -646,11 +658,13 @@ export async function runOpenAiCompatibleAgent({
         }
       }
 
+      capture?.finish(endReason)
       // The eval harness captures this id beside the attempt row so the run's
         // decision traces (written under HINDSIGHT_TUNER_TRACE_DIR) can be joined
         // back to it offline. Unknown to non-eval consumers.
         return { result: finalText, model: activeModel, provider: endpoint.provider, steps, usage, sessionId: session.header.id }
     } finally {
+      try { capture?.close() } catch { /* preserve original outcome */ }
       for (const dispose of disposers) {
         try { dispose() } catch { /* ignore */ }
       }
