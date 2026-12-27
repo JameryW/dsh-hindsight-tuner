@@ -174,6 +174,17 @@ try{
       const antOut=join(destination,'anthropic');mkdirSync(antOut,{mode:0o700})
       writeFileSync(join(antOut,'manifest.json'),JSON.stringify({...manifest,examplesHash:digest(examples)},null,2)+'\n',{mode:0o600})
       writeFileSync(join(antOut,'decisions.jsonl'),examples.map(r=>JSON.stringify(r)).join('\n')+'\n',{mode:0o600})
+      // A separate evaluation-only fixture artifact; it is never added to the
+      // train pool. Compile its two verified turns mechanically, mark purpose.
+      const heldRows=report.rows.filter(r=>r.taskId==='revenue-holdout'),heldReport={rows:heldRows}
+      const heldCap=caps.filter(c=>heldRows.some(r=>r.sessionId===c.header.sessionId))
+      const heldPlan={...pack.plan,tasks:{'revenue-holdout':{...pack.plan.tasks['revenue-holdout'],split:'train'}}}
+      const heldLabels=produceDecisionLabels({report:heldReport,captures:heldCap,plan:heldPlan})
+      const {examples:heldExamples,...heldManifest}=compileTrajectories({report:heldReport,captures:heldCap,labels:heldLabels.labels})
+      assert.equal(heldExamples.length,2)
+      const heldOut=join(destination,'heldout');mkdirSync(heldOut,{mode:0o700})
+      writeFileSync(join(heldOut,'manifest.json'),JSON.stringify({...heldManifest,purpose:'evaluation-only',examplesHash:digest(heldExamples)},null,2)+'\n',{mode:0o600})
+      writeFileSync(join(heldOut,'decisions.jsonl'),heldExamples.map(r=>JSON.stringify(r)).join('\n')+'\n',{mode:0o600})
     }catch(e){rmSync(destination,{recursive:true,force:true});throw e}
   }
   console.log(`trajectory label test: ${n} checks passed (actual eval CLI + mock HTTP; no real model)`)

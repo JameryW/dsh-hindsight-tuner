@@ -20,7 +20,8 @@
     "migrate:retained": "node scripts/migrate-retained-context.mjs",
     "trajectory": "node eval/trajectory-export.mjs",
     "trajectory:revenue-pack": "node eval/trajectory-revenue-pack.mjs",
-    "trajectory:tokenize": "node eval/trajectory-tokenize.mjs"
+    "trajectory:tokenize": "node eval/trajectory-tokenize.mjs",
+    "trajectory:train": "node eval/trajectory-train.mjs"
   },
   "exports": {
     ".": "./index.js",

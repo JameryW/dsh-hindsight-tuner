@@ -2220,3 +2220,129 @@ also tokenizes two decisions at exactly 1000 supervised tokens per arm. These
 are local data-pipeline results only; the optional real-tokenizer test is not a
 training experiment or default CI download, and effectiveness on a real model
 remains to be tested.
+
+### V4: actual local SFT optimizer rehearsal and measured budgets
+
+`npm run trajectory:train` reads the V3 **tokenized** pool/count schedule rather
+than retokenizing, relabeling or sampling again. It independently checks file
+hashes, tokenizer identity, every label/attention mask, EOS, whole-decision
+counts, and both manifest budget denominators. The default training dataset
+purpose is `training` (including older V3 exports). A separately prepared
+held-out dataset must be explicitly marked `evaluation-only`, from a disjoint
+task split. V3's tokenizer accepts `--purpose evaluation-only` for such an
+independently verified dataset; an evaluation-only export cannot be promoted
+back to training by the tokenizer or trainer. This is an operator-owned plan,
+not cryptographic split attestation. The trainer rejects overlapping task IDs,
+state hashes and rendered token prefixes and mismatched tokenizer assets; it
+does not certify semantic or near-duplicate task separation.
+
+**Training budget/control.** For each arm, expand the exact integer decision
+counts, shuffle whole examples deterministically using the same seed, and
+partition into the same number of nonempty optimizer update groups with
+approximately balanced selected token cost. No example is cut or dropped.
+For each update group, compute causal cross-entropy with `reduction='sum'` on
+shifted targets, ignore -100 labels (including padding), and backpropagate every
+microbatch's sum divided by the SAME group-wide count of supervised tokens.
+Do not average microbatch mean losses: different-length targets would then
+receive different relative weights. Accumulate, clip and perform one AdamW step.
+Validate actual counts directly from the tensors, including non-padding,
+padding, projected positions and supervised tokens, against the fixed plan.
+Both arms must start at identical parameter/state hashes, consume their exact
+selected aggregate budget, perform the same number of optimizer steps, and
+produce changed model state. Per-update selected-token budgets may still differ
+and are explicitly reported; equal aggregate token/update counts do not prove
+equal FLOPs/gradients. The squared padded-length metric is only an attention
+cost proxy, not measured GPU FLOPs. Identical draw schedules are rejected.
+
+**Two execution levels** (no network operations in trainer):
+
+```sh
+# Plan only: validate V3 manifests and exact update allocation; no PyTorch needed.
+npm run trajectory:train -- --input /absolute/private/revenue-token-sft \
+  --updates 4 --microbatch 1 --plan-only --out /absolute/private/sft-plan
+
+# Optional local training dependencies. Install appropriate CPU or CUDA PyTorch
+# build explicitly; this example uses the CPU wheel and previously pinned tokenizer deps.
+/path/to/venv/bin/python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.8.0'
+/path/to/venv/bin/python -m pip install -r eval/requirements-train.txt
+
+# Actual optimizer rehearsal on random tiny Qwen2, not pretrained weights.
+npm run trajectory:train -- --python /path/to/venv/bin/python \
+  --input /absolute/private/revenue-token-sft \
+  --eval-dataset /absolute/private/heldout-token-sft \
+  --updates 4 --microbatch 1 --seed 42 --threads 4 --device cpu \
+  --tiny-random-qwen --tail-logits --out /absolute/private/sft-run
+```
+
+The `--eval-dataset` is optional; absent it, report only train metrics and no
+heldout result. Teacher-forced heldout NLL and token accuracy evaluate each
+unique heldout decision once, irrespective of its draw schedule. This is **not**
+a policy rollout, task success measure or proof of better memory use. Use the
+existing eval runner and independent verifier for those claims.
+
+For an existing, explicitly local, authorized Qwen2 checkpoint, substitute
+`--model /absolute/local/checkpoint --model-tokenizer /absolute/local/tokenizer`
+for `--tiny-random-qwen`; the tokenizer directory defaults to the checkpoint
+directory. The loader requires matching tokenizer asset hashes (except the
+model config itself), checks vocabulary/context, uses only local safetensors,
+sets `trust_remote_code=False`, and never downloads weights. Checkpoint
+provenance is operator-supplied, not independently verified. Current trainer is
+single-device full-parameter FP32 AdamW, no LoRA/AMP/distributed scheduler or
+resume support. Explicit `--save-checkpoints` writes two local safetensors
+checkpoints; default writes metrics only. Keep data and model artifacts private.
+For CUDA, deterministic operations must be supported; no silent fallback to a
+non-deterministic implementation. `--tail-logits` is only valid for models
+whose `forward` exposes `logits_to_keep`; it computes logits starting directly
+before the first supervised position of the padded microbatch, checks shape and
+causal count, and avoids projecting earlier context to vocabulary. The full
+logit path remains the reference. Both routes are gradient-checked locally.
+
+`training-manifest.json` records hashes of both datasets/manifests and starting
+model state, optimizer/batch settings, per-arm plan and actual counts, per-update
+loss/gradient norm, post-update state hash and evaluation metrics. It records
+which control denominators are identical, including whether per-update budgets
+happen to be equal. Exact token budget does not mean the exact same inputs,
+losses, learning history or semantic data quality. The actual model is not
+loaded until the data/plan contract is checked. The output folder must be new.
+
+**Reproduction, actual local training only on synthetic data:**
+
+```sh
+python3 test/trajectory-train.py                 # stdlib data/plan checks
+/path/to/venv/bin/python test/trajectory-train.py --torch  # actual PyTorch/Qwen2 gradient checks
+node test/trajectory-train-real.mjs --tokenizer /absolute/private/qwen-tokenizer \
+  --python /path/to/venv/bin/python
+```
+
+The last integration runs V2's actual synthetic eval CLI/independent verifier,
+V3 actual Qwen tokenizer, a separate evaluation-only heldout export, a fixed
+sequence-token plan, actual tiny Qwen2 optimizer steps and a safe local
+checkpoint save/reload. It verifies matching initial parameter hashes and
+changed final states, exact consumed supervision and updates, and prohibits
+evaluation-only input as training. The integration uses the public tokenizer
+revision from V3 but random model weights; no pretrained weights fetched, no
+agent model call, no artifact upload. Its temporary checkpoints are deleted.
+Offline trainer data/plan tests are included in the Python CI job; real Torch
+and real tokenizer integration remain opt-in local tests.
+
+Local CPU measured rehearsal with the pinned tokenizer, randomly initialized
+2,433,360-parameter Qwen2, seed 42, microbatch 1 and four optimizer updates per
+arm (78 unique supervised heldout tokens):
+
+| Matched denominator | Arm | Supervised tokens | Processed tokens | Heldout NLL before → after |
+|---|---|---:|---:|---|
+| 1,000 supervised | Uniform | 1000 | 21218 | 11.920508 → 11.834025 |
+| 1,000 supervised | CDUP | 1000 | 18914 | 11.920508 → 11.833192 |
+| 30,000 sequence | Uniform | 1363 | 30000 | 11.920508 → 11.834151 |
+| 30,000 sequence | CDUP | 1716 | 30000 | 11.920508 → 11.832434 |
+
+Both arms used the exact same starting state hash in each experiment, and both
+changed parameters. Per-update supervision counts differed, and the identical
+sequence-token experiment had different supervised totals and projected vocabulary
+positions. Heldout teacher-forced token accuracy was zero in all four arms.
+These tiny NLL differences on random weights and one synthetic heldout task
+are **not evidence of CDUP superiority** or task success. They show that the
+reference trainer executed the actual optimizer steps, respected the masks,
+and recorded exactly which denominators were (and were not) matched. The next
+scientific experiment requires a pretrained policy, a richer verified corpus,
+multiple seeds and independently held-out environment rollouts.
