@@ -2468,3 +2468,92 @@ is an engineering feasibility test, not a CDUP causal-efficacy result. Use
 separate on-policy collection seeds, multiple independent training seeds and a
 larger semantically diverse frozen holdout for one. Do not reuse a preflight
 seed for confirmatory evaluation.
+
+### V7: frozen collection campaign from a real behavior policy
+
+The V6 comparison used independently verified but scripted decisions: it was
+not on-policy training data. V7 collects actual public tool actions from one
+fixed, manifest-bound local checkpoint, with one attempt, no hints, no memory,
+no shell, greedy decoding and a fixed step and generation budget. A separate
+explicit `--mock true` mode runs scripted controls only; its output cannot be
+promoted to a training dataset.
+
+Start the V6 local checkpoint server with the selected behavior arm (for
+example, CDUP), its exact training output, tokenizer, dataset and base model.
+Then run the collection against the loopback endpoint:
+
+```sh
+npm run trajectory:collect -- --endpoint http://127.0.0.1:18083 --training-manifest /private/lora/training-manifest.json --behavior-arm cdup --train-seed 7101 --heldout-seed 7201 --max-new-tokens 128 --max-steps 4 --out /private/collection-7101
+```
+
+Before any rollout, write `frozen-campaign.json`: 12 train and 6 heldout cases
+from disjoint seed partitions (7100–7199/7200–7299), three train prompt variants
+and two separate heldout variants. Training includes unpublished, valid gross
+and net reuse, wrong cache version/numeric value/snapshot, no-cache gross and
+net, positive, flat and negative changes. Prior V2 legacy fixtures and V6 seed 41/42 IDs, registry bytes and prior prompt hashes, within-campaign registry bytes, and exact cross-split prompt hashes cannot overlap. This is a **revenue scenario matrix**, not a new set of
+independent problem families; analogous deferral/cache cases exist across
+splits and semantic novelty is not claimed. Only materialize the train
+workspaces; heldout payloads stay in the frozen manifest outside those
+workspaces. The local runner path guard is not an OS sandbox. Never use the
+frozen holdout to tune/regenerate the training campaign.
+
+Check policy identity before and after capture against the local training
+manifest and exact checkpoint state hash, dataset SHA, decode identity and
+path policy. Pin the policy SHA as the captured model name; reject cross-policy
+or wrong-budget captures. Endpoint identity is self-reported by the supplied
+local adapter, which verifies its loaded tensors; it is not remote attestation.
+All source decisions are actual execution traces from the behavior policy
+after the documented V6 path adapter. `temperature=0` is one deterministic
+behavior per prompt, not a broad stochastic on-policy sample.
+
+Correctness is verified by the existing independent current-state verifier
+without giving it the final checker bit or future observations. For accepted
+read/write decisions, independently require the immediate next captured request
+to contain the unchanged conversation prefix, matching assistant call and exact
+tool receipt (`registryHash` or successful write acknowledgement). This next
+observation verifies execution only; it does not retroactively supply decision
+facts. A correct guessed result, failed execution, missing next capture,
+wrong call ID, or duplicated exact state/action pair cannot become a target.
+Deduplicate accepted pairs in stable task order independent of final success;
+retain diagnostic counts for correct actions in failed episodes before/after
+dedup. Case coverage still uses all complete episodes, including failed
+outcomes; it does not count only the surviving candidate pool.
+
+The summary records episode outcomes, verified read/write coverage, reasons
+for masking, verified executions, newly unique decisions, coverage-weighted
+draw plans and the readiness gate. An otherwise valid pool is marked
+`evaluation-only` if there is no distinct CDUP schedule, a stage has fewer than
+two unique valid targets, there are incomplete/untrusted episodes, or the
+endpoint is a scripted control. This **minimal gate is not a statistical
+power guarantee**. Do not override the purpose or call a blocked pool a
+training comparison; the trainer also rejects a campaign with a false readiness bit
+even if its purpose was edited. First collect better/independent execution-backed targets.
+For a ready pool the existing tokenizer propagates the campaign hash and
+readiness into its token manifest. This makes the subsequent trained dataset
+hash bind the collection campaign.
+
+The actual candidate arrays, raw captures, label files, and execution receipts
+are intentionally local to the output directory. The summary is aggregate plus
+synthetic task IDs and hash provenance; do not publish raw trajectories or
+training arrays. The CLI performs no training, no holdout execution, and no
+implicit download. Tests (`node test/trajectory-collect.mjs`) use 12 actual
+workspace episodes with deliberately scripted policy outputs, not model
+inference or evidence of learning gain.
+
+Only after a ready pool has been trained, evaluate the untouched frozen
+holdout with the three V6 checkpoint servers and the exact campaign hash from
+`collection-summary.json` (not an amended campaign). This path verifies the
+training manifest binds the tokenized dataset source campaign and every
+training task ID is in the frozen train partition, in addition to V5 identity
+and disjoint-task checks:
+
+```sh
+npm run trajectory:collect -- --frozen-campaign /private/collection-7101/frozen-campaign.json --campaign-hash EXACT_HASH --baseline http://127.0.0.1:18081 --uniform http://127.0.0.1:18082 --cdup http://127.0.0.1:18083 --training-manifest /private/new-lora/training-manifest.json --training-dataset /private/new-tokens --out /private/frozen-holdout-7201
+```
+
+Do not execute that command to select training seeds or compare candidates
+before the training protocol is frozen. For scientific inference, extend
+across task families and independent training seeds. V7 reports reach and
+correct executions separately and records post-episode field-match booleans
+(never fed back to the label verifier or readiness gate): high stage reach with low correct-write yield
+is a data-quality/bottleneck problem, not automatically an upsampling gain.

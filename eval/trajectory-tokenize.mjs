@@ -25,9 +25,10 @@ try{
   }
   const purpose=opt['--purpose']??manifest.purpose??'training'
   require(['training','evaluation-only'].includes(purpose)&&(!manifest.purpose||manifest.purpose===purpose),'invalid dataset purpose or evaluation-only promotion')
+  const campaignSource=manifest.campaignHash===undefined?{}:(()=>{require(/^[a-f0-9]{64}$/.test(manifest.campaignHash)&&typeof manifest.comparisonReadiness?.ready==='boolean','invalid campaign provenance');require(purpose!=='training'||manifest.comparisonReadiness.ready===true,'collection is not ready for training');return {campaignHash:manifest.campaignHash,campaignComparisonReady:manifest.comparisonReadiness.ready,behaviorPolicyHash:digest(manifest.behaviorPolicy??null)}})()
   const pyArgs=[fileURLToPath(new URL('./trajectory_tokenize.py',import.meta.url))]
   for(const [k,v] of Object.entries(opt)){if(!['--input','--python','--purpose'].includes(k))pyArgs.push(k,v)}
-  const proc=spawnSync(opt['--python']??(process.platform==='win32'?'python':'python3'),pyArgs,{input:JSON.stringify({rows,source:{purpose,examplesHash:manifest.examplesHash,reportHash:manifest.reportHash,labelsHash:manifest.labelsHash,manifestHash:digest(manifest)}}),encoding:'utf8',maxBuffer:2*1024*1024,windowsHide:true})
+  const proc=spawnSync(opt['--python']??(process.platform==='win32'?'python':'python3'),pyArgs,{input:JSON.stringify({rows,source:{purpose,examplesHash:manifest.examplesHash,reportHash:manifest.reportHash,labelsHash:manifest.labelsHash,manifestHash:digest(manifest),...campaignSource}}),encoding:'utf8',maxBuffer:2*1024*1024,windowsHide:true})
   if(proc.stdout)process.stdout.write(proc.stdout);if(proc.stderr)process.stderr.write(proc.stderr)
   if(proc.error)throw proc.error
   process.exitCode=proc.status??1

@@ -51,6 +51,11 @@ class TestCore(unittest.TestCase):
         altered=copy.deepcopy(ev);altered['rows'][0]['stateHash']=tr['rows'][0]['stateHash'];self.assertRaisesRegex(ValueError,'stateHash',t.check_holdout,tr,altered)
         altered=copy.deepcopy(ev);altered['rows'][0]['input_ids'][:2]=tr['rows'][0]['input_ids'][:2];self.assertRaisesRegex(ValueError,'prefix overlap',t.check_holdout,tr,altered)
         altered=copy.deepcopy(ev);altered['manifest']['tokenizer']['assets_sha256']['tokenizer.json']='other';self.assertRaisesRegex(ValueError,'tokenizer differs',t.check_holdout,tr,altered)
+    def test_collection_readiness_cannot_be_promoted(self):
+        p=self.root/'train'/'token-manifest.json';d=json.loads(p.read_text());d['source'].update(campaignHash='a'*64,campaignComparisonReady=False);p.write_text(json.dumps(d));self.assertRaisesRegex(ValueError,'not ready for training',t.read_dataset,self.root/'train','training')
+        d['source']['purpose']='evaluation-only';p.write_text(json.dumps(d));self.assertEqual(t.read_dataset(self.root/'train','evaluation-only')['purpose'],'evaluation-only')
+        d['source'].update(purpose='training',campaignComparisonReady=True);p.write_text(json.dumps(d));self.assertEqual(t.read_dataset(self.root/'train','training')['purpose'],'training')
+        d['source']['campaignHash']='bad';p.write_text(json.dumps(d));self.assertRaisesRegex(ValueError,'campaign provenance',t.read_dataset,self.root/'train','training')
     def test_impossible_updates_and_identical_treatment(self):
         data=t.read_dataset(self.root/'train','training');self.assertRaisesRegex(ValueError,'exceed whole-decision',t.make_plan,data,5,1,42)
         for r in data['rows']:r['cdup_draws']=r['uniform_draws']
