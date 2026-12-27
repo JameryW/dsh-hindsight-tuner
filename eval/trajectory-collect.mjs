@@ -72,7 +72,7 @@ export function filterVerified({report,captures,plan}){
   return {labels:base.labels,execution:exec,audit:{...base.audit,labelsHash:digest(base.labels),accepted:counts.uniqueAccepted,masked:base.labels.decisions.length-counts.uniqueAccepted,reasons,counts,stage,executionReceiptsHash:digest(exec)}}
 }
 function run(args,env){return new Promise((ok,fail)=>{const child=spawn(process.execPath,args,{env,windowsHide:true,stdio:['ignore','ignore','pipe']});let err='';child.stderr.on('data',b=>{err=(err+b).slice(-3000)});child.once('error',fail);child.once('close',code=>code===0?ok():fail(Error(`collection CLI failed (${code}): ${err}`)))})}
-async function identity(endpoint,{mock,manifestPath,behaviorArm,expectedDecode}){
+export async function identity(endpoint,{mock,manifestPath,behaviorArm,expectedDecode}){
   if(mock)return {mode:'scripted-control',arm:'mock',state_sha256:'0'.repeat(64),decode:'scripted'}
   need(manifestPath&&['baseline','uniform','cdup'].includes(behaviorArm),'actual behavior requires training manifest and checkpoint arm');const m=load(manifestPath);need(m.schema==='dsh-hindsight-tuner/sft-trainer@1'&&m.training,'invalid training manifest')
   const r=await fetch(localEndpoint(endpoint)+'/identity',{signal:AbortSignal.timeout(5000),redirect:'error'});need(r.ok,'behavior identity missing');const i=await r.json(),expected=behaviorArm==='baseline'?m.training.initial_state_sha256:m.training.arms[behaviorArm]?.final_state_sha256

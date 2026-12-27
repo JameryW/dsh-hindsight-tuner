@@ -13,6 +13,7 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process'
+import { prepareRowSink } from './trajectory-row-journal.mjs'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -295,6 +296,7 @@ Trace capture (observational outcome attribution):
 
 Output:
   --report <file>             Write the JSON report
+  --durable-row-context <file>  Opt-in V8 one-attempt A0 row commit before final report
   --json                      Print the JSON report instead of text
   --dry-run                   Print the plan and exit 0 without spawning agents
   -h, --help                  Show this help
@@ -322,6 +324,7 @@ const BOOLEAN_FLAGS = new Set([
 const VALUE_FLAGS = new Set([
   '--tasks',
   '--report',
+  '--durable-row-context',
   '--trace-dir',
   '--repeats',
   '--timeout',
@@ -499,6 +502,7 @@ function defaultOptions(env = process.env) {
     help: false,
     tasks: null,
     report: null,
+    durableRowContext: null,
     // Experimental P2R: optional frozen randomized-assignment manifest.
     assignment: null,
     // v0.29 trace capture: null = no decision-trace directory; the value is the
@@ -647,6 +651,9 @@ export function parseArgs(argv = [], { env = process.env } = {}) {
           break
         case '--report':
           options.report = String(value)
+          break
+        case '--durable-row-context':
+          options.durableRowContext = String(value)
           break
         case '--trace-dir':
           options.traceDir = String(value)
@@ -2129,6 +2136,7 @@ export async function main(argv = process.argv.slice(2)) {
   }
   const armsResult = resolveArms(options.arms)
   const armNames = armsResult.arms.map((arm) => arm.name)
+  const durableRowSink = options.durableRowContext ? prepareRowSink(options.durableRowContext,{tasks,armNames,options}) : null
   // The protocol baseline is an arm the report compares against, so it must be a
   // matrix member: memoryValue() would otherwise silently fall back or drop the
   // memory block, and a gate would read a baseline nobody ran. Checked here,
@@ -2299,9 +2307,11 @@ export async function main(argv = process.argv.slice(2)) {
         ? ({ task, arm, repeat }) => assignmentUnits.get(`${task.id}\u0000${repeat}`) === arm.name
         : undefined,
       requireAsOf: memoryArms.length > 0,
-      onRow: options.json
+      onRow: options.json && !durableRowSink
         ? undefined
         : (row) => {
+            durableRowSink?.(row)
+            if(options.json)return
             const outcome = row.passed ? 'pass' : 'fail'
             const signature = row.failureSignature ? ` (${row.failureSignature})` : ''
             // Rubric telemetry is advisory: say what was scored, never change

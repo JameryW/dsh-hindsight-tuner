@@ -2557,3 +2557,84 @@ across task families and independent training seeds. V7 reports reach and
 correct executions separately and records post-episode field-match booleans
 (never fed back to the label verifier or readiness gate): high stage reach with low correct-write yield
 is a data-quality/bottleneck problem, not automatically an upsampling gain.
+
+### V8: durable per-episode row journal and bounded resume
+
+V7's long real collection lost the final report when its executor disconnected.
+The 11 preserved captures therefore could not be used as trusted labels. V8
+uses a **new journal**, not an inference or promotion of the old partial
+captures. Put its output on persistent local storage (not ephemeral `/tmp`)
+whose contents survive the executor restart. The durable collector runs the
+existing `ab.mjs` CLI one synthetic A0 task/attempt at a time in a new isolated
+fixture directory. `--durable-row-context` is an opt-in restricted CLI sink:
+no assignment, rubric, memory, shell, dry run, or multi-task use. On the normal
+`onRow(row)` callback, after the evaluator has actually produced the row and
+before `finishRun`/final report, it flushes the row context, plan, registry,
+result (if present), and exact capture bytes; publishes a complete
+`row-commit.json` by a same-directory exclusive hard link from an fsynced
+temporary file; and fsyncs its parent directory on supported filesystems.
+Windows may not support directory fsync; file fsync and no-replace publication
+remain required. Use a filesystem supporting local hard links and atomic
+rename. This is single-writer local process-crash recovery, not remote
+attestation or a claim about arbitrary distributed filesystem power loss.
+
+Run configuration pins the campaign hash, behavior checkpoint and decode
+identity, maximum steps, whole-episode timeout, explicit maximum physical
+attempts (1–3), and exact relevant collector/runner/verification source file
+hashes. Resume refuses changes in these values or committed artifact bytes.
+The endpoint may use a new loopback port as long as the trusted local model
+server proves the same identity. Every physical attempt receives a separate
+workspace. Complete authoritative rows (including semantic failures) are never
+retried. Missing/unjoined/incomplete or explicitly failed infrastructure rows
+are preserved and retried only up to the fixed bound. No final report is needed
+when an authoritative `row-commit.json` exists; if a valid final AB report is
+present it must agree with the committed row. An explicit harness nonzero exit
+or failed post-episode policy check is conservatively infrastructure failure.
+An attempt with capture files but no row commit is **not** salvaged as a
+training example. A correct write at the last step without a next observed
+receipt remains masked under the unchanged V7 verification rule.
+
+Start the existing V6 policy adapter (pin generation limit and checkpoint).
+For example, run one physical attempt at a time on a persistent directory:
+
+```sh
+npm run trajectory:collect-durable -- --out /persistent/campaign-7102 --endpoint http://127.0.0.1:18083 --training-manifest /private/lora/training-manifest.json --behavior-arm cdup --train-seed 7102 --heldout-seed 7202 --max-new-tokens 64 --max-steps 4 --timeout 90000 --max-attempts 2 --max-new-attempts 1
+# Repeat with the SAME run parameters and a fresh policy server when needed.
+# --max-new-attempts is an invocation tranche, not a smaller frozen campaign.
+npm run trajectory:collect-durable -- --out /persistent/campaign-7102 --endpoint http://127.0.0.1:18083 --training-manifest /private/lora/training-manifest.json --behavior-arm cdup --train-seed 7102 --heldout-seed 7202 --max-new-tokens 64 --max-steps 4 --timeout 90000 --max-attempts 2 --max-new-attempts 1 --resume true
+```
+
+An interrupted writer leaves an exclusive lock. Only after verifying the old
+writer **and orphan workers have stopped**, add `--recover-lock true` to a
+resume; a live same-host PID is refused. No time-based lock stealing. A
+`--max-new-attempts 0` resume checks prior rows and dispositions without
+launching a task (the pinned policy endpoint is still verified). On a new root,
+initialization must finish before launching any agent; an interrupted root
+without a valid run manifest is not silently adopted. Never mix a V7 unsealed
+capture backup into a V8 journal. Committed artifact corruption or conflicting
+report/row data stops recovery rather than triggering a replacement evaluation.
+
+Only after all 12 train tasks reach a terminal disposition (authoritative row
+or exhausted infrastructure bound) does V8 aggregate. A journal-only terminal
+failure has no fabricated evaluator row. Actual report rows, captures, and
+labels join only from the selected first complete attempt for each task;
+previous attempts stay separate for diagnosis. Incomplete/exhausted tasks and
+retry counts are separately reported, not hidden from the planned denominator.
+Any infrastructure attempt blocks training-purpose promotion, even if a retry
+later completes. This conservative gate prevents claiming a clean scientific
+comparison from a runtime-selected cohort. Final reports/labels/candidate pool
+are written into a staging directory, sealed against the journal hash, and
+atomically renamed to `final/`. A subsequent resume verifies final file hashes
+and returns the same summary; no model requests. Before all tasks are terminal,
+there is no training export or claim of campaign readiness. Holdout remains
+unexecuted.
+
+`node test/trajectory-durable.mjs` exercises actual mock HTTP/CLI runs and hard
+process termination after a sealed row (final AB report deliberately removed)
+and after a synthetic partial capture header; actual timeout retry; bounded
+exhaustion; semantic failure not retried; exact row/artifact and final-output
+tamper refusal; config mismatch; and repeated resume without additional model
+requests. It is scripted control, not pretrained model sampling. A local real
+pilot may use short tranches, verify durable hashes across independent CLI
+processes, and leave the remaining frozen tasks pending. Such a pilot is not a
+completed 12-case collection and cannot be treated as a training dataset.
