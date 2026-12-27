@@ -79,6 +79,14 @@ class TestTrajectoryTokenizer(unittest.TestCase):
         _,_,seq=m.token_arms(rs,1000,'sequence');self.assertEqual(seq['uniform']['sequence_tokens'],1000);self.assertEqual(seq['cdup']['sequence_tokens'],1000)
         u,c,_=m.token_arms(rs,100,'supervised',1);self.assertTrue(all(n>=1 for n in u+c))
         _,_,same=m.token_arms(rs[:1],30,'supervised');self.assertTrue(same['identical_draw_schedule']);self.assertFalse(same['stage_supervised_mix_changed'])
+    def test_source_stage_mix_exact_token_counts(self):
+        rows=[dict(sampleWeight=1,supervised_tokens=3,sequence_tokens=20,cohortKey='x',stage='read',source='observed'),dict(sampleWeight=8,supervised_tokens=7,sequence_tokens=31,cohortKey='x',stage='write',source='replayed')]
+        u,c,s=m.token_arms(rows,100,'supervised',1)
+        for arm,counts in [('uniform',u),('cdup',c)]:
+            mix=s['source_stage_mix'][arm]
+            self.assertEqual(sum(r['supervised_tokens'] for r in mix),100)
+            self.assertEqual({r['source']:r['supervised_tokens'] for r in mix},{r['source']:r['supervised_tokens']*n for r,n in zip(rows,counts)})
+            self.assertEqual(sum(x['sequence_tokens'] for x in mix),s[arm]['sequence_tokens'])
     def test_unsupported_metadata_and_extra_system(self):
         req=copy.deepcopy(REQ);req['response_format']={'type':'json_object'};self.assertRaisesRegex(ValueError,'metadata',m.normalize,'openai',req,ACT)
         req=copy.deepcopy(REQ);req['messages'].insert(1,{'role':'user','content':[{'type':'image','image':'x'}]});self.assertRaisesRegex(ValueError,'text message',m.normalize,'openai',req,ACT)

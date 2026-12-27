@@ -2638,3 +2638,83 @@ requests. It is scripted control, not pretrained model sampling. A local real
 pilot may use short tranches, verify durable hashes across independent CLI
 processes, and leave the remaining frozen tasks pending. Such a pilot is not a
 completed 12-case collection and cannot be treated as a training dataset.
+
+### V9: matched-state candidate replay and execution return evidence
+
+V8's next-request receipt is deliberately still the strict historical metric.
+An opt-in OpenAI-compatible capture format `trajectory@2` records an
+`execution` event immediately after each actual tool return, before the next
+request (including the last allowed step). It binds session, step, call index,
+state/action hashes, call ID and exact return; events are validated in capture
+order. A malformed JSON tool call does not get an execution event. The event is
+local runner evidence, not a signature or proof of arbitrary tool side effects.
+Old `trajectory@1` captures remain parseable and have no such event.
+Set `HINDSIGHT_EVAL_TRAJECTORY_EXECUTION=true` on the direct runner or
+`--record-execution true` on a **new** durable campaign (pinned in its run
+configuration, including resume). V8's original strict filter is unchanged.
+
+A new offline, explicitly fixture-only replay procedure reads a **clean
+finalized** V8/V9 source journal, with one authoritative attempt per planned
+task, no infrastructure retry, all original row and final hashes verified.
+It requires a pinned journal SHA from the original summary; never resumes a
+different implementation against the old journal or unseals captures without
+rows. Source files are only read; no old labels are promoted. Replay outputs
+are private and separate.
+
+```sh
+npm run trajectory:replay -- --source /persistent/campaign-7102 \
+  --journal-hash ORIGINAL_JOURNAL_SHA256 --out /private/new-replay
+```
+
+The candidate factory is intentionally narrow: only the first state after a
+verified registry read, only a published valid calculation snapshot. It
+constructs an oracle result from the **visible** tool result in that request
+and runs the pinned V2 semantic verifier again. It will not look ahead, use
+hidden holdout payloads to select targets, recover registry-not-observed cases,
+or copy an arbitrary failed prefix. Already admitted correct calculation
+actions are left alone. For a masked candidate, a fresh synthetic workspace
+runs the actual evaluator runner against a one-shot local HTTP replay endpoint:
+the original read action is replayed; the endpoint refuses either request if its
+complete state hash differs from the recorded request, including tool schema,
+model, prompt, prior action and receipt. Only then is the oracle write issued.
+The replay ends at the second tool call, so there is deliberately **no** third
+request; the new execution event proves the actual returned write
+acknowledgment and the independent file checker must pass. The read event is
+also matched to the visible prior read response. The original state/action
+binding, independent replay session/step, same task/snapshot, exact executed
+action and event hash are verified before compiler admission.
+
+The alternative receives `source: replayed` (fixture oracle correction, not
+on-policy or an observed successful behavior-model action). Replay attempts are
+separate actual checker rows, marked replay-only; the compiler excludes them
+from behavior episode/stage reach and the original cohort remains unchanged.
+The manifest is **evaluation-only**, even when the mixed pool has adequate
+unique target coverage. Neither the script nor the tokenizer can promote it
+into training. Source provenance and each replay event hash are retained
+locally. Runtime failure aborts the candidate export; no fabricated matching
+state or silent partial promotion.
+
+The tokenizer reports exact supervised and sequence token budgets, plus
+source-by-stage draw/token counts. A shift in stage weighting may also change
+oracle vs. behavior supervision, so do not attribute a mixed-pool result solely
+to CDUP. A later training experiment needs predeclared source-mixture controls
+(e.g. observed/replay pool crossed with Uniform/CDUP on the same exact token
+budget), source-stratified evaluation and independently frozen heldout tasks.
+At low budgets exact integer feasibility can yield identical schedules; the
+reported actual schedules, not the requested weights, define the contrast.
+
+```sh
+npm run trajectory:tokenize -- --input /private/new-replay/candidate-export \
+  --tokenizer /private/pinned-qwen-tokenizer --out /private/token-audit-4000 \
+  --budget 4000 --budget-kind supervised --min-draws 1 --purpose evaluation-only
+node test/trajectory-replay.mjs
+python test/trajectory-tokenize.py
+```
+
+The regression uses actual independent runner tool execution and a scripted
+source campaign. It checks source-journal integrity, unchanged behavior reach,
+legacy captures, last-step acknowledgments, missing or wrong events, wrong
+call/snapshot/state, unsuccessful checker, replay-only compiler join and
+durable execution-schema pin. It is not a model improvement test. No raw data,
+token arrays, tokenizer assets, model weights, or checkpoints are included in
+the repository.

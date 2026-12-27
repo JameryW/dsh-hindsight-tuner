@@ -80,6 +80,7 @@ jobs:
           node test/trajectory-rollout.mjs
           node test/trajectory-collect.mjs
           node test/trajectory-durable.mjs
+          node test/trajectory-replay.mjs
           node test/trace-audit.mjs
           node test/outcomes.mjs
       - name: Strict memory snapshot and durable retain outbox
