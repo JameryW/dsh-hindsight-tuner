@@ -14,32 +14,42 @@ from trajectory_tokenize import normalize, load_tokenizer, no_reserved, strict_j
 from trajectory_train import need, parameter_digest, read_dataset, seed_all, file_hash, prefix_hash
 
 
-def decode_action(text, eos, call_id, specials=()):
-    """Do not turn invalid generations into executable actions. A malformed
-    or non-terminated output becomes an explicit final failure, not a repair."""
+def decode_action_diagnostic(text, eos, call_id, specials=()):
+    """Same execution policy as V11; closed, content-free failure categories.
+    A rejected action is never repaired or turned into an execution."""
     failed={'content':'[invalid generation]','tool_calls':[]}
-    if not eos:return failed
+    def reject(reason,tool='none',path='none'):
+        return failed,{'category':reason,'tool':tool,'path':path}
+    def accept(action,reason,tool='none',path='none'):
+        return action,{'category':reason,'tool':tool,'path':path}
+    if not eos:return reject('no-eos')
     text=text.strip()
-    if not text:return failed
+    if not text:return reject('empty')
     if '<tool_call>' not in text:
         try:no_reserved(text,specials)
-        except ValueError:return failed
-        return {'content':text,'tool_calls':[]}
+        except ValueError:return reject('reserved-final')
+        return accept({'content':text,'tool_calls':[]},'final-text')
     match=re.fullmatch(r'<tool_call>\s*(.*?)\s*</tool_call>',text,re.S)
-    if not match:return failed
+    if not match:return reject('tool-envelope')
+    try:call=strict_json(match.group(1))
+    except (ValueError,TypeError,KeyError):return reject('tool-json')
+    if not isinstance(call,dict) or set(call)!={'name','arguments'} or not isinstance(call['arguments'],dict):return reject('tool-schema')
+    args=call['arguments'];name=call['name']
+    tool=name if name in ('read_file','write_file') else 'other'
+    raw=args.get('path')
+    path={'registry.json':'registry','result.json':'result','./registry.json':'dot-registry','./result.json':'dot-result'}.get(raw,'other') if isinstance(raw,str) else 'missing-or-nonstring'
+    try:no_reserved(args,specials)
+    except (ValueError,TypeError,KeyError):return reject('reserved-arguments',tool,path)
+    if raw in ('./registry.json','./result.json'):args={**args,'path':raw[2:]}
+    if tool=='other':return reject('disallowed-tool',tool,path)
+    if (name=='read_file' and args.get('path')!='registry.json') or (name=='write_file' and args.get('path')!='result.json'):return reject('disallowed-path',tool,path)
     try:
-        call=strict_json(match.group(1));need(isinstance(call,dict) and set(call)=={'name','arguments'},'invalid call')
-        args=call['arguments'];need(isinstance(args,dict),'invalid args');no_reserved(args,specials)
-        name=call['name']
-        # A single explicit './' prefix names the same fixture file. Resolve
-        # this lexical alias before strict receipt validation; never normalize
-        # arbitrary paths or repair malformed JSON/content.
-        if args.get('path') in ('./registry.json','./result.json'):
-            args={**args,'path':args['path'][2:]}
-        allowed=(name=='read_file' and args=={'path':'registry.json'}) or (name=='write_file' and set(args)=={'path','content'} and args['path']=='result.json' and isinstance(args['content'],str) and len(args['content'].encode())<=4096)
-        need(allowed,'disallowed tool/path')
-        return {'content':None,'tool_calls':[{'id':call_id,'type':'function','function':{'name':name,'arguments':json.dumps(args,ensure_ascii=False,separators=(',',':'))}}]}
-    except (ValueError,TypeError,KeyError):return failed
+        if (name=='read_file' and set(args)!={'path'}) or (name=='write_file' and (set(args)!={'path','content'} or not isinstance(args['content'],str) or len(args['content'].encode())>4096)):return reject('tool-arguments',tool,path)
+    except (ValueError,TypeError,KeyError):return reject('tool-arguments',tool,path)
+    return accept({'content':None,'tool_calls':[{'id':call_id,'type':'function','function':{'name':name,'arguments':json.dumps(args,ensure_ascii=False,separators=(',',':'))}}]},'accepted-tool',tool,path)
+
+def decode_action(text,eos,call_id,specials=()):
+    return decode_action_diagnostic(text,eos,call_id,specials)[0]
 
 
 def render_prefix(tokenizer,request):
@@ -49,7 +59,7 @@ def render_prefix(tokenizer,request):
 
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--factorial-output');p.add_argument('--factorial-result-sha256');p.add_argument('--heldout-dataset');p.add_argument('--split-proof');p.add_argument('--training-output');p.add_argument('--dataset');p.add_argument('--preflight-model');p.add_argument('--base-model');p.add_argument('--dtype',choices=['float32','bfloat16'],default='float32');p.add_argument('--tokenizer',required=True);p.add_argument('--arm',choices=['baseline','uniform','cdup','observed_uniform','observed_cdup','mixed_uniform','mixed_cdup'],required=True);p.add_argument('--port',type=int,default=0);p.add_argument('--max-new-tokens',type=int,default=128);p.add_argument('--threads',type=int,default=2);args=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--decode-diagnostics',action='store_true');p.add_argument('--factorial-output');p.add_argument('--factorial-result-sha256');p.add_argument('--heldout-dataset');p.add_argument('--split-proof');p.add_argument('--training-output');p.add_argument('--dataset');p.add_argument('--preflight-model');p.add_argument('--base-model');p.add_argument('--dtype',choices=['float32','bfloat16'],default='float32');p.add_argument('--tokenizer',required=True);p.add_argument('--arm',choices=['baseline','uniform','cdup','observed_uniform','observed_cdup','mixed_uniform','mixed_cdup'],required=True);p.add_argument('--port',type=int,default=0);p.add_argument('--max-new-tokens',type=int,default=128);p.add_argument('--threads',type=int,default=2);args=p.parse_args()
     need(0<=args.port<=65535 and 1<=args.max_new_tokens<=512 and 1<=args.threads<=64,'invalid serve options')
     from transformers import AutoModelForCausalLM
     import torch
@@ -90,6 +100,7 @@ def main():
         provenance['inference_threads']=torch.get_num_threads()
         provenance['torch_version']=torch.__version__
         provenance['transformers_version']=transformers.__version__
+    if args.decode_diagnostics:provenance['decode_diagnostics']='dsh-hindsight-tuner/decode-diagnostic@1'
     provenance['path_policy']='fixture-explicit-dot-alias@1'
     provenance['decode_config_sha256']=hashlib.sha256(json.dumps(model.generation_config.to_dict(),sort_keys=True,separators=(',',':')).encode()).hexdigest()
     provenance['generation_repetition_penalty']=model.generation_config.repetition_penalty
@@ -107,7 +118,10 @@ def main():
                 inp=torch.tensor([ids]);
                 with torch.inference_mode():out=model.generate(inp,attention_mask=torch.ones_like(inp),do_sample=False,max_new_tokens=args.max_new_tokens,eos_token_id=tok.eos_token_id,pad_token_id=tok.eos_token_id)
                 generated=out[0,len(ids):].tolist();ended=bool(generated and generated[-1]==tok.eos_token_id);text=tok.decode(generated[:-1] if ended else generated,skip_special_tokens=False)
-                action=decode_action(text,ended,f'call-{len(req["messages"])}',tuple(tok.all_special_tokens));self.send_json(200,{'choices':[{'message':action}], 'usage':{'prompt_tokens':len(ids),'completion_tokens':len(generated),'total_tokens':len(ids)+len(generated)}})
+                action,diagnostic=decode_action_diagnostic(text,ended,f'call-{len(req["messages"])}',tuple(tok.all_special_tokens))
+                response={'choices':[{'message':action}], 'usage':{'prompt_tokens':len(ids),'completion_tokens':len(generated),'total_tokens':len(ids)+len(generated)}}
+                if args.decode_diagnostics:response['trajectory_diagnostic']={'schema':'dsh-hindsight-tuner/decode-diagnostic@1',**diagnostic,'prompt_tokens':len(ids),'generated_tokens':len(generated),'eos':ended,'budget_exhausted':not ended and len(generated)==args.max_new_tokens}
+                self.send_json(200,response)
             except Exception:self.send_json(400,{'error':'local policy request or generation failed'})
     with HTTPServer(('127.0.0.1',args.port),Handler) as server:
         print(json.dumps({'url':f'http://127.0.0.1:{server.server_port}',**provenance}),flush=True);server.serve_forever()

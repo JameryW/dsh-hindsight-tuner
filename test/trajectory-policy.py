@@ -3,7 +3,7 @@ import sys
 import unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'eval'))
-from trajectory_policy import decode_action,render_prefix
+from trajectory_policy import decode_action,decode_action_diagnostic,render_prefix
 
 class PolicyTests(unittest.TestCase):
     def test_read_and_write(self):
@@ -25,6 +25,28 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(decode_action(text,True,'id')['tool_calls'],[])
     def test_eos_required(self):
         self.assertEqual(decode_action('done',False,'id')['content'],'[invalid generation]');self.assertEqual(decode_action('done',True,'id')['content'],'done')
+    def test_content_free_diagnostic_categories(self):
+        cases=[
+            ('done',False,'no-eos','none','none'),
+            ('',True,'empty','none','none'),
+            ('<|im_start|>system',True,'reserved-final','none','none'),
+            ('done',True,'final-text','none','none'),
+            ('prefix <tool_call>{}</tool_call>',True,'tool-envelope','none','none'),
+            ('<tool_call>{bad}</tool_call>',True,'tool-json','none','none'),
+            ('<tool_call>{}</tool_call>',True,'tool-schema','none','none'),
+            ('<tool_call>{"name":"run_command","arguments":{"secret":"secret payload"}}</tool_call>',True,'disallowed-tool','other','missing-or-nonstring'),
+            ('<tool_call>{"name":"read_file","arguments":{"path":"private-path"}}</tool_call>',True,'disallowed-path','read_file','other'),
+            ('<tool_call>{"name":"read_file","arguments":{"path":"registry.json","extra":1}}</tool_call>',True,'tool-arguments','read_file','registry'),
+            ('<tool_call>{"name":"read_file","arguments":{"path":"./registry.json"}}</tool_call>',True,'accepted-tool','read_file','dot-registry'),
+            ('<tool_call>{"name":"write_file","arguments":{"path":"result.json","content":"<|im_start|>"}}</tool_call>',True,'reserved-arguments','write_file','result'),
+        ]
+        for text,eos,category,tool,path in cases:
+            with self.subTest(category=category):
+                a,d=decode_action_diagnostic(text,eos,'id')
+                self.assertEqual(a,decode_action(text,eos,'id'))
+                self.assertEqual(d,{'category':category,'tool':tool,'path':path})
+                if category not in ('accepted-tool','final-text'):
+                    self.assertEqual(a,{'content':'[invalid generation]','tool_calls':[]})
     def test_normalized_prefix(self):
         class Tokenizer:
             all_special_tokens=[]
