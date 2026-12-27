@@ -43,7 +43,7 @@ async function identity(endpoint){const r=await fetch(localEndpoint(endpoint)+'/
 function launch(args,env){return new Promise((ok,fail)=>{const p=spawn(process.execPath,args,{env,windowsHide:true,stdio:['ignore','ignore','pipe']});p.stderr.on('data',()=>{});p.once('error',fail);p.once('close',(code,signal)=>ok({code,signal:signal??null}))})}
 function context(p,c,spec){const pack=join(p,'pack'),plan=load(join(pack,'label-plan.json')),tasks=load(join(pack,'tasks.json')).tasks,taskId='revenue-'+c.id,registryHash=digest(JSON.stringify(c.observed,null,2)+'\n');need(tasks.length===1&&tasks[0].id===taskId&&tasks[0].prompt===c.prompt&&plan.tasks[taskId].split==='heldout'&&plan.tasks[taskId].config.promptHash===digest(c.prompt)&&plan.tasks[taskId].config.registryHash===registryHash,'frozen pair mismatch');return {schema:'dsh-hindsight-tuner/episode-row-context@1',split:'heldout',runHash:digest(spec),taskId,ordinal:1,model,maxSteps:spec.maxSteps,timeoutMs:spec.timeout,planHash:digest(plan),tasksFileSha:fileSha(join(pack,'tasks.json')),planFileSha:fileSha(join(pack,'label-plan.json')),registryHash}}
 const directory=p=>{const s=lstatSync(p);need(s.isDirectory()&&!s.isSymbolicLink(),'unsafe journal directory')}
-function readEpisode(p,c,spec){
+export function readEpisode(p,c,spec){
   directory(p);const base={taskId:'revenue-'+c.id,pair:c.pair,regime:c.regime,variant:c.variant}
   if(!existsSync(join(p,'post.json')))return {...base,success:false,infrastructureFailure:true,reason:'unconfirmed-attempt'}
   const post=load(join(p,'post.json'));need(post.runHash===digest(spec)&&post.identityHash===digest(spec.identity),'post identity mismatch')
@@ -67,7 +67,7 @@ export function summarizePairs(rows,plan){
   const contrasts={};for(const metric of ['readVerified','success']){const p={both:0,neither:0,AOnly:0,BOnly:0,infraPairs:0};for(const pair of new Set(plan.cases.map(c=>c.pair))){const a=rows.find(r=>r.pair===pair&&r.variant==='A'),b=rows.find(r=>r.pair===pair&&r.variant==='B');need(a&&b,'missing prompt pair');if(a.infrastructureFailure||b.infrastructureFailure){p.infraPairs++;continue}p[a[metric]?(b[metric]?'both':'AOnly'):(b[metric]?'BOnly':'neither')]++}contrasts[metric]={...p,delta:p.infraPairs?null:(p.BOnly-p.AOnly)/6}}
   return {variants,contrasts}
 }
-async function episode({p,c,spec,endpoint}){
+export async function episode({p,c,spec,endpoint}){
   mkdirSync(p,{mode:0o700});syncDir(dirname(p));const pack=makeRevenuePack(join(p,'pack'),{campaignCases:[[c.id,c.observed,c.prompt,'heldout']]}),cp=join(p,'row-context.json'),diag=join(p,'diagnostics');atomicJson(cp,context(p,c,spec));mkdirSync(diag,{mode:0o700})
   let n=0
   const server=createServer(async(req,res)=>{try{
