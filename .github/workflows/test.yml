@@ -108,3 +108,5 @@ jobs:
           python-version: '3.12'
       - name: Offline tokenizer adapter and exact budget contract tests
         run: python test/trajectory-tokenize.py
+      - name: Offline trainer data and fixed update budget tests
+        run: python test/trajectory-train.py
