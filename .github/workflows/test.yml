@@ -81,6 +81,7 @@ jobs:
           node test/trajectory-collect.mjs
           node test/trajectory-durable.mjs
           node test/trajectory-replay.mjs
+          node test/trajectory-factorial-holdout.mjs
           node test/trace-audit.mjs
           node test/outcomes.mjs
       - name: Strict memory snapshot and durable retain outbox
@@ -118,3 +119,5 @@ jobs:
         run: python test/trajectory-policy.py
       - name: Offline low-rank base model identity tests
         run: python test/trajectory-lora.py
+      - name: Offline source-stratified factorial plan tests
+        run: python test/trajectory-factorial.py
