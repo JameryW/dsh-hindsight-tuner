@@ -2718,3 +2718,107 @@ call/snapshot/state, unsuccessful checker, replay-only compiler join and
 durable execution-schema pin. It is not a model improvement test. No raw data,
 token arrays, tokenizer assets, model weights, or checkpoints are included in
 the repository.
+
+### V10: source-stratified 2×2 diagnostic, exact stage/source replacement
+
+V9 found that the calculation target count increased from 1 to 7, but an
+ordinary CDUP schedule also increased oracle supervision. V10 isolates a
+**local, explicitly authorized diagnostic** rather than promoting the
+V9 evaluation-only dataset into the general trainer. The old trainer continues
+to reject that dataset. The new entry point requires the mixed V9 provenance,
+pinned data hash, pinned source-journal hash, verified frozen split proof,
+and an explicit execution flag plus oracle acknowledgment. Its artifacts
+use a separate factorial schema, not the ordinary deployable trainer manifest.
+
+Prepare the six frozen heldout tasks from the original V8 campaign. Execute the
+fixture oracle through the actual isolated tool runner, requiring all six
+independent checker/evidence successes. Render unique independently verified
+read/write targets for **teacher-forced evaluation only**. The original heldout
+plan stays heldout; a private rendering copy uses the existing label compiler,
+and its output can never be used as general training data. Task IDs, state
+hashes and rendered prefixes are checked disjoint from the V9 source pool.
+The resulting holdout metrics are token-NLL/accuracy, not model agent success.
+
+```sh
+npm run trajectory:factorial-holdout -- --campaign /private/v8/frozen-campaign.json \
+  --campaign-hash FROZEN_CAMPAIGN_SHA256 --out /private/new-holdout
+npm run trajectory:tokenize -- --input /private/new-holdout/candidate-export \
+  --tokenizer /private/pinned-qwen --out /private/new-holdout/tokens \
+  --budget 1000 --min-draws 1 --purpose evaluation-only
+```
+
+The exact whole-decision planner selects four arms: observed-only Uniform,
+observed-only CDUP, mixed Uniform and mixed CDUP. Budget per update is fixed.
+All mixed arms additionally fix the same replay-source quota, and preserve
+**identical actual replay draws** across the two weighting conditions.
+Within each weighting condition, both source pools must have **exactly the
+same stage-supervised tokens and identical individual definition draws**;
+replay only replaces calculation supervision. The actual CDUP calculation
+token shift must be positive in both pools. Infeasible integer budgets,
+identical schedules, differing stage quotas, source mismatches, duplicate
+state/action targets, or overlap fail before an optimizer starts. Select
+quotas using only actual token lengths and reachability before inspecting
+model outcomes. Do not silently round unreachable quotas.
+
+For the 3 observed + 6 replayed V9 pool, length costs are 21/21/64 observed and
+62–68 replayed, with the replay fixture oracle counted separately. One
+feasible exact contrast is 4,000 logical supervised tokens per update,
+1,024 replay tokens in each mixed arm (25.6%), and 2,976 observed in mixed
+arms. Under Uniform both pools use 2,016 definition and 1,984 calculation
+tokens; under CDUP both use 672 definition and 3,328 calculation tokens.
+The calculation treatment dosage is therefore exactly +1,344 in each
+source pool. This is a source substitution within a stage, not a general test
+of more data or a claim about real human teachers. The integer solver can
+concentrate draws in some targets; inspect the actual schedules.
+
+```sh
+python eval/trajectory_factorial.py \
+  --input /private/v9/token-audit-4000 --eval-dataset /private/new-holdout/tokens \
+  --split-proof /private/new-holdout/split-proof.json \
+  --split-proof-sha256 SPLIT_PROOF_FILE_SHA256 \
+  --source-journal-hash ORIGINAL_JOURNAL_SHA256 \
+  --input-data-sha256 TOKENIZED_JSONL_FILE_SHA256 \
+  --out /private/new-plan --supervised-budget 4000 --replay-budget 1024 --updates 2
+# Plan-only by default. To run a bounded diagnostic use a fresh output path
+# and add --execute --acknowledge-oracle-replay --model /private/pinned-qwen
+# --model-tokenizer /private/pinned-qwen --base-weights-sha256 MODEL_FILE_SHA256
+# --tail-logits (and the chosen seed, rank, dtype, etc.).
+```
+
+Execution uses Q/V-only LoRA with common initial base/adapter state, fresh
+optimizer per arm, identical update count, per-update logical supervised
+token count, exact source and stage quotas, dropout disabled and frozen base
+verified unchanged. Duplicate draws are **multiplicity-compressed**: one
+deterministic forward/backward on each unique decision in a given update,
+with summed causal CE scaled by integer draw multiplicity divided by the
+whole-update logical supervised token count. This is mathematically the same
+objective as expanded microbatch-one repeats, not necessarily bit-identical
+floating point accumulation. An optional Torch test compares actual AdamW
+parameter updates against expanded repetitions. Report both logical and
+physical tokens/forward counts; compute is not equal across differing unique
+pool sizes, and token totals are not FLOPs. Heldout NLL contrasts and
+difference-in-differences are descriptive, especially with a small synthetic
+family, one seed and few updates. No general source or CDUP efficacy claim.
+Checkpoint and per-arm result files are private, and a final experiment
+result exists only after all four arms have finished.
+
+```sh
+node test/trajectory-factorial-holdout.mjs
+python test/trajectory-factorial.py
+python test/trajectory-factorial.py --torch
+```
+
+Full native model rollouts on the frozen tasks are a separate experiment;
+teacher forcing cannot measure tool-choice fidelity or agent task success.
+No raw examples, token arrays, tokenizer assets, weights or adapters belong
+in a source PR.
+
+For an interrupted factorial diagnostic, `--resume --execute` with the same
+explicit acknowledgment and all identical settings/input pins may reopen an
+unfinished output. The stored plan must match exactly. A completed arm must
+have both its result and adapter; its exact update accounting, adapter file
+hash, full reconstructed parameter hash, frozen base and heldout reevaluation
+must all match before it is skipped. Baseline is reevaluated too. An unsealed
+partial arm is rejected rather than relabeled successful or overwritten; keep
+the partial artifacts private for diagnosis. A fully finalized experiment is
+not resumed. This is per-arm recovery, not mid-optimizer-step recovery.
