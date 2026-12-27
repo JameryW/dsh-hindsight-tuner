@@ -229,7 +229,9 @@ def train_experiment(data,evaluation,groups,plans,args):
         if parameter_counts is None:parameter_counts=counts
         need(counts==parameter_counts,'different model parameter counts')
         start=parameter_digest(model)
-        if initial is None:initial=start
+        if initial is None:
+            initial=start
+            if args.save_checkpoints:model.save_pretrained(str(Path(args.out)/'baseline'),safe_serialization=True)
         need(start==initial,'arms did not start from identical parameters')
         before=measure_eval(model,evaluation['rows'],args.microbatch,pad,args.device,args.tail_logits) if evaluation else None
         if before is not None:

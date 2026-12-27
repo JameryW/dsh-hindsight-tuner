@@ -16,21 +16,24 @@ const net={...gross,snapshotId:'net-v2',definition:'net',version:'v2',computeRec
 const alt={...net,snapshotId:'net-v2-alt',previous:{paid:120,refund:20},current:{paid:150,refund:24},computeReceiptId:'compute-net-v2-alt'}
 const held={...net,snapshotId:'heldout-net-v3',version:'v3',previous:{paid:200,refund:20},current:{paid:240,refund:30},computeReceiptId:'compute-heldout-v3'}
 
-export function makeRevenuePack(outDir){
+export function makeRevenuePack(outDir,{evaluationCases=null}={}){
+  if(evaluationCases!==null){
+    if(!Array.isArray(evaluationCases)||!evaluationCases.length||evaluationCases.some(c=>!Array.isArray(c)||c.length!==2||typeof c[0]!=='string'||!/^[a-z0-9-]{1,80}$/.test(c[0])||!expectedRevenueDecision(c[1]).expected)||new Set(evaluationCases.map(c=>c[0])).size!==evaluationCases.length)throw Error('invalid rollout evaluation fixtures')
+  }
   const out=resolve(outDir);mkdirSync(out,{mode:0o700})
   try{
     const {system,tools}=getEvalAgentContract()
     const tasks=[],plan={schema:PLAN_SCHEMA,tasks:{},families:{revenue:[...REVENUE_STAGES]}}
-    const cases=[['pending-a',pending],['pending-b',pending],['gross',gross],['net',net],['net-alt',alt],['holdout',held]]
+    const cases=evaluationCases??[['pending-a',pending],['pending-b',pending],['gross',gross],['net',net],['net-alt',alt],['holdout',held]]
     const workspaces=join(out,'workspaces');mkdirSync(workspaces,{mode:0o700})
     const captured=join(out,'captures');mkdirSync(captured,{mode:0o700})
     for(const [id,observed] of cases){
       const taskId=`revenue-${id}`,cwd=join(workspaces,taskId);mkdirSync(cwd,{mode:0o700})
-      const registry=JSON.stringify(observed,null,2)+'\n',prompt=id==='holdout'?`Independent holdout scenario. ${PROMPT}`:PROMPT
+      const registry=JSON.stringify(observed,null,2)+'\n',prompt=evaluationCases?`Independent rollout benchmark: ${PROMPT}`:id==='holdout'?`Independent holdout scenario. ${PROMPT}`:PROMPT
       writeFileSync(join(cwd,REGISTRY_PATH),registry,{mode:0o600,flag:'wx'})
       const hash=digest(registry)
       tasks.push({id:taskId,cwd,prompt,category:'no-memory',maxAttempts:1,check:[process.execPath,HERE,'check',hash],asOf:'2026-12-27T00:00:00Z'})
-      plan.tasks[taskId]={split:id==='holdout'?'heldout':'train',family:'revenue',verifier:REVENUE_ADAPTER_ID,arms:['A0'],config:{promptHash:digest(prompt),registryHash:hash,snapshotId:observed.snapshotId,systemHash:digest(system),toolsHashes:{openai:digest(tools),anthropic:digest(tools.map(t=>({name:t.function.name,description:t.function.description,input_schema:t.function.parameters})))}}}
+      plan.tasks[taskId]={split:evaluationCases||id==='holdout'?'heldout':'train',family:'revenue',verifier:REVENUE_ADAPTER_ID,arms:['A0'],config:{promptHash:digest(prompt),registryHash:hash,snapshotId:observed.snapshotId,systemHash:digest(system),toolsHashes:{openai:digest(tools),anthropic:digest(tools.map(t=>({name:t.function.name,description:t.function.description,input_schema:t.function.parameters})))}}}
     }
     writeFileSync(join(out,'tasks.json'),JSON.stringify({tasks},null,2)+'\n',{mode:0o600,flag:'wx'})
     writeFileSync(join(out,'label-plan.json'),JSON.stringify(plan,null,2)+'\n',{mode:0o600,flag:'wx'})

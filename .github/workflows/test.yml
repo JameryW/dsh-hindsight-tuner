@@ -77,6 +77,7 @@ jobs:
           node test/trace-capture.mjs
           node test/trajectory.mjs
           node test/trajectory-label.mjs
+          node test/trajectory-rollout.mjs
           node test/trace-audit.mjs
           node test/outcomes.mjs
       - name: Strict memory snapshot and durable retain outbox
@@ -110,3 +111,5 @@ jobs:
         run: python test/trajectory-tokenize.py
       - name: Offline trainer data and fixed update budget tests
         run: python test/trajectory-train.py
+      - name: Offline local policy decode and action safety tests
+        run: python test/trajectory-policy.py
