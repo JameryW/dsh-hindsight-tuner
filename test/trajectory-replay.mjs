@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {createServer} from 'node:http'
 import {spawn} from 'node:child_process'
-import {mkdtempSync,readFileSync,readdirSync,writeFileSync,rmSync} from 'node:fs'
+import {mkdtempSync,readFileSync,readdirSync,writeFileSync,rmSync,mkdirSync,symlinkSync,realpathSync,cpSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
@@ -10,7 +10,9 @@ import {expectedRevenueDecision} from '../eval/trajectory-revenue-fixture.mjs'
 import {calculationCandidate,replayLabel} from '../eval/trajectory-replay.mjs'
 import {parseTrajectory,digest,compileTrajectories,recordedExecution,CAPTURE_SCHEMA} from '../eval/trajectory.mjs'
 import {fileSha,openRow} from '../eval/trajectory-row-journal.mjs'
-const root=mkdtempSync(join(tmpdir(),'v9-replay-')),source=join(root,'source'),out=join(root,'replay'),load=p=>JSON.parse(readFileSync(p,'utf8'))
+const root=mkdtempSync(join(tmpdir(),'v9-replay-')),physical=join(root,'physical'),alias=join(root,'alias')
+mkdirSync(physical);symlinkSync(physical,alias,process.platform==='win32'?'junction':'dir')
+const source=join(alias,'source'),out=join(root,'replay'),load=p=>JSON.parse(readFileSync(p,'utf8'))
 let calls=0
 const server=createServer(async(req,res)=>{
   let raw='';for await(const b of req)raw+=b;calls++;const q=JSON.parse(raw),last=q.messages.at(-1);let f=null
@@ -77,5 +79,13 @@ try{
     assert.ok(recordedExecution(v2,v2.decisions[0]));assert.equal(load(join(v2dir,'run.json')).captureExecution,true)
   })
   await assert.rejects(collectDurable({...v2opts,resume:true,captureExecution:false,maxNewAttempts:0}),/resume run identity/)
+  ok('canonical ancestor alias opens the same sealed workspace; copied attempt is rejected',()=>{
+    assert.notEqual(source,realpathSync(source))
+    const originalAttempt=join(source,'episodes','revenue-v7-7101-01','attempt-001')
+    assert.equal(openRow(join(originalAttempt,'row-context.json')).commitHash,openRow(join(realpathSync(originalAttempt),'row-context.json')).commitHash)
+    assert.equal(digest(readCleanFinalizedCollection(realpathSync(source),journalHash).report),digest(src.report))
+    const copied=join(root,'copied-attempt');cpSync(originalAttempt,copied,{recursive:true})
+    assert.throws(()=>openRow(join(copied,'row-context.json')),/attempt plan\/task mismatch/)
+  })
   console.log(`matched replay integration: ${n} checks; actual isolated tool execution, oracle targets, scripted-source control only`)
 }finally{server.closeAllConnections?.();await new Promise(ok=>server.close(ok));rmSync(root,{recursive:true,force:true})}
