@@ -98,3 +98,13 @@ jobs:
         run: node eval/gates.selftest.mjs
       - name: A/B harness dry-run check
         run: node eval/ab.mjs --tasks eval/tasks.example.json --arms A3,A0 --primary A3:A0 --dry-run
+
+  trajectory-token-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Offline tokenizer adapter and exact budget contract tests
+        run: python test/trajectory-tokenize.py

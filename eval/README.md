@@ -2095,3 +2095,128 @@ actions are valid (nine accepted targets, six masked turns, heldout excluded).
 For the 18-draw illustrative comparison, the two verified calculation-stage
 targets receive 4 uniform draws or 12 CDUP draws, with the same total 18 draws.
 This validates the plumbing, not training or real model capability.
+
+### V3: real local tokenizer, causal loss masks, and equal token budgets
+
+`npm run trajectory:tokenize` turns an existing V1/V2 compiled export into actual
+model-token IDs and causal-LM labels. It first verifies the native JS manifest
+and example/observation/action hashes, then passes the validated local data to an
+optional Python tokenizer adapter. Existing `npm test` and runtime remain
+Node-only; no model weights, PyTorch, remote inference or training are required.
+The adapter accepts **only** the verified Qwen2.5 tool-aware ChatML template
+(profile `qwen2.5-chatml-tools@1`, template SHA-256 pinned in code). This does not
+mean the original OpenAI or Anthropic provider used that tokenizer. It is an
+explicit renderer for training a Qwen-format policy on observable actions.
+Other templates/models require a separately tested adapter, not a guessed mask.
+
+Use a local Python environment with the optional pinned dependencies:
+
+```sh
+python3 -m venv /path/to/venv
+/path/to/venv/bin/python -m pip install -r eval/requirements-tokenize.txt
+```
+
+The tested tokenizer is `Qwen/Qwen2.5-0.5B-Instruct`, public model revision
+`7ae557604adf67be50417f59c2c2f167def9a775`. If you do not already have its assets,
+the following **explicit** download fetches tokenizer/config files only, not
+model weights; the compiler itself always uses local-only loading with
+`trust_remote_code=False`.
+
+```sh
+/path/to/venv/bin/python - <<'PY'
+from huggingface_hub import snapshot_download
+snapshot_download('Qwen/Qwen2.5-0.5B-Instruct',
+    revision='7ae557604adf67be50417f59c2c2f167def9a775',
+    allow_patterns=['tokenizer.json','tokenizer_config.json','vocab.json',
+                    'merges.txt','config.json','special_tokens_map.json','chat_template.jinja'],
+    local_dir='/absolute/private/qwen-tokenizer')
+PY
+npm run trajectory:tokenize -- --input /absolute/private/revenue-pack/sft \
+  --python /path/to/venv/bin/python --tokenizer /absolute/private/qwen-tokenizer \
+  --tokenizer-id Qwen/Qwen2.5-0.5B-Instruct \
+  --tokenizer-revision 7ae557604adf67be50417f59c2c2f167def9a775 \
+  --budget 1000 --budget-kind supervised --min-draws 1 --expand true \
+  --out /absolute/private/revenue-token-sft
+```
+
+On Windows use the corresponding `Scripts/python.exe` in the venv. `--input`
+is the `compile` output folder with `manifest.json` and `decisions.jsonl`, not
+raw captures. All output directories must be new. The tokenizer ID/revision
+strings are operator assertions; the manifest also records actual SHA-256
+fingerprints of tokenizer assets and template, and package versions, to pin the
+renderer independently of those assertions.
+
+**Mask contract.** The parser preserves public message/tool schemas and ordered,
+uniquely joined call/result semantics. The Qwen template represents ordered tool
+calls/results without provider-specific IDs; unsupported blocks or unordered,
+missing/ambiguous results (including private reasoning), unknown metadata and
+reserved control markers are rejected rather than silently transformed. The
+adapter renders the request with `add_generation_prompt=True`, and the same
+conversation with the verified target appended. It checks that both rendered
+text and token IDs have exactly the request prefix. If BPE merges across that
+boundary, abort: do not guess by character lengths. Every request token,
+including prior assistant actions, tool feedback, system/tool schema and the
+assistant-generation header, has label `-100`. Only the current verified target
+and its single EOS are supervised. Only the known template newline after EOS is
+omitted; the target is never partially truncated. Long sequences exceeding
+`--max-length` fail closed, as does a configured length exceeding the local
+model/tokenizer context limit. Model vocabulary limits are checked when the
+local config supplies them. This is ordinary autoregressive causal-LM shifted
+loss masking, not prediction on the raw tool output.
+
+**Two distinct budgets.** Each arm starts from the identical verified/tokenized
+pool. Uniform uses relative decision draw weights 1; CDUP uses the previous
+cohort-specific `sampleWeight`. For costs `c_i` and weights `w_i`, the desired
+fractional draw counts are `B*w_i/sum(c_j*w_j)`. The integer allocator repairs
+the remainder using exact whole-example feasibility and chooses feasible draws
+by deficit, with a deterministic tie-break. It never trims a target to hit a
+budget. Nonrepresentable budgets fail with an explicit error, rather than
+silently rounding. `--min-draws 1` reserves one whole draw per example first;
+without it some rows may receive zero draws. Outputs report zero-count rows,
+per-stage token mass and the actual allocation. `identical_draw_schedule` and
+`stage_supervised_mix_changed` expose quantization cases in which nominal CDUP
+weights do not yield a useful treatment.
+
+- `--budget-kind supervised` matches exact unmasked target-token totals and
+  reports effective input/sequence token totals separately.
+- `--budget-kind sequence` matches total non-padding sequence tokens before
+  batching and separately reports supervised token totals. Neither mode implies
+  matched padded FLOPs, wall time, update counts, batch shapes or gradients;
+  a real trainer must control these independently. Exact equality in both
+  denominators is not generally feasible on a finite indivisible-example pool.
+
+Output `tokenized.jsonl` contains one integer-token example per retained
+decision, `input_ids`, `labels`, `attention_mask`, exact prefix/supervised/
+sequence lengths, and uniform/CDUP draw counts. `token-manifest.json` records
+budget equality, actual distributions, source and tokenizer hashes. `--expand
+true` also writes `uniform.jsonl` and `cdup.jsonl`, with exactly the prescribed
+number of full tokenized examples and no probabilistic resampling. Both the tokenized pool and expanded
+output have bounded sequence-token size limits; use count schedules and shard
+large input pools. A trainer must **not retokenize or remask these arrays**, should pad labels
+with -100, and may shuffle whole expanded examples without changing counts.
+Both raw and token IDs can encode private data: keep these local. No artifact is
+uploaded or model weights changed automatically.
+
+**Validation.** `python3 test/trajectory-tokenize.py` runs the no-dependency
+core contract and exact-allocation tests (including 80 small bounded reachability
+controls), and is included in its own offline GitHub Actions Python job. For
+end-to-end tokenizer integration using the actual V2 synthetic eval export:
+
+```sh
+# Required only for this opt-in real-tokenizer test; no external model calls.
+node test/trajectory-tokenize-real.mjs --tokenizer /absolute/private/qwen-tokenizer \
+  --python /path/to/venv/bin/python
+```
+
+With the pinned Qwen tokenizer, the nine verified OpenAI-compatible fixture
+examples can be matched at 1000 supervised tokens per arm. Uniform allocates
+373 to calculation-stage targets; CDUP allocates 802 (with zero-count rows).
+Minimum coverage of one draw yields 694 calculation tokens under CDUP with
+all nine examples represented. Total sequence tokens differ, respectively 21,218
+versus 16,907 (or 18,914 with minimum coverage). At 30,000 sequence tokens per
+arm and minimum coverage, supervised totals are 1,363 versus 1,716, and the
+calculation stage receives 430 versus 1,335. The Anthropic normalized fixture
+also tokenizes two decisions at exactly 1000 supervised tokens per arm. These
+are local data-pipeline results only; the optional real-tokenizer test is not a
+training experiment or default CI download, and effectiveness on a real model
+remains to be tested.
