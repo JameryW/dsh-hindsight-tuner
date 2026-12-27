@@ -3,7 +3,7 @@
  * Row identity, input bindings and exact capture/result file bytes are sealed
  * together. A capture alone never manufactures a row. */
 import {createHash,randomUUID} from 'node:crypto'
-import {openSync,closeSync,fsyncSync,writeFileSync,readFileSync,linkSync,unlinkSync,readdirSync,lstatSync,existsSync} from 'node:fs'
+import {openSync,closeSync,fsyncSync,writeFileSync,readFileSync,linkSync,unlinkSync,readdirSync,lstatSync,existsSync,realpathSync} from 'node:fs'
 import {join,dirname,resolve,basename} from 'node:path'
 import {digest,parseTrajectory} from './trajectory.mjs'
 const need=(x,m)=>{if(!x)throw Error(m)}
@@ -23,12 +23,22 @@ export function fileSha(path,{optional=false,sync=false,maxBytes=64*1024*1024}={
   need(s.isFile()&&!s.isSymbolicLink()&&s.size<=maxBytes,`unsafe or oversized artifact: ${basename(path)}`)
   const fd=openSync(path,sync?'r+':'r');try{if(sync)fsyncSync(fd);return createHash('sha256').update(readFileSync(fd)).digest('hex')}finally{closeSync(fd)}
 }
+// macOS temp paths may use /var or /private/var; ancestor aliases
+// must not invalidate the same sealed workspace. Never accept a moved/copy
+// workspace, or a symlink at the task directory itself.
+function sameWorkspace(recorded,expected){
+  if(typeof recorded!=='string')return false
+  try{
+    const a=lstatSync(recorded),b=lstatSync(expected)
+    return a.isDirectory()&&!a.isSymbolicLink()&&b.isDirectory()&&!b.isSymbolicLink()&&realpathSync(recorded)===realpathSync(expected)
+  }catch{return false}
+}
 export function contextFor(contextPath){
   contextPath=resolve(contextPath);const a=dirname(contextPath),c=(fileSha(contextPath),load(contextPath)),p=join(a,'pack'),w=join(p,'workspaces',c.taskId??'')
   need(basename(contextPath)==='row-context.json'&&c.schema==='dsh-hindsight-tuner/episode-row-context@1'&&typeof c.taskId==='string'&&/^revenue-v7-[0-9]+-[0-9]{2}$/.test(c.taskId)&&Number.isInteger(c.ordinal)&&c.ordinal>=1&&c.ordinal<=3&&[c.runHash,c.planHash,c.tasksFileSha,c.planFileSha,c.registryHash].every(x=>HASH.test(x))&&typeof c.model==='string'&&Number.isInteger(c.maxSteps)&&c.maxSteps>=3&&c.maxSteps<=10&&Number.isInteger(c.timeoutMs)&&c.timeoutMs>=1000&&c.timeoutMs<=600000,'invalid durable row context')
   need(fileSha(join(p,'tasks.json'))===c.tasksFileSha&&fileSha(join(p,'label-plan.json'))===c.planFileSha,'attempt input file hash mismatch')
   const tasks=load(join(p,'tasks.json')).tasks,plan=load(join(p,'label-plan.json'))
-  need(Array.isArray(tasks)&&tasks.length===1&&tasks[0].id===c.taskId&&resolve(tasks[0].cwd)===w&&tasks[0].maxAttempts===1&&digest(plan)===c.planHash&&plan.tasks[c.taskId].split==='train'&&plan.tasks[c.taskId].config.registryHash===c.registryHash,'attempt plan/task mismatch')
+  need(Array.isArray(tasks)&&tasks.length===1&&tasks[0].id===c.taskId&&sameWorkspace(tasks[0].cwd,w)&&tasks[0].maxAttempts===1&&digest(plan)===c.planHash&&plan.tasks[c.taskId].split==='train'&&plan.tasks[c.taskId].config.registryHash===c.registryHash,'attempt plan/task mismatch')
   return {contextPath,attemptDir:a,pack:p,workspace:w,captureDir:join(p,'captures'),context:c,contextHash:digest(c),plan,tasks}
 }
 function artifacts(x,sync=false){
