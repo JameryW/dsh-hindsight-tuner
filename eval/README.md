@@ -3057,3 +3057,101 @@ unpublished outcomes include invalid JSON, no EOS and repeated actions.
 Frozen conditional calculation rates are undefined because none reached
 a verified read. One update improved first-stage reach here, not end-to-end
 success; stage attribution or wider efficacy is not established.
+
+### V14: same-state first-divergence semantic contrast
+
+V13 improved verified read reach but not strict success. V14 creates
+six NEW training registry states (net valid, stale version/snapshot/number,
+absent, unpublished) and six new heldout registries with the two previously
+validated V13 heldout prompts. The evaluation reuses prompt wording
+deliberately to examine cache semantics, not fresh-prompt generalization.
+Train prompts, task IDs and registry bytes are distinct from V13 train/eval;
+old V10 and V13 exact rendered training prefixes are excluded. The bank
+uses actual isolated oracle and counterfactual checker runs: six positive
+writes; six decision-only rejected writes; five receipt-only rejected
+writes (unpublished has no distinct visible receipt role). Each negative
+shares the exact same actual request after verified registry read, differs
+in precisely one result field, and is rejected by both the semantic
+verifier and independent checker. No heldout workspace is created.
+
+```sh
+node eval/trajectory-semantic-bank.mjs BANK_OUT V13_BANK_PLAN V13_PLAN_SHA
+```
+
+Run the explicit synthetic contrast warm-start:
+
+```sh
+python eval/trajectory_semantic.py --factorial-output V10_OUTPUT \
+  --factorial-result-sha256 V10_RESULT_SHA --dataset V9_TOKENS \
+  --heldout-dataset V10_HELDOUT_TOKENS --split-proof V10_SPLIT_PROOF \
+  --base-model LOCAL_PINNED_BASE --curriculum-output V13_WARM_OUTPUT \
+  --curriculum-result-sha256 V13_RESULT_SHA --curriculum-dataset V13_TOKENS \
+  --curriculum-proof V13_PROOF --curriculum-proof-sha256 V13_PROOF_SHA \
+  --expected-v13-state PINNED_V13_FULL_PARAMETER_SHA \
+  --semantic-bank BANK_OUT --semantic-proof BANK_OUT/proof.json \
+  --semantic-proof-sha256 PROOF_SHA --out SEMANTIC_OUT \
+  --acknowledge-synthetic-contrast --threads 2 --lr 0.001
+```
+
+One AdamW update from the exact V13 state (including recreation only if the
+full parameter hash matches). Four equal objective weights: read per-token
+CE (four old V13 **training** read anchors plus two fresh anchors), positive
+write per-token CE, six decision and five receipt same-prefix first-token
+logistic contrasts. Render both candidates using the pinned template,
+require identical request token prefix and first differing target token.
+At that position, both candidate tokens are scored under the *same*
+preceding token context. Penalize softplus of negative chosen-minus-
+rejected logit margin. Negative continuation is not trained as a target;
+no additional negative forward is needed. This is a reference-free
+first-divergence contrast, **not DPO** or full-string likelihood preference.
+It does not directly guarantee subsequent semantic token generation.
+Record actual before/after training margin statistics, never call them
+heldout task metrics; one joint step does not isolate objective efficacy.
+
+Launch the original V10+V13-bound policy as in V13 with
+`--curriculum-arm targeted` and additionally
+`--semantic-output SEMANTIC_OUT --semantic-result-sha256 SEMANTIC_RESULT_SHA
+--semantic-bank BANK_OUT --semantic-proof BANK_OUT/proof.json
+--semantic-proof-sha256 PROOF_SHA --semantic-arm frozen
+--expected-v13-state PINNED_V13_FULL_PARAMETER_SHA`. Then repeat with
+`--semantic-arm targeted`. Both policies deny all old/new exact training
+prompt prefixes. For actual paired rollout:
+
+```sh
+node eval/trajectory-semantic-rollout.mjs --out PRIVATE_ROLLOUT \
+  --arm frozen --endpoint http://127.0.0.1:PORT \
+  --resultPath SEMANTIC_OUT/semantic-result.json --resultSha SEMANTIC_RESULT_SHA \
+  --proofPath BANK_OUT/proof.json --proofSha PROOF_SHA \
+  --planPath BANK_OUT/plan.json --curriculumResultPath V13_WARM_OUTPUT/curriculum-result.json
+```
+
+Then run targeted over the same output path; same 96 token greedy config,
+4 steps, 300s request/600s episode, 12 slots per arm (six registries x two
+prompts). Each row is sealed with diagnostic joins, exact initial state
+compared across arms, strict success unchanged. Infrastructure pairs are
+reported and contrasts null if contaminated. No optimizer updates during
+evaluation, no repair, no forced read and no training export.
+CI covers the actual independent 6/11 positive/negative checker runs,
+24 actual scripted evaluator episodes, and offline divergence tests
+(optional tiny actual Torch gradient test). Raw trajectories and weights
+remain private.
+
+Local V14 pilot (seeds 7146/7246): reconstructed V13 state and adapter
+file hashes exactly (new source session manifests, same parameters).
+One actual step, 126 read and 362 write supervised tokens; decision
+training first-divergence positive margins 2/6 -> 5/6, mean
+-0.625 -> 2.145833; receipt 2/5 -> 4/5, mean -0.025 -> 2.475.
+Training margins only. Frozen base digest unchanged.
+
+24/24 actual heldout rows and post receipts, 0 infra. Both arms reached
+12/12 reads. Strict success V13-frozen 2/12 -> semantic 4/12: four gains
+(stale version/snapshot under both prompts), two losses (valid cache
+under both prompts), six both fail. Decision and receipt matching each
+2/12 -> 6/12; numeric 6/10 unchanged, version 8/10 unchanged. Stale
+number now chooses recompute and compute evidence but still copies the
+wrong number. Valid cache flips to unnecessary recompute, showing an
+over-recompute failure mode rather than robust validity reasoning.
+Absent cache/unpublished remain incorrect. This is a descriptive
+six-registry matched pilot; preserve positive valid-cache and defer
+controls in a class-balanced next intervention, no claim of statistical
+significance or production improvement.
