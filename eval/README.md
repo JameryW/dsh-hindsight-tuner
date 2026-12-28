@@ -3490,3 +3490,106 @@ Local raw artifact digests (not published): plan
 `a20c79cbaf384bfd7151e00ab9f495daabd3c327781007dd39378f0d523db448`,
 run file `0711c7660f61e257dbe9809af9b85f9de474b3b3dbfcbcd48696595b8439bb69`,
 summary `69b0162e23ba68abd33a273330c499acff6882e8f8ff6e186665aab6da9ad227`.
+
+### V18: evidence choice versus deterministic projection (local canary)
+
+V17's field-name feedback did not correct any of the four eligible real-model
+episodes; it increased repeated writes and generation cost. V18 instead tests
+whether a compact typed choice improves **semantic binding**, separately from
+deterministic copying/arithmetic. This is an evaluation-only protocol, not a
+new training checkpoint, deployed tool, or automatic fallback.
+
+The matched seed 7281 plan (prepared from the pinned V17 plan) uses five
+published net registry regimes (valid, stale version, stale snapshot, stale
+number, and absent cache) crossed with two menu mappings, and two identical
+unpublished observations. Both arms see the same byte-pinned registry,
+including **all visible** evidence candidates (a stale cache remains visible),
+plus the same V16 arithmetic view. A and B remap aliases and reverse order
+together; the valid/version-only-stale pair has identical amount, snapshot,
+receipt candidates and menu in each mapping. This tests combined label/order
+sensitivity, not their individual causal contributions. The two pending rows
+are duplicate visible states, not independent samples or actual future
+publication runs. Published positives prevent always-defer from succeeding.
+
+* Literal: write the original result JSON with decision, version, value, and
+  receipt. Original independent checker and strict trace score are unchanged.
+* Typed: write only decision and explicit menu handle. Use the first actual
+  acknowledged write joined to the latest byte-pinned read, **before**
+  projection, for decision/handle selection metrics. Unknown or incompatible
+  handles, stale cache selections, malformed shapes, and untrusted reads fail
+  closed. The resolver does not repair selection; e.g. recompute with a valid
+  cache projects recompute and the independent checker rejects that result.
+  Render the chosen valid operation in a separate temporary trusted directory
+  and run the same fixture checker on that projected result. The raw agent
+  result file and checker are not changed. Typed delivery additionally requires
+  the verified read, a single acknowledged write, correct selection, passing
+  projected artifact, and clean final termination; do not equate this new
+  protocol's delivery with the literal raw strict metric without qualification.
+* Model-free comparator: a deterministic predicate-based resolver using only
+  the same observed facts (no model) followed by the same checker. It shares
+  the fixture specification and is a harness ceiling, not independent proof
+  of that specification or evidence of model capability.
+
+Metrics separately report first selection of decision and evidence,
+projection/rejection, original strict checker, projected checker, delivery,
+terminal behavior, cost, and the valid/version-stale flip in both mappings.
+No hidden truth, repair, retry feedback, learned checkpoint change, or
+post-hoc correction of a raw result is applied. All rows use one attempt, four
+runner decisions, greedy 96 generated-token budget, and the same frozen V14
+semantic checkpoint. Raw captures and model-input identities are sealed by
+the existing runner; the content-free summary binds the first selection to
+the actual action/read and row commit hashes. A wrong visible choice can be
+well-formed and even yield the correct numeric value. It is not a successful
+selection.
+
+```sh
+node eval/trajectory-choice-rollout.mjs prepare NEW_PLAN V17_PLAN V17_PLAN_SHA256
+node eval/trajectory-choice-rollout.mjs evaluate NEW_OUT NEW_PLAN NEW_PLAN_SHA256 V14_RESULT V14_RESULT_SHA256 LOOPBACK_POLICY
+node test/trajectory-choice.mjs
+```
+
+Use the V17 pinned V14 policy launch and verify its identity before evaluation.
+The paired run stores raw trajectories locally only. A completed run can be
+re-read with the same identity and source hashes; mismatches fail closed.
+The scripted CI run uses fixture-owned responses and verifies the actual
+runner, selection binding, stale/unknown/alias-swapped handles, projection
+against the independent checker, pending duplicates, repeated-write rejection,
+resume and tamper detection. It does not run Qwen or update weights. Neither
+the raw typed JSON nor a projected artifact may be represented as a
+model-authored literal answer.
+
+**Actual frozen-model result, seed 7281.** Parent
+`3923dab9f6fb37751c72e2161b3ed913c193115f`; V14 BF16 targeted state
+`7b07be734003bbea8fbe483b566c66a7c9bfa6ece163183d491ba76e5ab64c39`.
+All 24 planned episodes completed without infrastructure failure. Zero
+optimizer updates. Verified reads were 12/12 in each arm; first acknowledged
+writes 10/12 each. Decision matched 8/12 and evidence matched 7/12 in each
+arm. Joint selection was **6/12 → 6/12** (four paired passes, four paired
+failures, two gains, two losses). Both arms chose recompute in all ten
+published slots, including both valid-cache controls. Neither valid/version
+flip passed; both pending pairs failed. Typed A/B stale-version selection
+differed, illustrating sensitivity to the combined alias/order swap.
+
+Typed projection materialized 7/12, and 6/12 passed the independent checker
+(one well-formed recompute on valid cache failed). Three decision/handle
+mismatches were rejected. The typed protocol delivered 3/12 versus literal
+strict 6/12, no paired gains and three losses; typed raw checker strict was
+0/12 by design. Five typed episodes wrote three times each and reached the
+four-step limit (one had three identical argument sets, four had two distinct
+argument sets). Three of six correctly selected typed choices did not finish.
+Pending duplicate initial state and action chains matched within each arm.
+No response normalization or repeated-action repair was used.
+
+Tool calls 22 → 32 (+45.5%), writes 10 → 20, generated tokens
+1,046 → 1,205 (+15.2%), model-facing prompt tokens 28,586 → 33,161 (+16.0%).
+The predicate resolver and independent fixture checker achieved 12/12 as
+a rule-based comparator, not model credit. The compact typed interface alone
+did not improve choice accuracy or completed delivery in this cohort. Do not
+promote as model capability or generalize from six registry clusters. This
+is a new prompt/seed/protocol and must not be compared with V17 absolute
+rates as a training effect.
+
+Local plan SHA256
+`180996a3ab7fd18fef5cc3b53c2c92ce06af2feec4996ad7e0d16a1092113f18`;
+run SHA256 `707d95840cd803b03cba116492b6ac991fa655e927fc391aa2c5e48e5a95a19a`;
+summary SHA256 `a44b9a332d2c4f5e678cdf163dda5345d5600d39b01f981f1ca5062dc045cf6d`.
