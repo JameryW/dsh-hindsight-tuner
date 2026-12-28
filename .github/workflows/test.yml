@@ -92,6 +92,7 @@ jobs:
           node test/trajectory-choice.mjs
           node test/trajectory-execution-gate.mjs
           node test/trajectory-publication-cas.mjs
+          node test/trajectory-publication-outbox.mjs
           node test/trace-audit.mjs
           node test/outcomes.mjs
       - name: Strict memory snapshot and durable retain outbox

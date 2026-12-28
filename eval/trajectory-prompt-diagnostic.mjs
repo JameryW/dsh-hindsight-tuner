@@ -71,6 +71,10 @@ export function summarizePairs(rows,plan){
 }
 export async function episode({p,c,spec,endpoint}){
   mkdirSync(p,{mode:0o700});syncDir(dirname(p));const pack=makeRevenuePack(join(p,'pack'),{campaignCases:[[c.id,c.observed,c.prompt,'heldout']]}),cp=join(p,'row-context.json'),diag=join(p,'diagnostics');atomicJson(cp,context(p,c,spec));mkdirSync(diag,{mode:0o700})
+  if(spec.executionGate==='outbox-delegate'){
+    const {initializeAuthority}=await import('./trajectory-publication-cas.mjs')
+    initializeAuthority(join(p,'authority.sqlite'),c.observed,{enableOutbox:true})
+  }
   let n=0
   const server=createServer(async(req,res)=>{try{
     need(req.method==='POST'&&['/v1/chat/completions','/chat/completions'].includes(req.url),'invalid proxy request');let raw='';for await(const b of req){raw+=b;need(raw.length<=1048576,'request size')}

@@ -3826,3 +3826,128 @@ actual result SHA256 `c4aed62d7024321ce10b4c678a44832ddf44daaed18c1dde2e6af61451
 These are correctness outcomes under a fixture-defined local authoritative
 store, not a statistical estimate of production race rate or a latency
 benchmark.
+
+### V21: transactional gate enqueue, durable outbox, fenced receiver
+
+V20 validated local epoch CAS; committing the authority result is not the
+same as delivering it. V21 extends the *opt-in synthetic eval* path with
+an explicit `outbox-delegate` mode and a local durable receiver. It is
+not a production network integration.
+
+The existing V19 gate still requires a real byte-pinned `read_file` action,
+no shell/memory, scoped task/prompt and a fresh workspace. The trusted runner
+initializes the V20 authority database **outside** that workspace from the
+initial fixture. After the actual read, the gate obtains an authoritative
+session-bound read receipt and verifies that its canonical source matches
+the actual tool result. V20's transactional commit validates the epoch and
+result. An optional SQLite trigger enqueues the immutable commit/result
+in the **same transaction** as its authority pointer update. It aborts
+the whole transaction on enqueue failure. The gate captures
+`harness-enqueued`, actual read/action hashes, authority read/commit IDs,
+epoch, source and payload hashes in the sealed journal. It does not write
+`result.json`, create a model write/answer, or claim delivery. Old gate
+modes remain unchanged, and SQLite is loaded dynamically only for this mode.
+
+The outbox and receiver live in the **same local SQLite transactional
+domain**, invoked by independent subprocesses. This is an intentional
+constraint: a sender-side version check followed by an arbitrary remote
+send cannot make the remote effect atomic with authority changes. A real
+external receiver needs a destination-side fence and equivalent atomicity
+or a different explicitly specified consistency contract. We do not claim
+exactly-once remote delivery, distributed availability, security against
+non-cooperating filesystem writers, or current validity after a read.
+
+- Claim: durable ordinal/token tied to the commit, at most three dispatch
+  attempts. A claim is not a publish permit.
+- Apply: in a new transaction, receiver revalidates active epoch and current
+  commit, exact envelope/payload and stored dispatch attempt. Insert
+  a unique effect (commit ID) and receiver pointer atomically. Repeated
+  attempts return the same persisted receipt; no duplicate effect.
+- Acknowledge: separately validate the actual receiver receipt and current
+  authority. A forged receipt cannot mark completion. A crash after apply
+  but before acknowledgement can replay/reconcile the durable receiver
+  receipt; at exhausted budget reconcile an existing effect only, never
+  create another. With no effect at exhausted budget, stop without current
+  delivery. Sender acknowledges only a current, authenticated-in-this-store
+  receipt (not a network authentication claim).
+- Authority publication revokes obsolete outbox records and clears the
+  receiver-current pointer in the same transaction, retaining immutable
+  historic effect as audit. A later replay/ack cannot restore current
+  eligibility (even when content bytes or numeric value match). An effect
+  that was valid before update is historical, not a retroactive error.
+
+The fault probe executes 18 predetermined real local two/three-process
+schedules. Parent/child IPC barriers allow actual hard process termination
+after uncommitted insertion, after committed enqueue, after durable claim,
+after receiver effect before ack, after ack, and through retry exhaustion.
+It also injects an enqueue trigger failure, uses actual concurrent duplicate
+receiver workers, changes epoch before claim/apply/ack (including ABA,
+same-number and pending publication), checks tampered envelopes and forged
+acknowledgement, verifies one-effect semantics and recovery with a three
+attempt budget. The uncommitted transaction injection/aborted trigger
+are fixture-only controls; the actual trusted commit path is used for
+normal commits. No simulated model answer or remote service.
+
+The integration runner runs eight disposable actual eval episodes. For
+each, a sealed raw single-read trajectory and enqueue journal are checked
+against stored immutable authority source/result/read/commit binding;
+the independent original revenue fixture checker verifies the enqueued
+candidate and delivered receiver artifact in a separate trusted directory.
+The dispatcher/receiver/publisher processes run after the row is sealed.
+Four stable controls must deliver, four post-enqueue publication controls
+must revoke; one of those has an effect valid before publication but no
+current effect afterwards. The original raw result checker stays false
+by design: no model result or raw result file has been invented. The mutable
+authority DB is not represented as a sealed copy of the raw trajectory;
+the immutable commit binding and raw journal are verified after dispatch.
+
+```sh
+node eval/trajectory-outbox-probe.mjs prepare NEW_FAULT_PLAN
+node eval/trajectory-outbox-probe.mjs evaluate NEW_FAULT_RESULT NEW_FAULT_PLAN NEW_FAULT_PLAN_SHA256
+node test/trajectory-publication-outbox.mjs
+# Optional actual local V14 policy read-only integration; no training:
+node eval/trajectory-outbox-runner.mjs NEW_OUT V14_RESULT V14_RESULT_SHA256 LOOPBACK_POLICY
+```
+
+The local module requires Node 22.13+ or 24 (built-in SQLite), just as
+V20 does. CI executes actual local fault/concurrency schedules and scripted
+actual runner episodes, not an actual model. Preserve source/result pins
+and report only separate raw-model and system-delivery metrics.
+
+**Actual evidence.** On parent
+`c5fbae971324b4880b0dacd8350e1c8f7a55c218`, all 18 local fault schedules
+completed with 12 hard process deaths and zero duplicate receiver effects.
+11 expected current receiver results and 7 expected absent results were
+observed. The latter include six epoch revocations and one exhausted
+three-attempt budget with no effect. Uncommitted transaction death and
+enqueue-trigger abort both leave zero commit/outbox rows; replay later
+commits once. Receiver effect followed by dispatcher/receiver death replays
+idempotently; budget exhaustion with a persisted receiver receipt
+reconciles without another effect. Before-ack publication had one historic
+effect that was valid before update and is not current afterwards.
+
+Eight actual frozen V14 Qwen2.5-0.5B-Instruct BF16 targeted model episodes
+completed, state SHA
+`7b07be734003bbea8fbe483b566c66a7c9bfa6ece163183d491ba76e5ab64c39`.
+Each supplied exactly one actual pinned read. Eight enqueues, four stable
+checker-verified receiver deliveries and four correctly revoked commits;
+no stale current receiver result, no model-authored result, no model
+optimizer update. Four revocations cover before-claim, before-apply with
+same numerical value and changed version, before-ack with a previously
+valid historical effect, and ABA before-apply. Raw model result checker
+remains false by design; no generated semantic answer credit. Model
+generation 168 tokens total, prompt 4,192 tokens total, a read-only
+integration sanity check, not a model efficacy or cost comparison against
+V19/V20. Actual model is separate from the 18 fault schedules; scripted CI
+runs the same eight gate paths without inference.
+
+Fault plan SHA256
+`bc39252b8566eb846bfd7ee6be3fa68925138c48d078eb700c44444fe9492d27`;
+fault result SHA256
+`6fe318ebe51404bd12a460ee0e5dc181bc005b0857e73c0896ba92764b340372`.
+Actual runner plan digest
+`ddd7a935af90d5e21ee67463ddb32e5bf0d43b7be42324e57d6bc053439791ec`;
+run SHA256
+`ceba8e758398258b917047ebd46d49d736e2b3193d6d6ecfb2d68f436a58822f`;
+summary SHA256
+`3407b5213b1ffd8cf8670cbce3ec5e3136781778338f23376049f3afbf35aef1`.
