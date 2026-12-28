@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url'
 import { apply, parseTierEnv } from '../../index.js'
 import { hintedPrompt } from './claude-hint.mjs'
 import { createTrajectoryCapture, TRAJECTORY_ENV } from '../trajectory.mjs'
+import { GATE_ENV, createRevenueGate } from '../trajectory-execution-gate.mjs'
 
 const SUPPORTED_PROVIDERS = new Set(['openai', 'deepseek', 'anthropic', 'ollama'])
 
@@ -550,6 +551,12 @@ export async function runOpenAiCompatibleAgent({
         total_tokens: 0,
       }
       const toolCtx = { rootDir, allowShell, memoryActive, registeredTools, session }
+      const revenueGate = env[GATE_ENV] ? createRevenueGate({
+        config: JSON.parse(env[GATE_ENV]), rootDir, captureDir: env[TRAJECTORY_ENV],
+        sessionId:session.header.id, prompt:effectivePrompt, provider:endpoint.provider,
+        allowShell, memoryActive, recordExecution:env.HINDSIGHT_EVAL_TRAJECTORY_EXECUTION==='true',
+      }) : null
+
       let finalText = ''
       let steps = 0
       let endReason = 'step-limit'
@@ -639,7 +646,21 @@ export async function runOpenAiCompatibleAgent({
         }
         finalText = typeof choiceMsg.content === 'string' ? choiceMsg.content : ''
         const toolCalls = Array.isArray(choiceMsg.tool_calls) ? choiceMsg.tool_calls : []
-        capture?.decision(request, { role:'assistant', content:choiceMsg.content ?? null, tool_calls:toolCalls })
+        const rawAction={role:'assistant',content:choiceMsg.content??null,tool_calls:toolCalls}
+        capture?.decision(request, rawAction)
+        if(revenueGate){
+          const turn=await revenueGate.turn({step:step+1,action:rawAction,executeRead:(name,args)=>executeAgentTool(name,args,toolCtx)})
+          if(toolCalls.length)messages.push(rawAction)
+          for(const result of turn.results){
+            const index=toolCalls.findIndex(c=>c.id===result.tool_call_id)
+            // Multi/ambiguous calls are rejected before execution; do not invent
+            // an execution receipt for an ambiguous or malformed call.
+            if(index>=0&&toolCalls.filter(c=>c.id===result.tool_call_id).length===1)capture?.execution(index,result)
+            messages.push(result)
+          }
+          if(turn.terminal){endReason=turn.terminal;break}
+          continue
+        }
         if (toolCalls.length === 0) { endReason = 'final'; break }
 
         messages.push({
@@ -664,6 +685,7 @@ export async function runOpenAiCompatibleAgent({
         }
       }
 
+      revenueGate?.finish(endReason)
       capture?.finish(endReason)
       // The eval harness captures this id beside the attempt row so the run's
         // decision traces (written under HINDSIGHT_TUNER_TRACE_DIR) can be joined
