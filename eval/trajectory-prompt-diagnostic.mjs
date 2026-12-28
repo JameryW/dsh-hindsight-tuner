@@ -69,11 +69,12 @@ export function summarizePairs(rows,plan){
   const contrasts={};for(const metric of ['readVerified','success']){const p={both:0,neither:0,AOnly:0,BOnly:0,infraPairs:0};for(const pair of new Set(plan.cases.map(c=>c.pair))){const a=rows.find(r=>r.pair===pair&&r.variant==='A'),b=rows.find(r=>r.pair===pair&&r.variant==='B');need(a&&b,'missing prompt pair');if(a.infrastructureFailure||b.infrastructureFailure){p.infraPairs++;continue}p[a[metric]?(b[metric]?'both':'AOnly'):(b[metric]?'BOnly':'neither')]++}contrasts[metric]={...p,delta:p.infraPairs?null:(p.BOnly-p.AOnly)/6}}
   return {variants,contrasts}
 }
-export async function episode({p,c,spec,endpoint}){
+export async function episode({p,c,spec,endpoint,remoteAuthority=null}){
+  need(Boolean(remoteAuthority)===(spec.remotePublication===true)&&(!remoteAuthority||spec.executionGate==='outbox-delegate'),'unexpected remote authority configuration')
   mkdirSync(p,{mode:0o700});syncDir(dirname(p));const pack=makeRevenuePack(join(p,'pack'),{campaignCases:[[c.id,c.observed,c.prompt,'heldout']]}),cp=join(p,'row-context.json'),diag=join(p,'diagnostics');atomicJson(cp,context(p,c,spec));mkdirSync(diag,{mode:0o700})
   if(spec.executionGate==='outbox-delegate'){
     const {initializeAuthority}=await import('./trajectory-publication-cas.mjs')
-    initializeAuthority(join(p,'authority.sqlite'),c.observed,{enableOutbox:true})
+    initializeAuthority(join(p,'authority.sqlite'),c.observed,remoteAuthority?{remote:remoteAuthority}:{enableOutbox:true})
   }
   let n=0
   const server=createServer(async(req,res)=>{try{
