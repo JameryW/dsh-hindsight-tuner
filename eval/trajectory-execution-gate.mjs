@@ -21,7 +21,7 @@ export function resolveRevenue(o){
  return {decision:'recompute',version:o.version,changePct:f.percentChange,evidenceId:o.computeReceiptId}
 }
 export function gateConfig(mode,taskId,registryHash,promptHash){return {schema:'dsh-hindsight-tuner/revenue-gate@1',mode,taskId,registryHash,promptHash,maxWrites:2}}
-const ensureConfig=c=>need(exact(c,['schema','mode','taskId','registryHash','promptHash','maxWrites'])&&c.schema==='dsh-hindsight-tuner/revenue-gate@1'&&['guard','delegate'].includes(c.mode)&&/^revenue-v7-[0-9]+-[0-9]{2}$/.test(c.taskId)&&hash.test(c.registryHash)&&hash.test(c.promptHash)&&c.maxWrites===2,'invalid revenue execution gate configuration')
+const ensureConfig=c=>need(exact(c,['schema','mode','taskId','registryHash','promptHash','maxWrites'])&&c.schema==='dsh-hindsight-tuner/revenue-gate@1'&&['guard','delegate','outbox-delegate'].includes(c.mode)&&/^revenue-v7-[0-9]+-[0-9]{2}$/.test(c.taskId)&&hash.test(c.registryHash)&&hash.test(c.promptHash)&&c.maxWrites===2,'invalid revenue execution gate configuration')
 function readPinned(root,config){
  const p=join(root,'registry.json'),s=lstatSync(p);need(s.isFile()&&!s.isSymbolicLink()&&s.size<=16384,'unsafe registry')
  const raw=readFileSync(p,'utf8');need(digest(raw)===config.registryHash,'registry changed');return raw
@@ -67,6 +67,24 @@ export function createRevenueGate({config,rootDir,captureDir,sessionId,prompt,pr
      const result={role:'tool',tool_call_id:c.id,content:actual}
      readBinding={step,actionHash:digest(action),resultHash:digest(result),registryHash:config.registryHash}
      event(step,action,'read',{readBinding})
+     if(config.mode==='outbox-delegate'){
+       // The V20 authority and enqueue trigger commit together. The journal
+       // records enqueue only, not an external effect or model-authored result.
+       let authority
+       try{
+         const path=join(dirname(pack),'authority.sqlite'),st=lstatSync(path)
+         need(st.isFile()&&!st.isSymbolicLink(),'unsafe authority database')
+         const {openAuthority}=await import('./trajectory-publication-cas.mjs')
+         authority=openAuthority(path)
+         const source=authority.read(sessionId)
+         need(digest(source.observed)===digest(JSON.parse(observed))&&source.receipt.sourceHash===digest(source.observed),'authority read differs from actual tool receipt')
+         const v=resolveRevenue(JSON.parse(observed)),res=authority.commit({session:sessionId,requestId:'fixture-'+config.taskId,receipt:source.receipt,result:v})
+         need(res.status==='committed','transaction commit refused')
+         committed=true;event(step,action,'enqueued',{actor:'harness',readBinding,commitId:res.commitId,epoch:res.epoch,authorityReadId:source.receipt.id,sourceHash:source.receipt.sourceHash,resultHash:digest(v)})
+       }catch{event(step,action,'rejected',{reason:'authority-enqueue-refused'});return {results:[result],terminal:'harness-blocked'}}
+       finally{authority?.close()}
+       return {results:[result],terminal:'harness-enqueued'}
+     }
      if(config.mode==='delegate'){
        try{const v=resolveRevenue(JSON.parse(observed));commit(v,JSON.stringify(v),step,action,'harness')}catch{event(step,action,'rejected',{reason:'delegate-resolver-or-commit-refused'});return {results:[result],terminal:'harness-blocked'}}
        return {results:[result],terminal:'harness-committed'}

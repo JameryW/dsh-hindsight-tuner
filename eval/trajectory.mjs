@@ -58,7 +58,7 @@ export function createTrajectoryCapture({ directory, rootDir, sessionId, provide
       write({...event,eventHash:digest(event)});lastCall=callIndex
     },
     finish(reason) {
-      require(['final','step-limit'].includes(reason)||(recordExecution&&['harness-committed','harness-blocked'].includes(reason)), 'invalid trajectory end reason')
+      require(['final','step-limit'].includes(reason)||(recordExecution&&['harness-committed','harness-blocked','harness-enqueued'].includes(reason)), 'invalid trajectory end reason')
       write({ kind: 'end', sessionId, steps: count, reason })
     },
     close() { if (!closed) { closed = true; closeSync(fd) } },
@@ -86,7 +86,7 @@ export function parseTrajectory(text) {
     require(d.stateHash === stateDigest(header.provider, d.request) && d.actionHash === digest(d.action), 'trajectory content hash mismatch')
     decisions.push(d);lastCall=-1
   }
-  if (ended) require(last.sessionId === header.sessionId && last.steps === decisions.length && (['final','step-limit'].includes(last.reason)||(header.schema===EXECUTION_CAPTURE_SCHEMA&&['harness-committed','harness-blocked'].includes(last.reason))), 'invalid trajectory footer')
+  if (ended) require(last.sessionId === header.sessionId && last.steps === decisions.length && (['final','step-limit'].includes(last.reason)||(header.schema===EXECUTION_CAPTURE_SCHEMA&&['harness-committed','harness-blocked','harness-enqueued'].includes(last.reason))), 'invalid trajectory footer')
   return { header, decisions, ended, reason: ended ? last.reason : null, ...(header.schema===EXECUTION_CAPTURE_SCHEMA?{executions}:{}) }
 }
 

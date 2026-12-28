@@ -16,10 +16,30 @@ CREATE TABLE commits(id TEXT PRIMARY KEY, epoch INTEGER NOT NULL REFERENCES snap
 CREATE TABLE reads(id TEXT PRIMARY KEY, session TEXT NOT NULL, purpose TEXT NOT NULL CHECK(purpose IN ('current','archive')), epoch INTEGER NOT NULL REFERENCES snapshots(epoch), source_hash TEXT NOT NULL);
 CREATE TABLE authority(singleton INTEGER PRIMARY KEY CHECK(singleton=1), epoch INTEGER NOT NULL REFERENCES snapshots(epoch), current_commit TEXT REFERENCES commits(id));
 `
-export function initializeAuthority(path,source){
+// Install only in explicitly initialized V21 eval stores. The enqueue and
+// revocation triggers run in the same authority transaction as pointer changes.
+const outboxSchema=`
+CREATE TABLE outbox(commit_id TEXT PRIMARY KEY REFERENCES commits(id), epoch INTEGER NOT NULL REFERENCES snapshots(epoch), result_hash TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','delivered','revoked','exhausted')), attempts INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE dispatch_attempts(id TEXT PRIMARY KEY, commit_id TEXT NOT NULL REFERENCES outbox(commit_id), ordinal INTEGER NOT NULL, UNIQUE(commit_id,ordinal));
+CREATE TABLE receiver_effects(commit_id TEXT PRIMARY KEY REFERENCES outbox(commit_id), epoch INTEGER NOT NULL, result_hash TEXT NOT NULL, result TEXT NOT NULL, receipt_id TEXT NOT NULL UNIQUE);
+CREATE TABLE receiver_current(singleton INTEGER PRIMARY KEY CHECK(singleton=1), commit_id TEXT REFERENCES receiver_effects(commit_id));
+INSERT INTO receiver_current VALUES(1,NULL);
+CREATE TRIGGER enqueue_current AFTER UPDATE OF current_commit ON authority
+WHEN NEW.current_commit IS NOT NULL AND NEW.current_commit IS NOT OLD.current_commit
+BEGIN
+ SELECT CASE WHEN (SELECT epoch FROM commits WHERE id=NEW.current_commit)<>NEW.epoch THEN RAISE(ABORT,'outbox epoch mismatch') END;
+ INSERT INTO outbox(commit_id,epoch,result_hash,status) SELECT id,epoch,result_hash,'pending' FROM commits WHERE id=NEW.current_commit;
+END;
+CREATE TRIGGER revoke_old AFTER UPDATE OF epoch ON authority WHEN NEW.epoch<>OLD.epoch
+BEGIN
+ UPDATE outbox SET status='revoked' WHERE epoch<>NEW.epoch AND status<>'revoked';
+ UPDATE receiver_current SET commit_id=NULL WHERE singleton=1;
+END;
+`
+export function initializeAuthority(path,source,{enableOutbox=false}={}){
  resolveRevenue(source)
  const db=new DatabaseSync(path)
- try{db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;');db.exec(schema);db.exec('BEGIN IMMEDIATE');db.prepare('INSERT INTO snapshots VALUES (1,?,?)').run(digest(source),JSON.stringify(source));db.exec('INSERT INTO authority VALUES (1,1,NULL); COMMIT')}finally{db.close()}
+ try{db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;');db.exec(schema);if(enableOutbox)db.exec(outboxSchema);db.exec('BEGIN IMMEDIATE');db.prepare('INSERT INTO snapshots VALUES (1,?,?)').run(digest(source),JSON.stringify(source));db.exec('INSERT INTO authority VALUES (1,1,NULL); COMMIT')}finally{db.close()}
 }
 export function openAuthority(path){
  const db=new DatabaseSync(path);db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;')
