@@ -3256,3 +3256,120 @@ conditions except read reach. Do not treat this checkpoint as a success
 or promote it. Next diagnose version copying and numeric reasoning
 independently, preserve valid-cache positive controls, and compare
 new interventions against an unchanged frozen baseline.
+
+### V16: conditional field probes and runtime arithmetic assistance
+
+V15's positive-control gate rejected checkpoint promotion. V16 freezes the
+exact V14 targeted policy and separates teacher-forced diagnostic capability
+from end-to-end execution. **No optimizer, training export, replacement of the
+model's tool action, or rewriting of result.json.** The strict fixture checker
+and execution receipt scoring remain unchanged.
+
+```sh
+# Freeze an evaluation-only cohort: six new registry states, two new prompts.
+node eval/trajectory-field-probe.mjs prepare NEW_PROBE_DIR V15_PLAN_JSON V15_PLAN_SHA256
+
+# Start trajectory_policy.py with the same complete pinned V14 semantic
+# --semantic-arm targeted options as V14, --decode-diagnostics, --field-probes,
+# --max-new-tokens 96, and --threads 2. No --balanced-output.
+# The identity endpoint must report the pinned V14 result, adapter and state.
+
+node eval/trajectory-field-probe.mjs evaluate NEW_OUT \
+  NEW_PROBE_DIR/plan.json PLAN_SHA256 NEW_PROBE_DIR/probes.json PROBES_SHA256 \
+  V14_SEMANTIC_RESULT_JSON V14_RESULT_SHA256 LOCAL_POLICY_ENDPOINT
+```
+
+- The plan is heldout-only, with seed 7261 and 12 slots: the same five net
+  cache regimes (valid, stale version, stale snapshot, stale number, absent)
+  plus unpublished, each crossed with two new prompt templates. The repeated
+  registry snapshots are deliberately paired, not independent observations.
+- **Conditional probe:** twelve oracle runner successes furnish real verified
+  read/write/ack states; 42 one-field candidates fail the independent direct
+  fixture checker (12 decision, 10 version, 10 numeric, 10 receipt). Numeric
+  alternatives are the observed stale cache number where wrong, otherwise
+  the gross change calculable from observed paid values. Version competitors
+  are the visible stale version where present, otherwise the literal
+  `latest`. The correct write is teacher-forced; each axis reports the logit
+  difference at the first diverging target token under the same prefix.
+  Positive margin means the **chosen token** beats that one alternate, not
+  correct full-field copying, free rollout success, or calibrated probability.
+  The optional probe endpoint is eval-only for the pinned semantic policy.
+  It also compares the first differing token of `done` vs repeated correct
+  write at the real acknowledged-write prefix, and measures conditional EOS
+  log-probability at the end of the exact correct write and exact `done`.
+  A different valid final text could be preferred; the two-candidate
+  termination margin is not an exhaustive stop-decision metric.
+- **Matched rollout:** interleave baseline and assisted arm for every case,
+  using one frozen policy, same raw initial state, greedy 96-token limit, four
+  steps, same independent checker, and one attempt. The opt-in observation
+  view derives previous/current revenue, rounded change, and four cache
+  validation indicators (plus cache presence) solely from a byte-pinned
+  `read_file("registry.json")` response linked to an actual tool call. It
+  appends those facts as `fixtureComputed` within the policy-facing tool
+  observation. No assistance is added before read or for unpublished
+  snapshots; no selected decision, version, receipt or final result object is
+  supplied. The raw runner capture remains unchanged; each diagnostic seals
+  the raw and transformed request hashes, and replay recomputes the exact
+  observation view from the captured request and independently pinned registry.
+  This intervention changes the **model's input (including token length)**,
+  not its parameters. A gain is an assistance effect for this protocol, not
+  evidence that SFT improved or that arithmetic alone caused the gain.
+- **Tests:** new offline Node test exercises 12 actual oracle runner checks,
+  42 direct negative checker checks and 24 scripted matched evaluator rows,
+  including forged/unlinked/mismatched observation rejection, exact initial
+  state, view receipt seal, identity and resume controls. Python tests verify
+  first-divergence alignment and write validation; optional Torch test verifies
+  causal logit indexing and EOS. CI does not run a real model.
+
+Actual conditional probe on Qwen2.5-0.5B-Instruct BF16 (frozen V14 parameter
+SHA256 `7b07be734003bbea8fbe483b566c66a7c9bfa6ece163183d491ba76e5ab64c39`,
+adapter `8f7b16075fd394d7c1d4b03d0428c95f7f70a358ba47b0b27af1285283f3586c`,
+base frozen SHA256
+`5b4c022e89b575d9300f3eafc504753c5b54bd790ae1410bb1d76cf0e5c9bf1b`):
+decision 9/12 chosen-token margin > 0 (+1.0313 mean; valid reuse 0/2,
+pending 1/2), version 8/10 (+3.8625; visible stale-version competitor 0/2),
+numeric 8/10 (+2.8000; stale-number competitor 0/2, -6.0000 mean),
+receipt 4/10 (+0.8125; stale-version/snapshot/number each 0/2),
+`done` vs repeated write 0/12 (-11.2604 mean). Correct-write conditional
+EOS mean log-probability -0.0002; exact-done EOS mean -1.8166. Those are
+conditional logits, **not free samples**. The strong correct-write EOS
+does not imply choosing to stop after the write acknowledgment.
+
+**Actual paired rollout (same fixed V14 policy, seed 7261):** 24/24
+completed, zero infrastructure failures and zero optimizer steps.
+Verified read 12/12 -> 12/12; strict success 0/12 -> 2/12
+(2 gains, 0 losses, 10 both fail, +16.67 percentage points).
+Both gains are the absent-cache state crossed with its two prompt variants,
+not two independent registries.
+
+| Field or result | Baseline | Arithmetic/cache-check view |
+|---|---:|---:|
+| Result JSON object | 8/12 | 10/12 |
+| Decision | 6/12 | 8/12 |
+| Version (published slots) | 6/10 | 8/10 |
+| ChangePct (published slots) | 6/10 | 10/10 |
+| EvidenceId | 2/12 | 4/12 |
+| Strict | 0/12 | 2/12 |
+
+The stale-number primary numeric error is corrected in both prompt variants,
+but stale-cache receipt binding still fails in both. Valid cache still
+incorrectly recomputes, stale version still copies the obsolete version,
+and pending cases still fail without observation augmentation; no robust
+positive-control pass. The oracle-prefix two-candidate termination signal
+also **does not** predict all actual endings: eight baseline and ten assisted
+slots terminate in final text, despite the negative `done` margin.
+The pending B case repeats reads in both arms.
+
+This is a small runtime intervention pilot, not a statistical claim, not
+an improvement in model weights, and not a production promotion. The next
+experiment should separate receipt/version/decision evidence binding and
+bounded verifier feedback from arithmetic assistance, without silently
+repairing outputs or bypassing the strict checker.
+
+Pinned main base `938a31fe5504c33a0465b0ede51ab5006935ae08`.
+Local evaluation artifact digests (raw arrays/weights are not published):
+plan `82f0ace191095e2da57e15aaf98e47b33f4fafd05c0abcccb55a0a8274adf5cd`,
+probe input `4027c46a340fb56d1965b0ffca76172c4beb6ce4c4fb09773fcc9ac903a598c6`,
+probe output `68f18112b6a00e9e52258c488da4a4e66bbce2069c9c3159e4bb769fae8111ab`,
+run file `5b754413f36a32d4217ad7e801c3417722eac13a029a23b53e44756b59529f84`,
+summary `2a93d175c78da48ed4daae8e47f98284aea6f8f1cc191698596a79c5a0b488d9`.
