@@ -44,7 +44,7 @@ export function contextFor(contextPath){
 function artifacts(x,sync=false){
   const files=readdirSync(x.captureDir,{withFileTypes:true}).filter(e=>e.name.endsWith('.trajectory.jsonl')).map(e=>{need(e.isFile()&&!e.isSymbolicLink(),`invalid capture artifact ${e.name}`);return e.name}).sort()
   need(files.length<=4,'unexpected capture multiplicity')
-  const snapshot={tasksFileSha:fileSha(join(x.pack,'tasks.json'),{sync}),planFileSha:fileSha(join(x.pack,'label-plan.json'),{sync}),registryFileSha:fileSha(join(x.workspace,'registry.json'),{optional:true,sync}),resultFileSha:fileSha(join(x.workspace,'result.json'),{optional:true,sync}),captures:files.map(name=>({name,sha256:fileSha(join(x.captureDir,name),{sync})}))}
+  const snapshot={...(x.context.gateConfigHash?{gateJournalSha:fileSha(join(x.attemptDir,'gate.json'),{sync})}:{}),tasksFileSha:fileSha(join(x.pack,'tasks.json'),{sync}),planFileSha:fileSha(join(x.pack,'label-plan.json'),{sync}),registryFileSha:fileSha(join(x.workspace,'registry.json'),{optional:true,sync}),resultFileSha:fileSha(join(x.workspace,'result.json'),{optional:true,sync}),captures:files.map(name=>({name,sha256:fileSha(join(x.captureDir,name),{sync})}))}
   if(sync){fileSha(x.contextPath,{sync});syncDir(x.captureDir);syncDir(x.workspace);syncDir(x.pack);syncDir(x.attemptDir)}
   return snapshot
 }
@@ -58,5 +58,7 @@ export function openRow(contextPath){
 export function prepareRowSink(contextPath,{tasks,armNames,options,env=process.env}){
   const x=contextFor(contextPath);need(tasks.length===1&&tasks[0].id===x.context.taskId&&resolve(tasks[0].cwd)===x.workspace&&tasks[0].maxAttempts===1&&armNames.length===1&&armNames[0]==='A0'&&options.repeats===1&&options.attempts===1&&options.timeoutMs===x.context.timeoutMs&&!options.isolate&&!options.dryRun&&!options.assignment&&options.agentPreset==='openai'&&options.noRubric&&resolve(options.tasks)===join(x.pack,'tasks.json')&&options.report&&resolve(options.report)===join(x.pack,'report.json'),'durable row only supports one synthetic A0 attempt without memory/rubric/isolation')
   need(env.HINDSIGHT_EVAL_TRAJECTORY_DIR&&resolve(env.HINDSIGHT_EVAL_TRAJECTORY_DIR)===x.captureDir&&env.HINDSIGHT_EVAL_LLM_MODEL===x.context.model&&String(env.HINDSIGHT_EVAL_MAX_STEPS)===String(x.context.maxSteps)&&env.HINDSIGHT_AUTO_INJECT==='none'&&env.HINDSIGHT_EVAL_HINT==='none'&&env.HINDSIGHT_EVAL_ALLOW_SHELL==='false','durable policy context mismatch')
+  if(x.context.gateConfigHash)need(HASH.test(x.context.gateConfigHash)&&digest(JSON.parse(env.HINDSIGHT_EVAL_REVENUE_GATE??'null'))===x.context.gateConfigHash,'gate config binding mismatch')
+  else need(!env.HINDSIGHT_EVAL_REVENUE_GATE,'unexpected execution gate')
   need(!existsSync(join(x.attemptDir,'row-commit.json')),'durable row already committed');return row=>{const current=contextFor(contextPath);need(current.contextHash===x.contextHash,'durable row context changed');return sealRow(contextPath,row)}
 }

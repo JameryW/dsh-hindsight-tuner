@@ -3593,3 +3593,137 @@ Local plan SHA256
 `180996a3ab7fd18fef5cc3b53c2c92ce06af2feec4996ad7e0d16a1092113f18`;
 run SHA256 `707d95840cd803b03cba116492b6ac991fa655e927fc391aa2c5e48e5a95a19a`;
 summary SHA256 `a44b9a332d2c4f5e678cdf163dda5345d5600d39b01f981f1ca5062dc045cf6d`.
+
+### V19: pre-execution gate versus authorized deterministic delegation
+
+V18 split model choice from projection and found no semantic-selection gain;
+the fixture-owned predicate resolver itself passed all 12 slots in the
+six-registry cohort. V19 moves the deterministic rule to the actual
+OpenAI-compatible eval runner's write boundary. This is an **opt-in synthetic
+evaluation harness**, not a deployed production policy, an OS sandbox, or a
+new model checkpoint.
+
+The immutable seed 7291 plan compares eight slots across three arms, with
+the same initial system, model, prompt, tools and source bytes: net valid,
+version-only stale, snapshot-only stale, number-only stale, absent cache,
+gross valid, and two byte-identical pending observations. Pending has no
+published fields or future data. The initial observation and initial action
+hashes are checked across all three arms. The two pending slots are duplicate
+observations, not independent samples or actual future publication runs.
+
+- **Baseline:** original runner, unrestricted fixture file writes, unchanged
+  independent result checker and original strict trace/termination score.
+- **Guard:** only a single exact linked registry read, then at most two
+  attempted literal writes. Before an actual result write, recompute the
+  deterministic policy from the observed registry, recheck pinned source
+  bytes, reject unknown operations, mixed calls, incorrect decision, number,
+  version or evidence, and duplicate semantic write intents. Reject before
+  file mutation; never repair an input. A distinct correct second attempt is
+  admissible. A successful model-authored write is exclusive (no overwrite)
+  and ends at the trusted commit boundary, not a fake model final.
+- **Delegate:** the explicit trusted fixture configuration authorizes the
+  same resolver to commit after the real linked read, without obtaining a
+  model-authored result write. The artifact and termination are attributed
+  to the harness. This is not better model choice, and cannot earn a model
+  write or original strict trace pass. Unpublished observations require
+  explicit defer based on the actual observed publication flag, not the
+  future definition. No hidden oracle outputs enter the model-facing prompt.
+
+The guard journal is outside the task workspace, bound to the exact config,
+session, raw action hashes, actual read result, actual result bytes, commit
+actor (model/harness) and terminal reason. The durable row seals the journal
+together with captured decisions, executions, and source/result files. A
+rejected tool request can have a real runner refusal receipt in the trace;
+that receipt is not evidence of a filesystem mutation. New explicit
+`harness-committed`/`harness-blocked` capture end reasons are legal only
+for execution captures; normal flag-off traces and existing strict model
+scoring are unchanged. The unchanged independent checker runs after the
+actual runner; evaluator verifies the journal, captured read, result bytes
+and actor again. An uncommitted guarded row must have no result artifact.
+
+The mode must be provisioned by the test runner with pinned fixture task ID,
+prompt hash and registry hash, fresh workspace, no memory or shell, an
+OpenAI-compatible execution capture, and no existing result. No model can
+set it via a tool. This is intentionally restricted to disposable synthetic
+fixtures (no claim of protection against external concurrent writers, OS
+attacks, or arbitrary file system isolation). Invalid/mutated registry,
+unknown path, premature write, ambiguous/batched request, repeated read,
+duplicate intent and pre-existing result are rejected; no fallback repairs
+them. The deterministic policy shares the fixture specification, so the
+independent post-checker is a separate implementation but not proof of the
+specification itself.
+
+Metrics distinguish first authored candidate correctness and raw strict
+success from actual artifact/independent checker and trusted delivery,
+including actor, rejected artifacts, refusals, attempted/executed writes
+and cost. The trusted commit boundary is deliberately a different
+termination protocol from baseline strict, so report both success measures
+and do not market a system gain as model training or generalization.
+
+```sh
+node eval/trajectory-gate-rollout.mjs prepare NEW_PLAN V18_PLAN V18_PLAN_SHA256
+node eval/trajectory-gate-rollout.mjs evaluate NEW_OUT NEW_PLAN NEW_PLAN_SHA256 V14_RESULT V14_RESULT_SHA256 LOOPBACK_POLICY
+node test/trajectory-execution-gate.mjs
+```
+
+Use the pinned local V14 policy identity from V18 (greedy 96, four-step
+runner cap, CPU two threads, no optimizer), not a newly trained model.
+CI uses 24 actual scripted runner rows across the same three modes plus
+direct fail-closed controls (wrong cache reuse, corrected distinct retry,
+duplicate, second wrong write, changed registry, wrong receipt, multiple
+calls, unrelated mutation, result exists, unauthorized shell/prompt);
+verify the original independent checker and no model credit for the
+delegate. Recovery reads only sealed completed rows; tampering with the
+journal fails closed. Raw captures remain local.
+
+**Actual frozen-model result, seed 7291.** Parent
+`c4fd416eaea2e4907026cf557ec3a50021d69a61`; V14 BF16 targeted state
+`7b07be734003bbea8fbe483b566c66a7c9bfa6ece163183d491ba76e5ab64c39`.
+All 24 actual episodes completed without infrastructure failure. Zero
+optimizer updates. All eight initial raw states/actions matched across
+the three arms, and all eight baseline/guard first write candidates and
+raw pre-candidate chains matched. Each mode observed a real pinned
+registry in 8/8 slots.
+
+| Metric | Baseline | Guard | Delegate |
+| --- | ---: | ---: | ---: |
+| First authored full result correct | 1/8 | 1/8 | N/A (0 candidates) |
+| Artifact checker passes | 1/8 | 3/8 | 8/8 |
+| Incorrect result artifact written | 7 | 0 | 0 |
+| Model writes executed | 8 | 3 | 0 |
+| Harness commits | 0 | 0 | 8 |
+| Model tool calls | 16 | 21 | 8 |
+| Generated tokens | 988 | 973 | 168 |
+| Model-facing prompt tokens | 18,887 | 17,960 | 4,832 |
+
+Guard rejected seven incorrect first candidates before mutation, then three
+duplicate retry intents (10 refusals total). Two pending duplicate slots
+corrected their rejected first result on the second distinct attempt. One
+stale-snapshot slot passed first time; five rejected tasks never committed
+a file. The two pending raw state/action chains were identical within
+each mode, so the two recoveries are not independent evidence. Guard
+performed 13 attempted writes, executed only three valid writes and had
+zero wrong result artifacts. It gained two, lost none versus baseline on
+this synthetic artifact-delivery criterion. Delegate gained seven, lost
+none; it committed all eight fixture results from the actual pinned reads
+without any model write or model-authored semantic answer. It uses one
+model decision per task (the read), with eight separately authorized
+harness writes; its eight tool calls refer to model calls, not total
+filesystem operations. Generated tokens decreased 83.0%, prompt tokens
+74.4% versus the baseline, specifically because the deterministic operation
+and termination are moved outside the model.
+
+Guard and delegate raw model strict success remains 0/8, intentionally:
+they end at a trusted commit boundary, not a model final following an
+acknowledged write. Baseline raw strict was 1/8. The artifact delivery gain
+is a system-level result for this fixed synthetic specification, **not a
+model capability gain**, no proof of production-wide improvement or
+user-facing natural-language completion. No absolute-rate comparison
+across V18/V19 seeds and prompts is valid.
+
+Local plan SHA256
+`7c4b142fb87f325d0c61a1cb9e6eca764470b4da8c43062cb1b0040dd6af72e5`;
+run SHA256 `99348f14c506e86e35d2a861f9c47b7db5f88990f7dbc9e35c46764fb07e4a18`;
+summary SHA256 `ef9c85c04849837a10951a09217ab0d8d56fb2ecdec2f66cde949b2423389312`;
+paired raw hash audit SHA256
+`0d0e1119ba84629b0a7294dc5ad76537f22fa5edac951e291b78499c430e33f0`.
