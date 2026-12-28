@@ -3727,3 +3727,102 @@ run SHA256 `99348f14c506e86e35d2a861f9c47b7db5f88990f7dbc9e35c46764fb07e4a18`;
 summary SHA256 `ef9c85c04849837a10951a09217ab0d8d56fb2ecdec2f66cde949b2423389312`;
 paired raw hash audit SHA256
 `0d0e1119ba84629b0a7294dc5ad76537f22fa5edac951e291b78499c430e33f0`.
+
+### V20: transactional publication epoch (actual cross-process race)
+
+V19's deterministic delegation covered an immutable synthetic registry.
+The pre-write hash check is not a transactional CAS against a concurrent
+publisher. V20 is a separate **local authority-store protocol experiment**:
+no model run, no SFT, no token-cost comparison; correctness here depends on
+transactional semantics, not repeated generation. It does not yet route the
+production Agent's read/write or external publish backend through this store.
+
+The optional eval module uses built-in `node:sqlite` (Node 22.13+ or
+24; tested on Node 24.24.0, SQLite 3.54.1). Each disposable database has
+immutable revision records, a monotonically increasing authority epoch,
+session/purpose-scoped read receipts and immutable result commits. A
+publisher advances the epoch and clears the active result pointer in the
+**same transaction**. The commit uses `BEGIN IMMEDIATE`, validates the
+receipt against the current epoch/hash, independently computes deterministic
+fixture policy from the bound snapshot, checks the supplied result, then
+updates the current pointer by CAS inside the same transaction. No separate
+check-then-external-write window. The current getter is a point-in-time
+observation, not a reusable permission to publish elsewhere. An archived
+result is explicitly scoped to its historic epoch. Archive receipts never
+authorize current publication; a same-session replay after publication
+fails stale-epoch even when an ABA change restores the old source bytes.
+
+A local immutable read receipt is issued by the authority, and checked via
+its stored ID, session, purpose, epoch and source hash; it is not an
+unforgeable signature for untrusted clients or a cross-service auth system.
+An exact same-session request/receipt/result replay while still current is
+idempotent; a different receipt or payload cannot reuse the request ID.
+Two different valid writers against the same epoch can commit at most one
+current result. The experimental SQLite file is local, accessed by
+cooperating processes only; no claim of distributed transactional guarantees,
+external non-cooperating filesystem writer protection, production access
+control, crash-recovery stress, or atomic remote publish effects.
+
+The 12 frozen schedules are run in three modes (36 actual two-process
+episodes with independent SQLite connections and deterministic IPC
+happens-before barriers):
+
+1. **Split-check** is a deliberately unsafe *fixture-only comparator*.
+   It validates a read/result, then commits in a separate transaction
+   without comparing the active epoch. The raw DB pointer may be wrong;
+   the safe getter still refuses an epoch-mismatched pointer. Do not expose
+   this comparator as a production API.
+2. **CAS** checks and commits atomically, fails closed on stale epoch.
+3. **CAS+retry** on stale-epoch alone re-reads once, computes from the newly
+   observed snapshot, and attempts a distinct bound commit; if authority
+   advances a second time it stops with no current result. No hidden future
+   values used before publication, no retry for wrong result, cross-session
+   identity or archive-purpose rejection.
+
+Cases: valid gross reuse, stable net recompute, gross-to-net sign change,
+same amount but changed version/evidence, ABA byte restoration (new epoch),
+unpublished-to-published, stable pending, retry exhausted under a second
+publication, publication after successful commit, wrong result,
+cross-session receipt and archive-only receipt. Publication after commit
+clears the current pointer and preserves historical result; count this as
+an expected **no-current** outcome rather than a delivery failure.
+Additional actual concurrent (not barrier-serialized) process controls
+race two distinct writers, exact idempotent duplicate commit, and a
+publisher versus writer. Both commit-before-publish and publish-before-
+commit are acceptable linearizations; no stale current permission in
+either order. Independent checker compares raw current pointer and result
+to the active authority and original revenue fixture rule. The unsafe
+arm may assign an incorrect raw pointer without the safe getter serving
+it. Report that separately from a user-visible publication.
+
+```sh
+node eval/trajectory-publication-race.mjs prepare NEW_PLAN
+node eval/trajectory-publication-race.mjs evaluate NEW_RESULT NEW_PLAN NEW_PLAN_SHA256
+node test/trajectory-publication-cas.mjs
+```
+
+**Actual run (36/36 local two-process schedules).** The unsafe comparator
+assigned five stale raw pointers, with four still stale at end (the fifth
+was cleared by another publication). No stale pointer passed the safe
+current getter. CAS and CAS+retry assigned zero stale pointers. CAS
+rejected five raced first commits; retry refreshed all five, recovered
+four and stopped on the second change in the fifth. Correct current
+artifacts at end: 3/12, 3/12, 7/12. End-state expectation matched 8/12,
+8/12, **12/12** (seven correct current and five correctly absent for the
+retry mode). This end-state metric alone does not capture transient stale
+pointer assignment: the unsafe exhausted-retry schedule initially creates
+one and later clears it. CAS+retry meets both the expected end states and
+zero stale pointer criterion in this cohort. Two competing writers
+produced exactly one commit; duplicate same-request concurrent writers
+returned one commit and one idempotent replay; after publication the old
+request was rejected and old commit remained archive-only. Concurrent
+publisher/writer observed commit-before-publish; the new epoch had no
+stale current pointer. Barrier-controlled scenarios separately guarantee
+publisher-before-commit.
+
+Plan SHA256
+`3e7b24afb72a9d50c63319a4a48d66f2fcbe0546504e2e935a33ee8ba54ceb6f`;
+actual result SHA256 `c4aed62d7024321ce10b4c678a44832ddf44daaed18c1dde2e6af6145177e6ac`.
+These are correctness outcomes under a fixture-defined local authoritative
+store, not a statistical estimate of production race rate or a latency
+benchmark.
