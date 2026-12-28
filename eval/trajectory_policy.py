@@ -59,7 +59,7 @@ def render_prefix(tokenizer,request):
 
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--decode-diagnostics',action='store_true');p.add_argument('--balanced-output');p.add_argument('--balanced-result-sha256');p.add_argument('--balanced-bank');p.add_argument('--balanced-proof');p.add_argument('--balanced-proof-sha256');p.add_argument('--balanced-arm',choices=['frozen','targeted']);p.add_argument('--expected-v14-state');p.add_argument('--semantic-output');p.add_argument('--semantic-result-sha256');p.add_argument('--semantic-bank');p.add_argument('--semantic-proof');p.add_argument('--semantic-proof-sha256');p.add_argument('--semantic-arm',choices=['frozen','targeted']);p.add_argument('--expected-v13-state');p.add_argument('--curriculum-output');p.add_argument('--curriculum-result-sha256');p.add_argument('--curriculum-dataset');p.add_argument('--curriculum-proof');p.add_argument('--curriculum-proof-sha256');p.add_argument('--curriculum-arm',choices=['frozen','targeted']);p.add_argument('--factorial-output');p.add_argument('--factorial-result-sha256');p.add_argument('--heldout-dataset');p.add_argument('--split-proof');p.add_argument('--training-output');p.add_argument('--dataset');p.add_argument('--preflight-model');p.add_argument('--base-model');p.add_argument('--dtype',choices=['float32','bfloat16'],default='float32');p.add_argument('--tokenizer',required=True);p.add_argument('--arm',choices=['baseline','uniform','cdup','observed_uniform','observed_cdup','mixed_uniform','mixed_cdup'],required=True);p.add_argument('--port',type=int,default=0);p.add_argument('--max-new-tokens',type=int,default=128);p.add_argument('--threads',type=int,default=2);args=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--field-probes',action='store_true');p.add_argument('--decode-diagnostics',action='store_true');p.add_argument('--balanced-output');p.add_argument('--balanced-result-sha256');p.add_argument('--balanced-bank');p.add_argument('--balanced-proof');p.add_argument('--balanced-proof-sha256');p.add_argument('--balanced-arm',choices=['frozen','targeted']);p.add_argument('--expected-v14-state');p.add_argument('--semantic-output');p.add_argument('--semantic-result-sha256');p.add_argument('--semantic-bank');p.add_argument('--semantic-proof');p.add_argument('--semantic-proof-sha256');p.add_argument('--semantic-arm',choices=['frozen','targeted']);p.add_argument('--expected-v13-state');p.add_argument('--curriculum-output');p.add_argument('--curriculum-result-sha256');p.add_argument('--curriculum-dataset');p.add_argument('--curriculum-proof');p.add_argument('--curriculum-proof-sha256');p.add_argument('--curriculum-arm',choices=['frozen','targeted']);p.add_argument('--factorial-output');p.add_argument('--factorial-result-sha256');p.add_argument('--heldout-dataset');p.add_argument('--split-proof');p.add_argument('--training-output');p.add_argument('--dataset');p.add_argument('--preflight-model');p.add_argument('--base-model');p.add_argument('--dtype',choices=['float32','bfloat16'],default='float32');p.add_argument('--tokenizer',required=True);p.add_argument('--arm',choices=['baseline','uniform','cdup','observed_uniform','observed_cdup','mixed_uniform','mixed_cdup'],required=True);p.add_argument('--port',type=int,default=0);p.add_argument('--max-new-tokens',type=int,default=128);p.add_argument('--threads',type=int,default=2);args=p.parse_args()
     need(0<=args.port<=65535 and 1<=args.max_new_tokens<=512 and 1<=args.threads<=64,'invalid serve options')
     need(not args.curriculum_output or args.factorial_output,'curriculum requires original factorial checkpoint')
     need(not args.semantic_output or args.curriculum_output,'semantic policy requires prior curriculum checkpoint')
@@ -115,6 +115,9 @@ def main():
         provenance['inference_threads']=torch.get_num_threads()
         provenance['torch_version']=torch.__version__
         provenance['transformers_version']=transformers.__version__
+    if args.field_probes:
+        need(args.semantic_output and args.semantic_arm=='targeted' and not args.balanced_output and args.decode_diagnostics,'field probes require exact semantic targeted eval policy')
+        provenance['field_probes']='conditional-first-divergence@1'
     if args.decode_diagnostics:provenance['decode_diagnostics']='dsh-hindsight-tuner/decode-diagnostic@1'
     provenance['path_policy']='fixture-explicit-dot-alias@1'
     provenance['decode_config_sha256']=hashlib.sha256(json.dumps(model.generation_config.to_dict(),sort_keys=True,separators=(',',':')).encode()).hexdigest()
@@ -128,7 +131,11 @@ def main():
             else:self.send_json(404,{'error':'not found'})
         def do_POST(self):
             try:
-                need(self.path in ('/chat/completions','/v1/chat/completions'),'unknown endpoint');n=int(self.headers.get('Content-Length','0'));need(0<n<=1024*1024,'request limit');req=strict_json(self.rfile.read(n).decode());need(req.get('temperature')==0,'greedy decode only')
+                need(self.path in ('/chat/completions','/v1/chat/completions') or (args.field_probes and self.path=='/field-probe'),'unknown endpoint');n=int(self.headers.get('Content-Length','0'));need(0<n<=1024*1024,'request limit');req=strict_json(self.rfile.read(n).decode())
+                if self.path=='/field-probe':
+                    from trajectory_field_probe import field_probe
+                    self.send_json(200,field_probe(model,tok,train_prefixes,req));return
+                need(req.get('temperature')==0,'greedy decode only')
                 ids=render_prefix(tok,req);need(hashlib.sha256(json.dumps(ids,separators=(',',':')).encode()).hexdigest() not in train_prefixes,'exact training prompt prefix overlap');need(len(ids)+args.max_new_tokens<=model.config.max_position_embeddings and max(ids)<model.config.vocab_size,'context/vocab limit; no truncation')
                 inp=torch.tensor([ids]);
                 with torch.inference_mode():out=model.generate(inp,attention_mask=torch.ones_like(inp),do_sample=False,max_new_tokens=args.max_new_tokens,eos_token_id=tok.eos_token_id,pad_token_id=tok.eos_token_id)

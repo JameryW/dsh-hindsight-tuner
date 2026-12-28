@@ -14,6 +14,7 @@ import {atomicJson,fileSha,openRow,syncDir} from './trajectory-row-journal.mjs'
 import {makeCampaign,validateCampaign,resultFieldAudit} from './trajectory-collect.mjs'
 import {makeRevenuePack,checkRevenueFixture} from './trajectory-revenue-pack.mjs'
 import {localEndpoint,scoreEpisode} from './trajectory-rollout.mjs'
+import {observedView} from './trajectory-field-assist.mjs'
 import {bindings,verifyIdentity} from './trajectory-factorial-rollout.mjs'
 const need=(x,m)=>{if(!x)throw Error(m)},load=p=>JSON.parse(readFileSync(p,'utf8')),here=dirname(fileURLToPath(import.meta.url)),model='factorial-heldout-policy'
 const SCHEMA='dsh-hindsight-tuner/decode-diagnostic@1'
@@ -53,7 +54,7 @@ export function readEpisode(p,c,spec){
   const dir=join(p,'diagnostics'),files=readdirSync(dir).sort();need(files.every((f,j)=>f===`step-${j+1}.json`)&&digest(files.map(f=>fileSha(join(dir,f))))===post.diagnosticsHash,'diagnostics sealed bytes mismatch')
   if(post.cli.code!==0||x.captureErrors.length||x.captures.length!==1||!cap?.ended||cap.header.schema!==EXECUTION_CAPTURE_SCHEMA||cap.header.sessionId!==r.sessionId||cap.header.hinted||cap.header.provider!=='openai'||!cap.decisions.length||cap.decisions.length>spec.maxSteps||(!r.passed&&r.failureSignature!=='check-exit-1'))return {...base,success:false,infrastructureFailure:true,reason:'runner-or-capture-failure'}
   need(files.length===cap.decisions.length,'missing diagnostic decision')
-  const ds=files.map((f,j)=>{const m=load(join(dir,f)),d=cap.decisions[j];need(d.request.model===model&&d.request.temperature===0&&m.step===d.step&&m.stateHash===d.stateHash&&m.actionHash===d.actionHash,'diagnostic decision join mismatch');return validateDiagnostic(m.diagnostic,d.action,m.usage,spec.decode)})
+  const ds=files.map((f,j)=>{const m=load(join(dir,f)),d=cap.decisions[j];need(d.request.model===model&&d.request.temperature===0&&m.step===d.step&&m.stateHash===d.stateHash&&m.actionHash===d.actionHash,'diagnostic decision join mismatch');if(spec.observationView!==undefined)need(digest(m.observation)===digest(observedView(d.request,x.context.registryHash,spec.observationView).receipt),'model observation view mismatch');else need(m.observation===undefined,'unexpected observation view');return validateDiagnostic(m.diagnostic,d.action,m.usage,spec.decode)})
   need(digest(readFileSync(join(x.workspace,'registry.json'),'utf8'))===x.context.registryHash&&checkRevenueFixture(x.workspace,x.context.registryHash)===r.passed,'sealed checker mismatch')
   return {...base,...scoreEpisode(r,cap,x.plan.tasks[base.taskId].config),first:ds[0],diagnostics:ds,fieldAudit:resultFieldAudit({train:[c]},x.tasks).rows[0],commitHash:x.commitHash}
 }
@@ -73,8 +74,8 @@ export async function episode({p,c,spec,endpoint}){
   const server=createServer(async(req,res)=>{try{
     need(req.method==='POST'&&['/v1/chat/completions','/chat/completions'].includes(req.url),'invalid proxy request');let raw='';for await(const b of req){raw+=b;need(raw.length<=1048576,'request size')}
     const q=JSON.parse(raw);need(q.model===model&&q.temperature===0&&n<spec.maxSteps,'policy protocol mismatch')
-    const resp=await fetch(localEndpoint(endpoint)+'/v1/chat/completions',{method:'POST',headers:{'content-type':'application/json'},body:raw,signal:AbortSignal.timeout(spec.requestTimeout)});need(resp.ok,'generation request failed');const body=await resp.json(),a=body.choices[0].message,action={role:'assistant',content:a.content??null,tool_calls:a.tool_calls??[]}
-    validateDiagnostic(body.trajectory_diagnostic,action,body.usage,spec.decode);const step=++n;atomicJson(join(diag,`step-${step}.json`),{step,stateHash:stateDigest('openai',q),actionHash:digest(action),usage:body.usage,diagnostic:body.trajectory_diagnostic})
+    const view=spec.observationView===undefined?null:observedView(q,context(p,c,spec).registryHash,spec.observationView);const resp=await fetch(localEndpoint(endpoint)+'/v1/chat/completions',{method:'POST',headers:{'content-type':'application/json'},body:view?JSON.stringify(view.request):raw,signal:AbortSignal.timeout(spec.requestTimeout)});need(resp.ok,'generation request failed');const body=await resp.json(),a=body.choices[0].message,action={role:'assistant',content:a.content??null,tool_calls:a.tool_calls??[]}
+    validateDiagnostic(body.trajectory_diagnostic,action,body.usage,spec.decode);const step=++n;atomicJson(join(diag,`step-${step}.json`),{step,stateHash:stateDigest('openai',q),actionHash:digest(action),usage:body.usage,diagnostic:body.trajectory_diagnostic,...(view?{observation:view.receipt}:{})})
     res.setHeader('content-type','application/json');res.end(JSON.stringify(body))
   }catch{res.statusCode=409;res.end('diagnostic proxy rejected request')}})
   try{await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok)})
