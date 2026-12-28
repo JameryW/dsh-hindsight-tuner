@@ -3373,3 +3373,120 @@ probe input `4027c46a340fb56d1965b0ffca76172c4beb6ce4c4fb09773fcc9ac903a598c6`,
 probe output `68f18112b6a00e9e52258c488da4a4e66bbce2069c9c3159e4bb769fae8111ab`,
 run file `5b754413f36a32d4217ad7e801c3417722eac13a029a23b53e44756b59529f84`,
 summary `2a93d175c78da48ed4daae8e47f98284aea6f8f1cc191698596a79c5a0b488d9`.
+
+### V17: one bounded verifier feedback event (runtime, not SFT)
+
+V16's arithmetic/cache-check view improved observed numeric correctness but
+did not solve evidence binding. V17 uses the same frozen V14 targeted model,
+the same arithmetic view in both arms, and one optional field-error event.
+The independent fixture checker, execution-receipt verifier, raw trace and
+strict score are unchanged. This is an evaluation-only protocol.
+
+```sh
+node eval/trajectory-feedback-rollout.mjs prepare NEW_PLAN_JSON V16_PLAN_JSON V16_PLAN_SHA256
+# Start the V14 targeted semantic policy with --decode-diagnostics,
+# --max-new-tokens 96, --threads 2 and the same complete pinned inputs.
+# No --field-probes or training update is required.
+node eval/trajectory-feedback-rollout.mjs evaluate NEW_OUT \
+  NEW_PLAN_JSON NEW_PLAN_SHA256 V14_SEMANTIC_RESULT_JSON V14_RESULT_SHA256 LOCAL_POLICY_ENDPOINT
+```
+
+- Seed 7271, six fresh net registry cases (five cache regimes with a
+  negative current change; one unpublished) crossed with two new
+  retry-aware prompt templates. Each prompt, initial state, decode budget
+  (96 greedy tokens), max steps (five), timeout, checkpoint and arithmetic
+  view are identical in both arms. No comparison of absolute rates across
+  V16 and V17 seeds. The twelve slots are paired, not independent.
+- **Arithmetic control:** existing arithmetic/cache-check view, no feedback
+  message. **Feedback treatment:** same view, plus at most a single
+  deterministic event appended to the first real, linked
+  `Wrote result.json` acknowledgment when the first candidate is invalid.
+  The event contains only a closed set of field names (or format/extra
+  fields), plus a generic request to revise using the already read
+  registry. Never give the correct value, selected decision, current or
+  stale version string, receipt identifier, or hidden state. The verifier
+  checks candidate fields only against the most recent exact byte-pinned
+  read; missing/unlinked/duplicate/invalid observations fail closed.
+- A correct first acknowledged write receives no feedback. No second
+  event is generated even if the first correction fails. The existing
+  event persists in the model-facing history as ordinary tool context.
+  The raw ack, the actual model actions, filesystem, and final checker
+  are not modified. The model must explicitly write its correction and
+  acknowledge it; no output repair, auto-finalization, or extra execution
+  privilege. Both arms have the same five-step limit.
+- Each observation view is sealed by raw and model-facing state hashes
+  and the optional feedback event identity. Replay reconstructs it from
+  the captured original request. The cohort requires matched initial
+  states; the pre-intervention request+action chain is audited, with
+  identical first candidates required for feedback-eligible matched pairs.
+  Distinguish exposure to feedback, corrected strict outcomes, control
+  successes within the eligible subset, and all-slot strict results.
+- Predeclared descriptive controls: all verified reads; valid cache
+  2/2; stale version/snapshot 4/4; stale numeric >=1; absent >=1;
+  unpublished defer 2/2; identical pre-feedback behavior; no strict
+  paired loss; positive strict gain. This small synthetic gate does not
+  grant production promotion.
+- The control receives no neutral retry text; this isolates the bundled
+  field-feedback intervention (including added tokens and retry instruction)
+  versus arithmetic alone, not the effect of field names independently
+  of generic retry. Cases that never produce an acknowledged write cannot
+  receive feedback. Report conditional correction separately from overall
+  success. No training export is made.
+
+Offline Node regression runs 24 actual scripted paired runner episodes
+(10 scripted corrections), covering immutable source observation, one
+event, no incorrect-value disclosure, linked receipt checks, invalidated
+new read, correct-first-write no event, paired pre-intervention equivalence,
+resume, identity and sealed tamper detection. Prior V16 and V12 regressions
+must remain green. No model is used by these CI tests.
+
+**Actual V17 paired result:** Qwen2.5-0.5B-Instruct BF16, exact V14
+targeted state `7b07be734003bbea8fbe483b566c66a7c9bfa6ece163183d491ba76e5ab64c39`,
+adapter `8f7b16075fd394d7c1d4b03d0428c95f7f70a358ba47b0b27af1285283f3586c`.
+24/24 completed, zero infrastructure failures, zero optimizer updates.
+All twelve paired pre-feedback chains matched. Both arms strict 6/12,
+six both pass, six both fail, zero gains/losses. Four eligible pairs
+received actual field feedback; **0/4 corrected strict**, arithmetic
+control also 0/4. Each of the four feedback episodes attempted four
+writes (first + three retries); actual captured write arguments were
+identical within each episode, and all 16 writes failed semantic
+verification. Both unpublished prompt variants repeated registry reads
+to the step limit in both arms, so no acknowledged write and no feedback.
+
+| Metric | Arithmetic | Feedback |
+|---|---:|---:|
+| Verified read | 12/12 | 12/12 |
+| Strict success | 6/12 | 6/12 |
+| Result object | 10/12 | 10/12 |
+| Decision | 8/12 | 8/12 |
+| Version | 9/10 | 9/10 |
+| Numeric | 10/10 | 10/10 |
+| Evidence | 7/12 | 7/12 |
+| Total model decisions | 40 | 48 |
+| Tool calls | 30 | 42 |
+| Write calls | 10 | 22 |
+| Generated tokens | 1,529 | 2,050 |
+| Model-facing prompt tokens (summed) | 33,038 | 42,453 |
+
+The feedback is a measurable negative result: +34.1% generated tokens,
++28.5% summed model-facing prompt tokens, +40% tool calls, zero strict
+gain. The four eligible cases are two valid-cache prompt variants
+(wrong decision and receipt), one stale-version prompt (wrong version),
+one stale-number prompt (wrong receipt). All final field counts
+unchanged. A single feedback event is not a hard limit on model retries;
+the five-step cap terminated these repeated writes. The local gate fails
+(valid reuse, stale version/snapshot combined, defer, strict gain).
+Do not promote. This seed/prompt cohort is different from V16;
+6/12 vs V16's 2/12 is not a causal comparison.
+
+Next investigate explicitly typed decisions and observed evidence
+handles, with a separate semantic-choice score and exact checked result
+materialization. Do not silently make a wrong receipt choice correct;
+reject invalid choices, bound repeated identical actions, and test valid
+reuse and unpublished deferral as positive controls.
+
+Pinned main base `828c857b162571ffeafc73543b50a38aa099a236`.
+Local raw artifact digests (not published): plan
+`a20c79cbaf384bfd7151e00ab9f495daabd3c327781007dd39378f0d523db448`,
+run file `0711c7660f61e257dbe9809af9b85f9de474b3b3dbfcbcd48696595b8439bb69`,
+summary `69b0162e23ba68abd33a273330c499acff6882e8f8ff6e186665aab6da9ad227`.
