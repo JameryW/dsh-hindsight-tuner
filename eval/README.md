@@ -3951,3 +3951,91 @@ run SHA256
 `ceba8e758398258b917047ebd46d49d736e2b3193d6d6ecfb2d68f436a58822f`;
 summary SHA256
 `3407b5213b1ffd8cf8670cbce3ec5e3136781778338f23376049f3afbf35aef1`.
+
+### V22: coordinated cross-service publication (experimental)
+
+V21's transactional outbox establishes atomic local commit/enqueue, but its
+receiver shares the authority's SQLite transaction domain. V22 adds an
+explicit **separate receiver SQLite file**, a loopback HTTP receiver process,
+and a source-side durable publication intent. The V20 read/commit validator
+and V21 actual runner gate remain the source of the result; the model does not
+supply a commit, fence token, or delivery receipt. Existing local V21 stores
+and default eval behavior are unchanged.
+
+**Protocol (one trusted authority, one trusted durable receiver):**
+
+1. Bootstrap both stores with the same namespace, epoch 1, source digest and
+   random epoch token. Source commit validates current read/session/purpose
+   and exact result as in V20; insertion into the *remote* outbox is atomic.
+2. A trusted publisher calls `prepareRemote(source)`. The source persists
+   exactly one next-epoch intent before sending anything. It blocks current
+   reads/commits/envelopes while pending. A repeat of the same intent returns
+   the same signed fence; a competing intent cannot overwrite it.
+3. POST that signed fence to the receiver. In one receiver-local transaction,
+   verify namespace, contiguous epoch, token and source digest, advance the
+   watermark, and clear the current pointer. Return a signed exact fence ACK
+   **after** commit. Identical retry returns an identical ACK; lower/gapped/
+   conflicting fences are rejected. A later signed delivery must match the
+   installed fence exactly.
+4. Source `finishRemote(ack)` validates the persisted intent and signed ACK
+   in one source-local transaction, advances the committed epoch, revokes
+   old outbox records, stores the fence ACK digest, and clears its current pointer. A lost reply or process
+   crash leaves a durable intent; use `resumeRemote()` and retry the same
+   fence. Direct `publish()` is rejected for remote stores. There is no
+   unsafe timeout-to-success or abort/rollback of an installed fence.
+5. A new source result may now be committed and signed as a delivery bound
+   to namespace, epoch, token, source hash, commit/read/session and result
+   hash. Receiver atomically records the unique effect and current pointer,
+   then returns a signed ACK. Duplicate deliveries return the same persisted
+   receipt; stale deliveries (including duplicate historical effects) are
+   rejected *before* idempotency lookup. Source accepts an ACK only for its
+   still-current exact binding and persists its digest, with idempotent ACK replay.
+
+This is not an attempt to use a remote preflight read as a CAS. The invariant
+under these cooperative APIs is: an observable receiver current record at
+its read point cannot have an epoch older than the **committed** source
+epoch. An already-issued old delivery can still be accepted before the
+receiver fences while the old epoch is committed; the source does not issue
+new permits during intent. After the fence and before source commit the
+receiver is empty. During a partition the new authority epoch may remain
+pending indefinitely; availability is sacrificed, not stale data tolerated
+as a new publication. Historical effects are not undone; consumer copies or
+already-completed external actions cannot be recalled. The guarantee does
+not extend to an old audit response read later by a client.
+
+The test-only HTTP worker accepts fault injection (drop before mutation,
+drop reply after durable mutation, or hold reply past a real deadline). It
+uses localhost, temporary directories and disposable shared HMAC keys, not
+production auth, TLS, network ACLs, key rotation, multi-receiver consensus,
+disk rollback/recovery from backup or Byzantine protection. No claims about
+remote exactly-once *arbitrary* side effects or durable retry budget: V22
+validates explicit retry/reconciliation, not V21's local retry counter for
+this new transport. Neither the old nor new path calls a model for
+publication. Production integration, availability and latency are unmeasured.
+
+**Reproduce (Node 22.13+ or 24 with node:sqlite):**
+
+```sh
+node eval/trajectory-remote-probe.mjs prepare NEW_PLAN
+node eval/trajectory-remote-probe.mjs evaluate NEW_RESULT NEW_PLAN NEW_PLAN_SHA256
+node test/trajectory-remote-publication.mjs
+# Optional: save only content-free audit files in a fresh directory.
+node test/trajectory-remote-publication.mjs --audit NEW_AUDIT_DIR
+```
+
+The test runs 22 real coordinated HTTP/subprocess fault schedules plus
+three matched weak/strong comparator arms and eight actual runner gate
+episodes with a **scripted policy**. It checks dropped/held replies, persistent
+partition (no new source epoch), hard receiver/source deaths, independent
+database state after restart, concurrent source intents and concurrent
+duplicate deliveries, authenticated ACK/envelope binding, same-number and ABA
+epoch changes, stale read and atomic enqueue failure. The weak arms commit an
+actual V20 update without a coordination fence: idempotency-only still
+exposes the old epoch before and after invalidation; async watermark exposes
+it before the delayed fence; coordinated publication exposes neither stale
+committed result. Counts (2/1/0 stale observation points) describe these
+controlled schedules, not population probabilities. Independent fixture
+verification checks semantic/evidence binding on all current records; the
+eight runner episodes retain sealed raw captures and classify enqueue,
+delivery and revocation separately. No model inference, training or held-out
+model efficacy is measured by these scripted tests.
