@@ -15,3 +15,7 @@ export const groupFence=b=>exact(b,['namespace','epoch','token','sourceHash','me
 export const groupBinding=b=>exact(b,['namespace','epoch','token','sourceHash','membersHash','member','commitId','readId','session','resultHash'])&&groupFence({namespace:b.namespace,epoch:b.epoch,token:b.token,sourceHash:b.sourceHash,membersHash:b.membersHash,member:b.member,action:'keep'})&&str(b.commitId)&&str(b.readId)&&str(b.session)&&hash(b.resultHash)
 export const binding=b=>{const {result,...rest}=b;return rest}
 export const groupDelivery=b=>exact(b,['namespace','epoch','token','sourceHash','membersHash','member','commitId','readId','session','resultHash','result'])&&groupBinding(binding(b))&&digest(b.result)===b.resultHash
+
+// V28 proof is scoped to a single fresh trusted-reader challenge.
+export const groupReadChallenge=b=>exact(b,['member','nonce'])&&identity(b.member)&&str(b.nonce)
+export const groupReadProof=b=>exact(b,['nonce','delivery'])&&str(b.nonce)&&groupDelivery(b.delivery)

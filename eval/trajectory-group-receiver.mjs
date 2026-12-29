@@ -4,7 +4,7 @@
 import {DatabaseSync} from 'node:sqlite'
 import {digest} from './trajectory.mjs'
 import {sign,verify,str,need,exact} from './trajectory-remote-wire.mjs'
-import {identity,keyHash,groupFence,groupDelivery,groupBinding,binding} from './trajectory-group-wire.mjs'
+import {identity,keyHash,groupFence,groupDelivery,groupBinding,binding,groupReadChallenge} from './trajectory-group-wire.mjs'
 import {MAX_REMOTE_ATTEMPTS} from './trajectory-remote-dispatch-state.mjs'
 export function initializeGroupReceiver(path,{namespace,member,key,managed=false}){
  need(str(namespace)&&identity(member),'invalid receiver identity')
@@ -78,9 +78,22 @@ export function openGroupReceiver(path,key){
    })
  }
  const lookup=msg=>lookupOrSeal(msg,false),seal=msg=>lookupOrSeal(msg,true)
+ // Read-only observation, not a delivery ACK or freshness guarantee.
+ function readCurrent(challenge){
+   if(!groupReadChallenge(challenge))return reject('invalid-read-challenge')
+   return tx(()=>{
+     const s=state();if(s.member!==challenge.member)return reject('wrong-member')
+     if(s.phase!=='serving'||!s.current_commit)return {status:'unavailable',reason:'no-receiver-current'}
+     const row=db.prepare('SELECT * FROM effects WHERE commit_id=?').get(s.current_commit)
+     if(!row)return reject('missing-effect')
+     const delivery=JSON.parse(row.body),ack=JSON.parse(row.ack)
+     if(!groupDelivery(delivery)||!matches(s,delivery)||row.epoch!==s.epoch||row.envelope_hash!==digest(delivery)||!verify(key,ack,'group-delivery-ack')||digest(ack.body)!==digest(binding(delivery))||sealFor(s.epoch))return reject('corrupt-effect')
+     return {status:'observed',proof:sign(key,'group-read-proof',{nonce:challenge.nonce,delivery})}
+   })
+ }
  function audit(){return tx(()=>{
    const s=state(),row=s.phase==='serving'&&s.current_commit?db.prepare('SELECT body FROM effects WHERE commit_id=?').get(s.current_commit):null
    return {member:s.member,epoch:s.epoch,phase:s.phase,current:row?JSON.parse(row.body):null,effects:db.prepare('SELECT count(*) AS n FROM effects').get().n,duplicateEffects:db.prepare('SELECT count(*) AS n FROM (SELECT epoch FROM effects GROUP BY epoch HAVING count(*)>1)').get().n,...(managed?{seals:db.prepare('SELECT count(*) AS n FROM group_seals').get().n}:{})}
  })}
- return {fence,deliver,dispatch,lookup,seal,audit,close:()=>db.close()}
+ return {fence,deliver,dispatch,lookup,seal,readCurrent,audit,close:()=>db.close()}
 }
