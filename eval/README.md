@@ -4226,3 +4226,96 @@ efficacy. No actual model inference/training, cross-host consensus,
 untrusted/Byzantine members, production transport authentication,
 rollback-resistant durable storage, external effects, availability or
 performance guarantee is demonstrated.
+
+### V25: independent managed destination dispatch
+
+V25 adds an exclusive **fresh opt-in** managed group store on V24. It
+preserves the existing single-receiver V22/V23 and unmanaged V24 APIs
+and stores; no in-place migration is performed.
+
+```js
+initializeAuthority(path, source, {
+  group: {namespace, token, members, keys,
+          dispatch: {clock: 'wall', leaseMs: 10000}}
+})
+const authority = openAuthority(path, {groupKeys: keys})
+// Each independent receiver:
+initializeGroupReceiver(receiverPath, {namespace, member, key, managed: true})
+```
+
+The existing group commit inserts an outbox and a managed queue row for
+each active incarnation atomically with the canonical result. Queue and
+attempt identities are scoped by `(commitId, member)`. The source
+maintains a persisted manual/wall clock highwater, one random lease per
+destination, owner, kind, ordinal, expiry, next eligible time and
+outcome. A lease at member A cannot settle or block a lease at member B.
+Expiry, owner checks, durable retry backoff (100/200/400/800 ms capped)
+and epoch revocation use the source's existing `BEGIN IMMEDIATE`
+transaction; no network in transactions. Pending group publication
+blocks new claims and settlement; successful publication revokes old
+destination leases atomically. A retired identity cannot acquire new
+permits and a new generation starts with fresh independent counters.
+
+Each destination allows three durable **delivery claims**, not three
+packets and not a group-wide budget. Claims are charged on issue,
+including crash-before-send or lookup-only attempts. The dispatcher
+first looks up the authenticated exact stored receipt on retry; a
+read-only absence is not proof of no in-flight effect. After the cap
+only effect-free reconciliation claims remain. In the receiver's local
+transaction a seal request either returns the already persisted exact
+delivery receipt or durably installs an epoch/commit/member-bound
+no-effect seal. A concurrent old delivery either wins before the seal
+or is rejected after it. A seal ACK only settles through a current
+live reconcile lease and exact member key/binding; a lost seal reply
+is replayable after restart. An unreachable receiver remains pending
+even after all delivery claims are charged. Reconciliation may repeat
+across bounded driver invocations without authorizing another effect.
+The source keeps receipt digests and immutable attempt outcomes.
+The receiver checks its installed fence and incarnation before replay;
+retirement and advancing epochs do not erase historical effects/seals.
+A seal is not a retirement fence ACK: membership changes still require
+all old/new member fence receipts, including an exhausted member.
+
+Managed source refuses V24 direct groupEnvelope/ackGroupDelivery and
+managed receivers refuse V24 legacy direct delivery; unmanaged
+receivers refuse managed dispatch/lookup/seal. `groupStatus()`
+distinguishes empty/fencing/pending, partial (at least one terminal
+destination while another is pending), delivered, exhausted (all
+sealed), and mixed-terminal (delivered plus proven exhausted, no
+pending). A partial aggregate need not mean an effect is visible and
+a mixed-terminal group is not fully delivered. Current results are
+independently visible, never group-atomic.
+
+`dispatchGroupOnce(authority, {member,url,owner,key,...})` performs
+one destination-scoped claim/lookup/delivery-or-seal/settlement.
+`runGroupDispatch(authority, targets, {maxSteps,maxWaitMs})` runs at
+most 32 independent bounded wall-clock destination loops concurrently,
+with each independently waiting only its own nextAt. Individual
+requests have finite deadlines; maxWaitMs bounds backoff waiting, not
+an absolute deadline for in-flight HTTP. A failed member does not
+cancel healthy member loops. The aggregate return still waits for all
+loops to return. This is not an always-on production daemon or a
+guarantee of liveness if the source or receiver is down.
+
+```sh
+node test/trajectory-group-dispatch.mjs --audit NEW_AUDIT_DIR
+```
+
+29 real independent-process/HTTP schedules (seven hard process
+deaths) exercise competing destination leases, held/crashed
+dispatchers while healthy destinations finish, persistent minority
+partition, actual HTTP deadlines and lost replies, receiver and
+source restart, atomic enqueue/claim aborts, late-packet/absence/seal
+races, exact expiry and wrong member receipts, terminal mixed/all
+sealed states, fenced lease revocation, and retirement/generation
+ABA including a historical seal. Same-epoch seal vs delivery race
+admits either serial outcome. Eight actual scripted gate enqueues
+produce 24 destinations, 11 delivered, one receiver-sealed exhausted,
+12 revoked, four partial episodes and two recovered network faults;
+sealed raw runner rows remain unchanged. This is a finite cooperative
+loopback fixture, no actual model inference/training, external
+exactly-once, production authentication, consensus, backup rollback
+protection, population rate, throughput or HA guarantee. V24
+all-member fencing still sacrifices update availability under a
+receiver partition; V25 isolates delivery progress, not publication
+progress.

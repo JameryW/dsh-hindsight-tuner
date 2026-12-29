@@ -1,17 +1,18 @@
 /** V24: one trusted source, immutable membership intent, per-member fences
  * and outbox. All source mutation is inside the existing CAS transaction.
- * No network calls inside transactions. No V23 scheduler generalization. */
+ * No network calls inside transactions. V25 adds opt-in managed dispatch. */
 import {randomUUID} from 'node:crypto'
 import {digest} from './trajectory.mjs'
 import {resolveRevenue} from './trajectory-execution-gate.mjs'
 import {sign,verify,need,str} from './trajectory-remote-wire.mjs'
 import {members,memberName,generation,membershipHash,keyHash,groupFence,groupBinding,binding} from './trajectory-group-wire.mjs'
+import {createGroupDispatch} from './trajectory-group-dispatch-state.mjs'
 export const groupSchema=`
 CREATE TABLE group_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1),namespace TEXT NOT NULL,token TEXT NOT NULL,members_hash TEXT NOT NULL);
 CREATE TABLE group_members(member TEXT PRIMARY KEY,key_hash TEXT NOT NULL UNIQUE,status TEXT NOT NULL CHECK(status IN ('active','retired')));
 CREATE TABLE group_intent(singleton INTEGER PRIMARY KEY CHECK(singleton=1),epoch INTEGER NOT NULL,token TEXT NOT NULL,source_hash TEXT NOT NULL,source TEXT NOT NULL,members TEXT NOT NULL,members_hash TEXT NOT NULL);
 CREATE TABLE group_requirements(epoch INTEGER NOT NULL,member TEXT NOT NULL,key_hash TEXT NOT NULL,body TEXT NOT NULL,ack_hash TEXT,PRIMARY KEY(epoch,member));
-CREATE TABLE group_outbox(commit_id TEXT NOT NULL REFERENCES commits(id),member TEXT NOT NULL REFERENCES group_members(member),epoch INTEGER NOT NULL,status TEXT NOT NULL CHECK(status IN ('pending','delivered','revoked')),ack_hash TEXT,PRIMARY KEY(commit_id,member));
+CREATE TABLE group_outbox(commit_id TEXT NOT NULL REFERENCES commits(id),member TEXT NOT NULL REFERENCES group_members(member),epoch INTEGER NOT NULL,status TEXT NOT NULL CHECK(status IN ('pending','delivered','revoked','exhausted')),ack_hash TEXT,PRIMARY KEY(commit_id,member));
 CREATE TRIGGER group_enqueue AFTER UPDATE OF current_commit ON authority
 WHEN NEW.current_commit IS NOT NULL AND NEW.current_commit IS NOT OLD.current_commit
 BEGIN
@@ -35,7 +36,7 @@ export function initializeGroup(db,config){
  db.prepare('INSERT INTO group_state VALUES(1,?,?,?)').run(config.namespace,config.token,membershipHash(xs))
  for(let i=0;i<xs.length;i++)db.prepare("INSERT INTO group_members VALUES(?,?,'active')").run(xs[i],hashes[i])
 }
-export function createGroup({db,transaction,state,current,enabled,keys}){
+export function createGroup({db,transaction,state,current,enabled,keys,managed=false}){
  const required=()=>need(enabled,'group authority not initialized')
  const gs=()=>db.prepare('SELECT * FROM group_state').get()
  const intent=()=>db.prepare('SELECT * FROM group_intent').get()
@@ -117,10 +118,10 @@ export function createGroup({db,transaction,state,current,enabled,keys}){
    return {key:lookupKey(keys,id,r.key_hash),body:{...base(state(),gs()),member:id,commitId:c.commitId,readId:r.read_id,session:r.session,resultHash:r.result_hash,result:c.result}}
  }
  function groupEnvelope(id){
-   required();return transaction(()=>{const r=bodyFor(id);return r?sign(r.key,'group-delivery',r.body):null})
+   required();need(!managed,'managed group requires lease');return transaction(()=>{const r=bodyFor(id);return r?sign(r.key,'group-delivery',r.body):null})
  }
  function ackGroupDelivery(ack){
-   required();return transaction(()=>{
+   required();need(!managed,'managed group requires lease settlement');return transaction(()=>{
      const b=ack?.body;if(!groupBinding(b))return rejected('invalid-member-delivery-ack')
      const r=bodyFor(b.member)
      if(!r||!verify(r.key,ack,'group-delivery-ack')||digest(b)!==digest(binding(r.body)))return rejected('wrong-member-delivery-ack')
@@ -142,10 +143,11 @@ export function createGroup({db,transaction,state,current,enabled,keys}){
  function groupStatus(){
    required();return transaction(()=>{
      const a=state(),p=intent(),rows=db.prepare('SELECT epoch,member,status,ack_hash AS ackHash FROM group_outbox ORDER BY epoch,member').all()
-     const now=rows.filter(r=>r.epoch===a.epoch),delivered=now.filter(r=>r.status==='delivered').length
+     const now=rows.filter(r=>r.epoch===a.epoch),delivered=now.filter(r=>r.status==='delivered').length,exhausted=now.filter(r=>r.status==='exhausted').length
      return {epoch:a.epoch,members:active(),pending:p?{epoch:p.epoch,required:reqs(p.epoch).length,acked:reqs(p.epoch).filter(r=>r.ack_hash).length}:null,
-       aggregate:p?'fencing':!now.length?'empty':delivered===now.length?'delivered':delivered?'partial':'pending',outbox:rows}
+       aggregate:p?'fencing':!now.length?'empty':delivered===now.length?'delivered':exhausted===now.length?'exhausted':delivered+exhausted===now.length?'mixed-terminal':delivered+exhausted?'partial':'pending',outbox:rows}
    })
  }
- return {bootstrapGroup,prepareGroup,resumeGroup,ackGroupFence,finishGroup,groupEnvelope,ackGroupDelivery,groupStatus,inspectGroup}
+ const dispatch=createGroupDispatch({db,transaction,current,bodyFor,enabled:managed})
+ return {...dispatch,bootstrapGroup,prepareGroup,resumeGroup,ackGroupFence,finishGroup,groupEnvelope,ackGroupDelivery,groupStatus,inspectGroup}
 }
