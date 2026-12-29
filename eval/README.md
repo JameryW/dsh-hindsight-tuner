@@ -4463,3 +4463,69 @@ scripted gate episodes exercise the same dispatch and epoch fencing.
 These are harness tests, not actual model inference/training or model
 quality results. No claim of production authentication, consensus,
 rollback-resistant durability, cross-host HA or end-to-end deadline.
+
+### V28: Verified observation of a group's current receiver result
+
+V27 makes initial publication activation durable but the receiver's local
+`audit().current` is not an authority read. During a pending publication the
+source intentionally returns no current commit, while a receiver not yet
+fenced may still serve its previously committed effect. Direct audit is
+therefore not suitable for asserting authority-current output.
+
+Add `readVerifiedGroup(authority, {member, url, timeout})` as an **opt-in,
+trusted-reader** path in the experimental group harness:
+
+1. Generate a fresh random challenge (member incarnation and nonce).
+2. The receiver reads its serving effect in one SQLite transaction. Check
+   fence, commit, full result digest, stored envelope and delivery ACK;
+   reject fresh/prepared/retired/sealed state. Sign the exact observed
+   delivery plus nonce with the receiver's existing fixture key.
+3. The trusted authority validates that proof in **one subsequent
+   transaction**: expected nonce, member incarnation, signature, activated
+   bootstrap, no publication intent, exact current commit/read/session,
+   namespace, epoch, token, source/membership/result hashes and destination
+   state. Equal result values in a different epoch are not interchangeable.
+4. Only return `status:verified`, `scope:authority-observation`, the exact
+   binding/result and proof hash after validating the authority response.
+   Every blocked result contains only status/reason, never a current value.
+   Receiver or source unavailability is fail-closed; caller can start a new
+   read with a fresh nonce after recovery.
+
+The successful observation is current at the authority validation
+transaction, not a lease or promise of freshness at the time the caller
+receives or subsequently uses it. A publication can occur after that
+transaction; the test explicitly demonstrates this limit. The receiver
+may have installed a valid effect before delivery ACK reaches the source:
+read validation can succeed in that case but does **not** settle the outbox,
+consume dispatch claims, repair data, or substitute for a fence. Pending
+publication blocks reads rather than allowing a stale fallback. Existing
+audit and historical inspection are unchanged and not verified reads.
+
+Trust and availability: the orchestration caller generates nonces and
+does not cache/reuse proofs. The authority adapter is trusted (the fixture
+uses an independent subprocess RPC); the receiver HTTP timeout does not
+bound authority RPC or total wall time. Direct validation of a caller-supplied
+repeated nonce is not a replay-resistant public API. Shared HMAC keys are
+cooperative fixture authentication, not asymmetric signatures, Byzantine
+fault tolerance or production identity/key management. No database schema
+change, permissions system, clock synchronization, HA, rollback/restore
+protection or universal availability guarantee. Unanimous fencing remains
+unchanged. The verified path can also read valid legacy group publications;
+only the new runner's verified-read option requires managed bootstrap.
+
+```sh
+node test/trajectory-group-reader.mjs
+node test/trajectory-group-reader.mjs --audit /tmp/verified-reader-audit
+```
+
+The fixed probe covers 24 actual process/HTTP schedules, including 4 hard
+process deaths, nonce replay, wrong signed binding/MAC/member, generation
+retirement, lost delivery ACK vs no effect, before/after HTTP loss, sealed
+destination, pending/advanced authority after observation, equal-value
+new epoch and a post-validation publication. Two direct-audit controls
+expose old effects while the source has no publishable current (not two
+violations of V27's committed-epoch invariant). The actual scripted Gate
+runner additionally verifies pre-dispatch, pending-publication and final
+reads for its 8 enqueues / 24 destinations without modifying sealed
+captures or changing delivery/dispatch outcomes. No model training,
+inference or capability gain is measured.

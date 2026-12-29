@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto'
 import {digest} from './trajectory.mjs'
 import {resolveRevenue} from './trajectory-execution-gate.mjs'
 import {sign,verify,need,str} from './trajectory-remote-wire.mjs'
-import {members,memberName,generation,membershipHash,keyHash,groupFence,groupBinding,binding} from './trajectory-group-wire.mjs'
+import {members,memberName,generation,membershipHash,keyHash,groupFence,groupBinding,binding,groupReadChallenge,groupReadProof} from './trajectory-group-wire.mjs'
 import {createGroupDispatch} from './trajectory-group-dispatch-state.mjs'
 import {createFenceDispatch,intentBinding,sameIntent} from './trajectory-group-fence-state.mjs'
 export const groupSchema=`
@@ -159,6 +159,22 @@ export function createGroup({db,transaction,state,current,enabled,keys,managed=f
    if(!r)return null
    return {key:lookupKey(keys,id,r.key_hash),body:{...base(state(),gs()),member:id,commitId:c.commitId,readId:r.read_id,session:r.session,resultHash:r.result_hash,result:c.result}}
  }
+ // Validation linearizes at this authority transaction, after the remote
+ // observation. It neither repairs an outbox nor promises future freshness.
+ function validateGroupRead(challenge,proof){
+   required();return transaction(()=>{
+     if(!groupReadChallenge(challenge)||!groupReadProof(proof?.body)||proof.body.nonce!==challenge.nonce||proof.body.delivery.member!==challenge.member)return rejected('invalid-read-proof')
+     const member=all().find(r=>r.member===challenge.member&&r.status==='active')
+     if(!member)return rejected('inactive-member')
+     if(!verify(lookupKey(keys,member.member,member.key_hash),proof,'group-read-proof'))return rejected('invalid-read-signature')
+     if(bootPending()||intent())return rejected('publication-pending')
+     const r=bodyFor(member.member)
+     if(!r||digest(r.body)!==digest(proof.body.delivery))return rejected('not-authority-current')
+     const out=db.prepare('SELECT status FROM group_outbox WHERE commit_id=? AND member=?').get(r.body.commitId,member.member)
+     if(!out||!['pending','delivered'].includes(out.status))return rejected('destination-not-current')
+     return {status:'verified',scope:'authority-observation',nonce:challenge.nonce,binding:binding(r.body),result:r.body.result,proofHash:digest(proof)}
+   })
+ }
  function groupEnvelope(id){
    required();need(!managed,'managed group requires lease');return transaction(()=>{const r=bodyFor(id);return r?sign(r.key,'group-delivery',r.body):null})
  }
@@ -192,5 +208,5 @@ export function createGroup({db,transaction,state,current,enabled,keys,managed=f
  }
  const fences=createFenceDispatch({db,transaction,intent,reqs,signed,keyFor:r=>lookupKey(keys,r.member,r.key_hash),enabled:managedFence})
  const dispatch=createGroupDispatch({db,transaction,current,bodyFor,enabled:managed})
- return {...fences,...dispatch,bootstrapGroup,prepareGroup,resumeGroup,ackGroupFence,finishGroup,groupEnvelope,ackGroupDelivery,groupStatus,inspectGroup}
+ return {...fences,...dispatch,bootstrapGroup,prepareGroup,resumeGroup,ackGroupFence,finishGroup,groupEnvelope,ackGroupDelivery,groupStatus,inspectGroup,validateGroupRead}
 }

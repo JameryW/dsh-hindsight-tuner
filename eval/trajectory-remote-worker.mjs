@@ -13,7 +13,7 @@ if(role==='receiver'||role==='group-receiver'){
  const server=createServer(async(req,res)=>{
    try{
      if(req.method==='GET'&&req.url==='/audit'){res.end(JSON.stringify(receiver.audit()));return}
-     if(req.method!=='POST'||!['/fence','/deliver','/dispatch','/lookup','/seal'].includes(req.url)){res.writeHead(404).end();return}
+     if(req.method!=='POST'||!['/fence','/deliver','/dispatch','/lookup','/seal','/readCurrent'].includes(req.url)){res.writeHead(404).end();return}
      let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>32768){res.writeHead(413).end();return}}
      const fault=req.headers['x-test-fault']
      if(typeof receiver[req.url.slice(1)]!=='function'){res.writeHead(404).end();return}
@@ -55,7 +55,7 @@ if(role==='receiver'||role==='group-receiver'){
      if(role==='group-dispatcher'&&m.op==='dispatchFenceLoop'){
        const value=await runFenceDispatch(authority,...m.args);process.send({id:m.id,value});return
      }
-     if(role.startsWith('group-'))allowed.push('bootstrapGroup','prepareGroup','resumeGroup','ackGroupFence','finishGroup','groupEnvelope','ackGroupDelivery','groupStatus','inspectGroup','claimGroup','failGroup','settleGroup','groupDispatchClock','advanceGroupClock','groupDispatchStatus','claimFence','failFence','settleFence','fenceClock','advanceFenceClock','fenceStatus')
+     if(role.startsWith('group-'))allowed.push('bootstrapGroup','prepareGroup','resumeGroup','ackGroupFence','finishGroup','groupEnvelope','ackGroupDelivery','groupStatus','inspectGroup','claimGroup','failGroup','settleGroup','groupDispatchClock','advanceGroupClock','groupDispatchStatus','claimFence','failFence','settleFence','fenceClock','advanceFenceClock','fenceStatus','validateGroupRead')
      if(!allowed.includes(m.op))throw Error('unsupported operation')
      process.send({id:m.id,value:authority[m.op](...m.args)})
    }catch(e){process.send({id:m.id,error:e.message})}
