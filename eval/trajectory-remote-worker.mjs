@@ -3,13 +3,14 @@
 import {createServer} from 'node:http'
 import {openRemoteReceiver} from './trajectory-remote-receiver.mjs'
 import {openAuthority} from './trajectory-publication-cas.mjs'
+import {dispatchRemoteOnce,runRemoteDispatch} from './trajectory-remote-dispatcher.mjs'
 const [role,path,key]=process.argv.slice(2)
 if(role==='receiver'){
  const receiver=openRemoteReceiver(path,key)
  const server=createServer(async(req,res)=>{
    try{
      if(req.method==='GET'&&req.url==='/audit'){res.end(JSON.stringify(receiver.audit()));return}
-     if(req.method!=='POST'||!['/fence','/deliver'].includes(req.url)){res.writeHead(404).end();return}
+     if(req.method!=='POST'||!['/fence','/deliver','/dispatch','/lookup','/seal'].includes(req.url)){res.writeHead(404).end();return}
      let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>32768){res.writeHead(413).end();return}}
      const fault=req.headers['x-test-fault']
      if(fault==='drop-before'){req.socket.destroy();return}
@@ -22,12 +23,20 @@ if(role==='receiver'){
  })
  server.listen(0,'127.0.0.1',()=>process.send({ready:true,pid:process.pid,url:'http://127.0.0.1:'+server.address().port}))
  process.on('message',m=>{if(m.op==='close'){server.closeAllConnections?.();server.close(()=>{receiver.close();process.exit(0)})}})
-}else if(role==='authority'){
+}else if(role==='authority'||role==='dispatcher'){
  const authority=openAuthority(path,{remoteKey:key})
  process.on('message',async m=>{
    try{
      if(m.op==='close'){authority.close();process.exit(0)}
-     const allowed=['read','publish','commit','current','archive','prepareRemote','resumeRemote','finishRemote','remoteEnvelope','ackRemote','inspectRemote','remoteStatus']
+     const allowed=['read','publish','commit','current','archive','prepareRemote','resumeRemote','finishRemote','remoteEnvelope','ackRemote','inspectRemote','remoteStatus','claimRemote','failRemote','settleRemote','dispatchStatus','dispatchClock','advanceDispatchClock']
+     if(role==='dispatcher'&&m.op==='dispatchLoop'){
+       const [opts,bounds]=m.args;const value=await runRemoteDispatch(authority,{...opts,key},bounds);process.send({id:m.id,value});return
+     }
+     if(role==='dispatcher'&&m.op==='dispatchOnce'){
+       const opts=m.args[0],hold=async(stage)=>{if(opts.holdAt===stage){process.send({held:stage});await new Promise(()=>{})}}
+       const value=await dispatchRemoteOnce(authority,{...opts,key,onClaim:()=>hold('claimed'),onReceipt:()=>hold('receipt')})
+       process.send({id:m.id,value});return
+     }
      if(!allowed.includes(m.op))throw Error('unsupported operation')
      process.send({id:m.id,value:authority[m.op](...m.args)})
    }catch(e){process.send({id:m.id,error:e.message})}

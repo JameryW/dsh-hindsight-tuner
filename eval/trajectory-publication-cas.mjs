@@ -6,6 +6,7 @@ import {randomUUID} from 'node:crypto'
 import {digest} from './trajectory.mjs'
 import {resolveRevenue} from './trajectory-execution-gate.mjs'
 import {sign,verify,fenceBody,receiptBody} from './trajectory-remote-wire.mjs'
+import {dispatchSchema,createRemoteDispatch,REMOTE_LEASE_MS,validLeaseMs} from './trajectory-remote-dispatch-state.mjs'
 const need=(x,m)=>{if(!x)throw Error(m)},obj=x=>x!==null&&typeof x==='object'&&!Array.isArray(x)
 const exact=(x,keys)=>obj(x)&&Object.keys(x).sort().join(',')===keys.slice().sort().join(',')
 const str=x=>typeof x==='string'&&x.length>0&&x.length<=128
@@ -42,7 +43,7 @@ const remoteSchema=`
 CREATE TABLE remote_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1), namespace TEXT NOT NULL, token TEXT NOT NULL);
 CREATE TABLE remote_intent(singleton INTEGER PRIMARY KEY CHECK(singleton=1), epoch INTEGER NOT NULL, token TEXT NOT NULL, source_hash TEXT NOT NULL, source TEXT NOT NULL);
 CREATE TABLE remote_fences(epoch INTEGER PRIMARY KEY REFERENCES snapshots(epoch), token TEXT NOT NULL, source_hash TEXT NOT NULL, ack_hash TEXT NOT NULL);
-CREATE TABLE remote_outbox(commit_id TEXT PRIMARY KEY REFERENCES commits(id), epoch INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','delivered','revoked')), ack_hash TEXT);
+CREATE TABLE remote_outbox(commit_id TEXT PRIMARY KEY REFERENCES commits(id), epoch INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','delivered','revoked','exhausted')), ack_hash TEXT);
 CREATE TRIGGER remote_enqueue AFTER UPDATE OF current_commit ON authority
 WHEN NEW.current_commit IS NOT NULL AND NEW.current_commit IS NOT OLD.current_commit
 BEGIN
@@ -54,16 +55,17 @@ BEGIN
 END;
 `
 export function initializeAuthority(path,source,{enableOutbox=false,remote=null}={}){
- need(!remote||(!enableOutbox&&str(remote.namespace)&&str(remote.token)),'invalid remote scope')
+ need(!remote||(!enableOutbox&&str(remote.namespace)&&str(remote.token)&&(!remote.dispatch||(['manual','wall'].includes(remote.dispatch.clock)&&validLeaseMs(remote.dispatch.leaseMs??REMOTE_LEASE_MS)))),'invalid remote scope')
  resolveRevenue(source)
  const db=new DatabaseSync(path)
- try{db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;');db.exec(schema);if(enableOutbox)db.exec(outboxSchema);if(remote)db.exec(remoteSchema);db.exec('BEGIN IMMEDIATE');if(remote)db.prepare('INSERT INTO remote_state VALUES(1,?,?)').run(remote.namespace,remote.token);db.prepare('INSERT INTO snapshots VALUES (1,?,?)').run(digest(source),JSON.stringify(source));db.exec('INSERT INTO authority VALUES (1,1,NULL); COMMIT')}finally{db.close()}
+ try{db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;');db.exec(schema);if(enableOutbox)db.exec(outboxSchema);if(remote)db.exec(remoteSchema);if(remote?.dispatch)db.exec(dispatchSchema);db.exec('BEGIN IMMEDIATE');if(remote?.dispatch)db.prepare('INSERT INTO remote_dispatch_clock VALUES(1,?,?,?)').run(remote.dispatch.clock,remote.dispatch.clock==='manual'?0:Date.now(),remote.dispatch.leaseMs??REMOTE_LEASE_MS);if(remote)db.prepare('INSERT INTO remote_state VALUES(1,?,?)').run(remote.namespace,remote.token);db.prepare('INSERT INTO snapshots VALUES (1,?,?)').run(digest(source),JSON.stringify(source));db.exec('INSERT INTO authority VALUES (1,1,NULL); COMMIT')}finally{db.close()}
 }
 export function openAuthority(path,{remoteKey=null}={}){
  const db=new DatabaseSync(path);db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;')
  const transaction=fn=>{db.exec('BEGIN IMMEDIATE');try{const v=fn();db.exec('COMMIT');return v}catch(e){db.exec('ROLLBACK');throw e}}
  const state=()=>db.prepare('SELECT a.epoch,a.current_commit,s.source_hash,s.source FROM authority a JOIN snapshots s ON s.epoch=a.epoch WHERE a.singleton=1').get()
  const remoteEnabled=!!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='remote_state'").get()
+ const managedDispatch=!!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='remote_dispatch_clock'").get()
  const remoteState=()=>remoteEnabled?db.prepare('SELECT * FROM remote_state').get():null
  const pending=()=>remoteEnabled?db.prepare('SELECT * FROM remote_intent').get():null
  const readRow=id=>db.prepare('SELECT r.*,s.source FROM reads r JOIN snapshots s ON s.epoch=r.epoch WHERE r.id=?').get(id)
@@ -156,7 +158,7 @@ export function openAuthority(path,{remoteKey=null}={}){
    })
  }
  function remoteEnvelope(){
-   remoteRequired()
+   remoteRequired();need(!managedDispatch,'managed dispatch requires lease')
    return transaction(()=>{
      const c=current();if(!c)return null
      const a=state(),r=remoteState(),row=db.prepare('SELECT * FROM commits WHERE id=?').get(c.commitId)
@@ -164,7 +166,7 @@ export function openAuthority(path,{remoteKey=null}={}){
    })
  }
  function ackRemote(ack){
-   remoteRequired()
+   remoteRequired();need(!managedDispatch,'managed dispatch requires lease settlement')
    return transaction(()=>{
      if(!verify(remoteKey,ack,'delivery-ack'))return refusal('invalid-delivery-ack')
      const c=current();if(!c)return refusal('not-current')
@@ -189,5 +191,6 @@ export function openAuthority(path,{remoteKey=null}={}){
    })
  }
  function remoteStatus(){remoteRequired();return transaction(()=>({epoch:state().epoch,pending:pending()?.epoch??null,fences:db.prepare('SELECT epoch,ack_hash AS ackHash FROM remote_fences ORDER BY epoch').all(),outbox:db.prepare('SELECT epoch,status,ack_hash AS ackHash FROM remote_outbox ORDER BY epoch').all()}))}
- return {read,publish,commit,current,archive,prepareRemote,resumeRemote,finishRemote,remoteEnvelope,ackRemote,inspectRemote,remoteStatus,close:()=>db.close()}
+ const dispatch=createRemoteDispatch({db,transaction,current,state,remoteState,remoteRequired,remoteKey,enabled:managedDispatch})
+ return {...dispatch,read,publish,commit,current,archive,prepareRemote,resumeRemote,finishRemote,remoteEnvelope,ackRemote,inspectRemote,remoteStatus,close:()=>db.close()}
 }
