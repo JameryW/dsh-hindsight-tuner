@@ -18,3 +18,5 @@ export function verify(key,msg,kind){
 export const fenceBody=b=>exact(b,['namespace','epoch','token','sourceHash'])&&str(b.namespace)&&epoch(b.epoch)&&str(b.token)&&hash(b.sourceHash)
 export const deliveryBody=b=>exact(b,['namespace','epoch','token','sourceHash','commitId','readId','session','resultHash','result'])&&fenceBody({namespace:b.namespace,epoch:b.epoch,token:b.token,sourceHash:b.sourceHash})&&str(b.commitId)&&str(b.readId)&&str(b.session)&&hash(b.resultHash)&&digest(b.result)===b.resultHash
 export const receiptBody=b=>({namespace:b.namespace,epoch:b.epoch,token:b.token,sourceHash:b.sourceHash,commitId:b.commitId,readId:b.readId,session:b.session,resultHash:b.resultHash})
+
+export const bindingBody=b=>exact(b,['namespace','epoch','token','sourceHash','commitId','readId','session','resultHash'])&&fenceBody({namespace:b.namespace,epoch:b.epoch,token:b.token,sourceHash:b.sourceHash})&&str(b.commitId)&&str(b.readId)&&str(b.session)&&hash(b.resultHash)

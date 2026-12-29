@@ -2,7 +2,8 @@
 /** Actual independent SQLite files, HTTP sockets and subprocess faults.
  * Negative arms use a non-coordinating authority intentionally. No model. */
 import {fork} from 'node:child_process'
-import {request} from 'node:http'
+import {remoteHttp} from './trajectory-remote-http.mjs'
+export {remoteHttp} from './trajectory-remote-http.mjs'
 import {randomUUID} from 'node:crypto'
 import {DatabaseSync} from 'node:sqlite'
 import {mkdtempSync,rmSync,readFileSync} from 'node:fs'
@@ -35,17 +36,6 @@ export async function remoteWorker(role,path,key){
  return {...ready,held,call(op,...args){need(!closed,'worker closed');return new Promise((ok,fail)=>{const id=++seq,timer=setTimeout(()=>{calls.delete(id);p.kill();fail(Error('RPC timeout'))},10000);calls.set(id,{ok,fail,timer});p.send({id,op,args})})},
    async close(){if(!closed){p.send({op:'close'});const timer=setTimeout(()=>p.kill(),2000);await exit;clearTimeout(timer)}},
    async kill(){need(!closed,'already dead');p.kill('SIGKILL');return exit}}
-}
-export function remoteHttp(url,op,body,{fault=null,timeout=5000}={}){
- return new Promise((ok,fail)=>{
-   const payload=body===undefined?null:JSON.stringify(body),headers=payload?{'content-type':'application/json','content-length':Buffer.byteLength(payload)}:{}
-   if(fault)headers['x-test-fault']=fault
-   const q=request(url+'/'+op,{method:payload?'POST':'GET',headers,agent:false},r=>{
-     let data='';r.on('data',b=>data+=b);r.on('error',fail);r.on('end',()=>{try{need(r.statusCode===200,'HTTP '+r.statusCode);ok(JSON.parse(data))}catch(e){fail(e)}})
-   })
-   const timer=setTimeout(()=>q.destroy(Error('HTTP deadline')),timeout)
-   q.on('error',fail);q.on('close',()=>clearTimeout(timer));q.end(payload??undefined)
- })
 }
 async function rejectedNetwork(p,expected=null){try{await p}catch(e){need(!expected||e.message.includes(expected),'unexpected network error: '+e.message);return e.message.includes('deadline')?'timeout':'connection-lost'}throw Error('expected network failure')}
 async function fixture(plan,mode='coordinated',initial=plan.gross){
@@ -247,6 +237,6 @@ export async function runRemoteProbe(plan=freezeRemotePlan()){
  const controls=[],rows=[]
  for(const m of plan.controls){try{controls.push(await control(plan,m))}catch(e){throw Error('control '+m+': '+e.message,{cause:e})}}
  for(const id of plan.cases){try{rows.push(await runCase(plan,id))}catch(e){throw Error('schedule '+id+': '+e.message,{cause:e})}}
- return {schema:'dsh-hindsight-tuner/remote-publication-result@1',planHash:digest(plan),node:process.version,implementationHashes:Object.fromEntries(['trajectory-publication-cas.mjs','trajectory-remote-wire.mjs','trajectory-remote-receiver.mjs','trajectory-remote-worker.mjs','trajectory-remote-probe.mjs','trajectory-execution-gate.mjs','trajectory-revenue-fixture.mjs'].map(f=>[f,fileSha(join(here,f))])),controls,rows,summary:{passed:rows.filter(r=>r.pass).length,total:rows.length,hardCrashes:rows.reduce((n,r)=>n+r.hardCrashes,0),duplicateEffects:rows.reduce((n,r)=>n+r.historyEffects-r.expectedEffects,0),staleObservations:rows.reduce((n,r)=>n+r.staleObservations,0),controlStaleObservations:Object.fromEntries(controls.map(c=>[c.mode,c.staleObservations]))}}
+ return {schema:'dsh-hindsight-tuner/remote-publication-result@1',planHash:digest(plan),node:process.version,implementationHashes:Object.fromEntries(['trajectory-publication-cas.mjs','trajectory-remote-wire.mjs','trajectory-remote-receiver.mjs','trajectory-remote-worker.mjs','trajectory-remote-http.mjs','trajectory-remote-dispatch-state.mjs','trajectory-remote-dispatcher.mjs','trajectory-remote-probe.mjs','trajectory-execution-gate.mjs','trajectory-revenue-fixture.mjs'].map(f=>[f,fileSha(join(here,f))])),controls,rows,summary:{passed:rows.filter(r=>r.pass).length,total:rows.length,hardCrashes:rows.reduce((n,r)=>n+r.hardCrashes,0),duplicateEffects:rows.reduce((n,r)=>n+r.historyEffects-r.expectedEffects,0),staleObservations:rows.reduce((n,r)=>n+r.staleObservations,0),controlStaleObservations:Object.fromEntries(controls.map(c=>[c.mode,c.staleObservations]))}}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){try{const [mode,path,planPath,sha]=process.argv.slice(2);if(mode==='prepare')atomicJson(path,freezeRemotePlan());else if(mode==='evaluate'){need(fileSha(planPath)===sha,'plan pin mismatch');const r=await runRemoteProbe(JSON.parse(readFileSync(planPath,'utf8')));atomicJson(path,r);console.log(JSON.stringify(r.summary,null,2))}else throw Error('expected prepare or evaluate')}catch(e){console.error('remote probe:',e.stack);process.exitCode=1}}

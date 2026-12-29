@@ -4039,3 +4039,100 @@ verification checks semantic/evidence binding on all current records; the
 eight runner episodes retain sealed raw captures and classify enqueue,
 delivery and revocation separately. No model inference, training or held-out
 model efficacy is measured by these scripted tests.
+
+### V23: managed remote dispatch, durable retry leases and exhaustion seal
+
+V22 coordinates source epoch publication with a receiver fence but does not
+schedule remote delivery retries. V23 adds a **fresh opt-in managed store**:
+initialize the authority with
+`remote: { namespace, token, dispatch: { clock: 'wall', leaseMs: 10000 } }`
+and receiver with `{ managed: true }`. The existing V20/V21 and unmanaged
+V22 paths remain available, including previously initialized V22 stores;
+no in-place migration or production deployment is performed.
+
+Source commit, remote outbox insert and managed queue insert share one
+SQLite transaction. Multiple dispatcher processes use a source-local
+`BEGIN IMMEDIATE` claim transaction rather than holding a transaction
+across HTTP. It persists owner, random lease ID, attempt kind/ordinal,
+issue/expiry times, next eligible time and attempt outcome. A live lease
+blocks competing claims. Expired leases cannot settle, even if their
+receipt arrives; a fresh lease can reconcile that same immutable receipt.
+At expiry or explicit network-unknown release, the scheduler retains the
+attempt, applies capped exponential backoff (100, 200, 400, 800 ms), and
+does not refund the delivery budget. Epoch publication revokes old outbox
+and active lease in the source transaction; pending publication blocks
+current claims and settlement. The unmanaged envelope/ACK APIs refuse
+managed stores; the managed receiver rejects legacy delivery messages.
+
+**Budget and reconciliation.** At most three durable **delivery claims**
+per commit, not a guarantee about the number of HTTP packets. A claim is
+charged even if a worker dies before sending or a retry only looks up a
+receipt. On retry, first use the signed lookup for the exact current
+binding. If the receiver already has its effect, recover its persisted
+receipt without a new delivery. If absent, retry delivery under the current
+epoch; that absence alone does not prove that a delayed packet cannot
+arrive. A receiver applies an effect once per fenced commit regardless of
+the number of packets or which lease sent them. The receiver does not use
+the source lease deadline as a distributed clock or promise that only one
+in-flight packet exists.
+
+After three delivery claims, future claims have **reconcile** kind and
+cannot sign a new delivery. Instead, POST a signed seal-or-receipt request.
+In one receiver transaction:
+- existing exact current effect returns its original delivery ACK;
+- if no effect exists, persist an epoch/commit-bound no-effect seal and
+  return an authenticated exhaustion ACK;
+- concurrent or delayed delivery either wins before the seal and leaves an
+  immutable receipt, or loses after the seal and is rejected. A plain
+  lookup's absence is never sufficient to mark exhausted.
+
+Only a current live reconcile lease can settle a verified exhaustion
+receipt. Source stores the ACK digest and terminal status in the same
+transaction as releasing its lease. Lost seal ACKs are replayable, including
+after receiver or dispatcher restart. If the receiver is unreachable,
+outcome stays pending/unknown, even after the delivery budget has been
+consumed. Reconciliation attempts have their own durable ordinal and
+backoff; they may continue across bounded scheduler invocations because
+no new effect is authorized. This deliberately does not invent an
+exhausted/no-effect outcome during a partition.
+
+`dispatchRemoteOnce` performs this claim/lookup/delivery-or-seal/settle
+sequence. `runRemoteDispatch` is an optional bounded wall-clock driver
+(max steps and wait time, per HTTP request deadline) that pauses at
+persisted nextAt, rather than spinning. The separate test-only dispatcher
+worker exposes these entry points. The authority owns the lease clock:
+wall mode persists a monotonically nondecreasing highwater, manual mode
+is an explicit deterministic test clock. Clock jumps can affect
+availability and timing, not receiver idempotency or epoch safety. Fresh
+wall stores default to a 10-second lease; the probe uses a 1-second test
+lease (4 seconds for the automatic wall-clock driver). No background daemon or automatic production rollout is installed.
+
+**Reproduce (Node 22.13+ or Node 24):**
+
+```sh
+node eval/trajectory-remote-dispatch-probe.mjs prepare NEW_PLAN
+node eval/trajectory-remote-dispatch-probe.mjs evaluate NEW_RESULT NEW_PLAN NEW_PLAN_SHA256
+node test/trajectory-remote-dispatch.mjs --audit NEW_AUDIT_DIR
+```
+
+The suite runs 32 real loopback HTTP/subprocess schedules with independent
+SQLite files, multiple dispatcher processes, actual lost connections and
+HTTP deadlines, hard process deaths, persisted clock/backoff, competing
+claims, commit/queue and claim rollback injections, stale lease/epoch and
+ABA controls. It explicitly reproduces an old packet arriving after a
+read-only absence, both deterministic orderings around the durable seal,
+a simultaneous seal/delivery race (either serial outcome is valid), and
+a partition that remains unresolved after all delivery claims. A real
+wall-clock lease and bounded automatic retry loop supplement the manual
+clock schedules. The runner integration executes eight actual scripted
+OpenAI-compatible read/gate episodes: two stable cases exercise actual
+network recovery, four stable cases deliver, four publication races revoke;
+raw captures remain sealed. This is system contract evidence, not model
+inference/training performance or a production throughput benchmark.
+
+Limitations: the cooperative single authority and single trusted receiver,
+disposable HMAC fixture keys and localhost server from V22 still apply.
+No cross-host consensus, arbitrary external side effect atomicity,
+production identity/authorization, backup rollback safety, or measured
+latency/availability claim. At most one recorded fixture effect and
+receiver-current version validity are checked at observation points.
