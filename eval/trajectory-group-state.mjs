@@ -7,6 +7,7 @@ import {resolveRevenue} from './trajectory-execution-gate.mjs'
 import {sign,verify,need,str} from './trajectory-remote-wire.mjs'
 import {members,memberName,generation,membershipHash,keyHash,groupFence,groupBinding,binding} from './trajectory-group-wire.mjs'
 import {createGroupDispatch} from './trajectory-group-dispatch-state.mjs'
+import {createFenceDispatch,intentBinding,sameIntent} from './trajectory-group-fence-state.mjs'
 export const groupSchema=`
 CREATE TABLE group_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1),namespace TEXT NOT NULL,token TEXT NOT NULL,members_hash TEXT NOT NULL);
 CREATE TABLE group_members(member TEXT PRIMARY KEY,key_hash TEXT NOT NULL UNIQUE,status TEXT NOT NULL CHECK(status IN ('active','retired')));
@@ -36,7 +37,7 @@ export function initializeGroup(db,config){
  db.prepare('INSERT INTO group_state VALUES(1,?,?,?)').run(config.namespace,config.token,membershipHash(xs))
  for(let i=0;i<xs.length;i++)db.prepare("INSERT INTO group_members VALUES(?,?,'active')").run(xs[i],hashes[i])
 }
-export function createGroup({db,transaction,state,current,enabled,keys,managed=false}){
+export function createGroup({db,transaction,state,current,enabled,keys,managed=false,managedFence=false}){
  const required=()=>need(enabled,'group authority not initialized')
  const gs=()=>db.prepare('SELECT * FROM group_state').get()
  const intent=()=>db.prepare('SELECT * FROM group_intent').get()
@@ -44,6 +45,7 @@ export function createGroup({db,transaction,state,current,enabled,keys,managed=f
  const active=()=>all().filter(r=>r.status==='active').map(r=>r.member)
  const reqs=e=>db.prepare('SELECT * FROM group_requirements WHERE epoch=? ORDER BY member').all(e)
  const signed=r=>sign(lookupKey(keys,r.member,r.key_hash),'group-fence',parse(r.body))
+ const pendingView=p=>p?{intent:intentBinding(p),missing:reqs(p.epoch).filter(r=>!r.ack_hash).map(r=>r.member)}:null
  const base=(s,g)=>({namespace:g.namespace,epoch:s.epoch,token:g.token,sourceHash:s.source_hash,membersHash:g.members_hash})
  function bootstrapGroup(){
    required();return transaction(()=>{
@@ -57,7 +59,7 @@ export function createGroup({db,transaction,state,current,enabled,keys,managed=f
      const a=state(),g=gs(),old=active(),next=members(nextMembers??old),h=membershipHash(next),sourceHash=digest(source),p=intent()
      if(p){
        need(p.source_hash===sourceHash&&p.members_hash===h,'different group publication pending')
-       return reqs(p.epoch).filter(r=>!r.ack_hash).map(signed)
+       return managedFence?pendingView(p):reqs(p.epoch).filter(r=>!r.ack_hash).map(signed)
      }
      const histories=all(),byId=new Map(histories.map(r=>[r.member,r])),used=new Set(histories.map(r=>r.key_hash))
      for(const id of next){
@@ -74,14 +76,14 @@ export function createGroup({db,transaction,state,current,enabled,keys,managed=f
        const kh=keyHash(lookupKey(keys,id,byId.get(id)?.key_hash??null)),action=old.includes(id)?(next.includes(id)?'keep':'retire'):'join'
        db.prepare('INSERT INTO group_requirements VALUES(?,?,?,?,NULL)').run(e,id,kh,JSON.stringify({...b,member:id,action}))
      }
-     return reqs(e).map(signed)
+     return managedFence?pendingView(intent()):reqs(e).map(signed)
    })
  }
  function resumeGroup(){
-   required();return transaction(()=>{const p=intent();return p?reqs(p.epoch).filter(r=>!r.ack_hash).map(signed):[]})
+   required();return transaction(()=>{const p=intent();return managedFence?pendingView(p):p?reqs(p.epoch).filter(r=>!r.ack_hash).map(signed):[]})
  }
  function ackGroupFence(ack){
-   required();return transaction(()=>{
+   required();need(!managedFence,'managed fence requires lease settlement');return transaction(()=>{
      const p=intent(),b=ack?.body;if(!p||!groupFence(b)||b.epoch!==p.epoch)return rejected('no-matching-intent')
      const row=reqs(p.epoch).find(r=>r.member===b.member)
      if(!row||!verify(lookupKey(keys,row.member,row.key_hash),ack,'group-fence-ack')||digest(b)!==digest(parse(row.body)))return rejected('wrong-member-fence-ack')
@@ -91,11 +93,19 @@ export function createGroup({db,transaction,state,current,enabled,keys,managed=f
      return {status:'recorded'}
    })
  }
- function finishGroup(){
+ function finishGroup(expected=null){
    required();return transaction(()=>{
-     const p=intent(),a=state();if(!p)return rejected('no-matching-intent')
+     const p=intent(),a=state();
+     if(managedFence&&expected&&Number.isSafeInteger(expected.epoch)&&expected.epoch<=a.epoch){
+       const old=reqs(expected.epoch),snap=db.prepare('SELECT source_hash FROM snapshots WHERE epoch=?').get(expected.epoch)
+       if(old.length&&snap?.source_hash===expected.sourceHash&&old.every(r=>{
+         const b=parse(r.body);return r.ack_hash&&sameIntent({epoch:b.epoch,token:b.token,source_hash:b.sourceHash,members_hash:b.membersHash},expected)
+       }))return {status:'already-published',epoch:expected.epoch}
+     }
+     if(!p||managedFence&&!sameIntent(p,expected))return rejected('no-matching-intent')
      const rows=reqs(p.epoch),missing=rows.filter(r=>!r.ack_hash).map(r=>r.member)
      if(missing.length)return {status:'pending',missing}
+     if(managedFence)need(db.prepare('SELECT count(*) AS n FROM group_fence_queue WHERE epoch=? AND lease_id IS NULL').get(p.epoch).n===rows.length,'inconsistent fence settlement')
      const next=members(parse(p.members))
      need(p.epoch===a.epoch+1&&digest(parse(p.source))===p.source_hash&&membershipHash(next)===p.members_hash,'group intent corruption')
      for(const r of rows){
@@ -148,6 +158,7 @@ export function createGroup({db,transaction,state,current,enabled,keys,managed=f
        aggregate:p?'fencing':!now.length?'empty':delivered===now.length?'delivered':exhausted===now.length?'exhausted':delivered+exhausted===now.length?'mixed-terminal':delivered+exhausted?'partial':'pending',outbox:rows}
    })
  }
+ const fences=createFenceDispatch({db,transaction,intent,reqs,signed,keyFor:r=>lookupKey(keys,r.member,r.key_hash),enabled:managedFence})
  const dispatch=createGroupDispatch({db,transaction,current,bodyFor,enabled:managed})
- return {...dispatch,bootstrapGroup,prepareGroup,resumeGroup,ackGroupFence,finishGroup,groupEnvelope,ackGroupDelivery,groupStatus,inspectGroup}
+ return {...fences,...dispatch,bootstrapGroup,prepareGroup,resumeGroup,ackGroupFence,finishGroup,groupEnvelope,ackGroupDelivery,groupStatus,inspectGroup}
 }

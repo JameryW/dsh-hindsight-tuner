@@ -7,6 +7,7 @@ import {digest} from './trajectory.mjs'
 import {resolveRevenue} from './trajectory-execution-gate.mjs'
 import {sign,verify,fenceBody,receiptBody} from './trajectory-remote-wire.mjs'
 import {groupDispatchSchema,initializeGroupDispatch,validGroupDispatch} from './trajectory-group-dispatch-state.mjs'
+import {fenceDispatchSchema,initializeFenceDispatch,validFenceDispatch} from './trajectory-group-fence-state.mjs'
 import {groupSchema,initializeGroup,createGroup} from './trajectory-group-state.mjs'
 import {dispatchSchema,createRemoteDispatch,REMOTE_LEASE_MS,validLeaseMs} from './trajectory-remote-dispatch-state.mjs'
 const need=(x,m)=>{if(!x)throw Error(m)},obj=x=>x!==null&&typeof x==='object'&&!Array.isArray(x)
@@ -57,11 +58,11 @@ BEGIN
 END;
 `
 export function initializeAuthority(path,source,{enableOutbox=false,remote=null,group=null}={}){
- need(!group||(!enableOutbox&&!remote&&(!group.dispatch||validGroupDispatch(group.dispatch))),'invalid or nonexclusive group store')
+ need(!group||(!enableOutbox&&!remote&&(!group.dispatch||validGroupDispatch(group.dispatch))&&(!group.fenceDispatch||validFenceDispatch(group.fenceDispatch))),'invalid or nonexclusive group store')
  need(!remote||(!enableOutbox&&str(remote.namespace)&&str(remote.token)&&(!remote.dispatch||(['manual','wall'].includes(remote.dispatch.clock)&&validLeaseMs(remote.dispatch.leaseMs??REMOTE_LEASE_MS)))),'invalid remote scope')
  resolveRevenue(source)
  const db=new DatabaseSync(path)
- try{db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;');db.exec(schema);if(enableOutbox)db.exec(outboxSchema);if(remote)db.exec(remoteSchema);if(group)db.exec(groupSchema);if(group?.dispatch)db.exec(groupDispatchSchema);if(remote?.dispatch)db.exec(dispatchSchema);db.exec('BEGIN IMMEDIATE');if(remote?.dispatch)db.prepare('INSERT INTO remote_dispatch_clock VALUES(1,?,?,?)').run(remote.dispatch.clock,remote.dispatch.clock==='manual'?0:Date.now(),remote.dispatch.leaseMs??REMOTE_LEASE_MS);if(group)initializeGroup(db,group);if(group?.dispatch)initializeGroupDispatch(db,group.dispatch);if(remote)db.prepare('INSERT INTO remote_state VALUES(1,?,?)').run(remote.namespace,remote.token);db.prepare('INSERT INTO snapshots VALUES (1,?,?)').run(digest(source),JSON.stringify(source));db.exec('INSERT INTO authority VALUES (1,1,NULL); COMMIT')}finally{db.close()}
+ try{db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;');db.exec(schema);if(enableOutbox)db.exec(outboxSchema);if(remote)db.exec(remoteSchema);if(group)db.exec(groupSchema);if(group?.dispatch)db.exec(groupDispatchSchema);if(group?.fenceDispatch)db.exec(fenceDispatchSchema);if(remote?.dispatch)db.exec(dispatchSchema);db.exec('BEGIN IMMEDIATE');if(remote?.dispatch)db.prepare('INSERT INTO remote_dispatch_clock VALUES(1,?,?,?)').run(remote.dispatch.clock,remote.dispatch.clock==='manual'?0:Date.now(),remote.dispatch.leaseMs??REMOTE_LEASE_MS);if(group)initializeGroup(db,group);if(group?.dispatch)initializeGroupDispatch(db,group.dispatch);if(group?.fenceDispatch)initializeFenceDispatch(db,group.fenceDispatch);if(remote)db.prepare('INSERT INTO remote_state VALUES(1,?,?)').run(remote.namespace,remote.token);db.prepare('INSERT INTO snapshots VALUES (1,?,?)').run(digest(source),JSON.stringify(source));db.exec('INSERT INTO authority VALUES (1,1,NULL); COMMIT')}finally{db.close()}
 }
 export function openAuthority(path,{remoteKey=null,groupKeys=null}={}){
  const db=new DatabaseSync(path);db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;')
@@ -69,6 +70,7 @@ export function openAuthority(path,{remoteKey=null,groupKeys=null}={}){
  const state=()=>db.prepare('SELECT a.epoch,a.current_commit,s.source_hash,s.source FROM authority a JOIN snapshots s ON s.epoch=a.epoch WHERE a.singleton=1').get()
  const remoteEnabled=!!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='remote_state'").get()
  const groupEnabled=!!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='group_state'").get()
+ const managedFence=!!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='group_fence_clock'").get()
  const managedGroup=!!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='group_dispatch_clock'").get()
  const managedDispatch=!!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='remote_dispatch_clock'").get()
  const remoteState=()=>remoteEnabled?db.prepare('SELECT * FROM remote_state').get():null
@@ -197,6 +199,6 @@ export function openAuthority(path,{remoteKey=null,groupKeys=null}={}){
  }
  function remoteStatus(){remoteRequired();return transaction(()=>({epoch:state().epoch,pending:pending()?.epoch??null,fences:db.prepare('SELECT epoch,ack_hash AS ackHash FROM remote_fences ORDER BY epoch').all(),outbox:db.prepare('SELECT epoch,status,ack_hash AS ackHash FROM remote_outbox ORDER BY epoch').all()}))}
  const dispatch=createRemoteDispatch({db,transaction,current,state,remoteState,remoteRequired,remoteKey,enabled:managedDispatch})
- const group=createGroup({db,transaction,current,state,enabled:groupEnabled,keys:groupKeys,managed:managedGroup})
+ const group=createGroup({db,transaction,current,state,enabled:groupEnabled,keys:groupKeys,managed:managedGroup,managedFence})
  return {...group,...dispatch,read,publish,commit,current,archive,prepareRemote,resumeRemote,finishRemote,remoteEnvelope,ackRemote,inspectRemote,remoteStatus,close:()=>db.close()}
 }

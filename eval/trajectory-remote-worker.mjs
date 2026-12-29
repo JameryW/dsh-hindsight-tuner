@@ -4,6 +4,7 @@ import {createServer} from 'node:http'
 import {openGroupReceiver} from './trajectory-group-receiver.mjs'
 import {openRemoteReceiver} from './trajectory-remote-receiver.mjs'
 import {openAuthority} from './trajectory-publication-cas.mjs'
+import {dispatchFenceOnce,runFenceDispatch} from './trajectory-group-fence-dispatcher.mjs'
 import {dispatchGroupOnce,runGroupDispatch} from './trajectory-group-dispatcher.mjs'
 import {dispatchRemoteOnce,runRemoteDispatch} from './trajectory-remote-dispatcher.mjs'
 const [role,path,key]=process.argv.slice(2)
@@ -47,7 +48,14 @@ if(role==='receiver'||role==='group-receiver'){
      if(role==='group-dispatcher'&&m.op==='dispatchGroupLoop'){
        const [targets,bounds]=m.args,keys=JSON.parse(key),value=await runGroupDispatch(authority,targets.map(t=>({...t,key:keys[t.member]})),bounds);process.send({id:m.id,value});return
      }
-     if(role.startsWith('group-'))allowed.push('bootstrapGroup','prepareGroup','resumeGroup','ackGroupFence','finishGroup','groupEnvelope','ackGroupDelivery','groupStatus','inspectGroup','claimGroup','failGroup','settleGroup','groupDispatchClock','advanceGroupClock','groupDispatchStatus')
+     if(role==='group-dispatcher'&&m.op==='dispatchFenceOnce'){
+       const opts=m.args[0],hold=async(stage)=>{if(opts.holdAt===stage){process.send({held:stage});await new Promise(()=>{})}}
+       const value=await dispatchFenceOnce(authority,{...opts,onClaim:()=>hold('claimed'),onReceipt:()=>hold('receipt')});process.send({id:m.id,value});return
+     }
+     if(role==='group-dispatcher'&&m.op==='dispatchFenceLoop'){
+       const value=await runFenceDispatch(authority,...m.args);process.send({id:m.id,value});return
+     }
+     if(role.startsWith('group-'))allowed.push('bootstrapGroup','prepareGroup','resumeGroup','ackGroupFence','finishGroup','groupEnvelope','ackGroupDelivery','groupStatus','inspectGroup','claimGroup','failGroup','settleGroup','groupDispatchClock','advanceGroupClock','groupDispatchStatus','claimFence','failFence','settleFence','fenceClock','advanceFenceClock','fenceStatus')
      if(!allowed.includes(m.op))throw Error('unsupported operation')
      process.send({id:m.id,value:authority[m.op](...m.args)})
    }catch(e){process.send({id:m.id,error:e.message})}
