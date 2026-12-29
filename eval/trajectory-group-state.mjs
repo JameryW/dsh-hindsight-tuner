@@ -1,0 +1,151 @@
+/** V24: one trusted source, immutable membership intent, per-member fences
+ * and outbox. All source mutation is inside the existing CAS transaction.
+ * No network calls inside transactions. No V23 scheduler generalization. */
+import {randomUUID} from 'node:crypto'
+import {digest} from './trajectory.mjs'
+import {resolveRevenue} from './trajectory-execution-gate.mjs'
+import {sign,verify,need,str} from './trajectory-remote-wire.mjs'
+import {members,memberName,generation,membershipHash,keyHash,groupFence,groupBinding,binding} from './trajectory-group-wire.mjs'
+export const groupSchema=`
+CREATE TABLE group_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1),namespace TEXT NOT NULL,token TEXT NOT NULL,members_hash TEXT NOT NULL);
+CREATE TABLE group_members(member TEXT PRIMARY KEY,key_hash TEXT NOT NULL UNIQUE,status TEXT NOT NULL CHECK(status IN ('active','retired')));
+CREATE TABLE group_intent(singleton INTEGER PRIMARY KEY CHECK(singleton=1),epoch INTEGER NOT NULL,token TEXT NOT NULL,source_hash TEXT NOT NULL,source TEXT NOT NULL,members TEXT NOT NULL,members_hash TEXT NOT NULL);
+CREATE TABLE group_requirements(epoch INTEGER NOT NULL,member TEXT NOT NULL,key_hash TEXT NOT NULL,body TEXT NOT NULL,ack_hash TEXT,PRIMARY KEY(epoch,member));
+CREATE TABLE group_outbox(commit_id TEXT NOT NULL REFERENCES commits(id),member TEXT NOT NULL REFERENCES group_members(member),epoch INTEGER NOT NULL,status TEXT NOT NULL CHECK(status IN ('pending','delivered','revoked')),ack_hash TEXT,PRIMARY KEY(commit_id,member));
+CREATE TRIGGER group_enqueue AFTER UPDATE OF current_commit ON authority
+WHEN NEW.current_commit IS NOT NULL AND NEW.current_commit IS NOT OLD.current_commit
+BEGIN
+ INSERT INTO group_outbox SELECT NEW.current_commit,member,NEW.epoch,'pending',NULL FROM group_members WHERE status='active';
+END;
+CREATE TRIGGER group_revoke AFTER UPDATE OF epoch ON authority WHEN NEW.epoch<>OLD.epoch
+BEGIN
+ UPDATE group_outbox SET status='revoked' WHERE epoch<>NEW.epoch AND status<>'revoked';
+END;`
+const parse=JSON.parse
+const rejected=reason=>({status:'rejected',reason})
+function lookupKey(keys,id,fingerprint=null){
+ need(keys&&Object.hasOwn(keys,id),'missing member key')
+ const k=keys[id],h=keyHash(k);need(fingerprint===null||h===fingerprint,'member key mismatch');return k
+}
+export function initializeGroup(db,config){
+ need(str(config.namespace)&&str(config.token),'invalid group bootstrap')
+ const xs=members(config.members)
+ const hashes=xs.map(id=>keyHash(lookupKey(config.keys,id)))
+ need(new Set(hashes).size===xs.length,'member keys must be distinct')
+ db.prepare('INSERT INTO group_state VALUES(1,?,?,?)').run(config.namespace,config.token,membershipHash(xs))
+ for(let i=0;i<xs.length;i++)db.prepare("INSERT INTO group_members VALUES(?,?,'active')").run(xs[i],hashes[i])
+}
+export function createGroup({db,transaction,state,current,enabled,keys}){
+ const required=()=>need(enabled,'group authority not initialized')
+ const gs=()=>db.prepare('SELECT * FROM group_state').get()
+ const intent=()=>db.prepare('SELECT * FROM group_intent').get()
+ const all=()=>db.prepare('SELECT * FROM group_members ORDER BY member').all()
+ const active=()=>all().filter(r=>r.status==='active').map(r=>r.member)
+ const reqs=e=>db.prepare('SELECT * FROM group_requirements WHERE epoch=? ORDER BY member').all(e)
+ const signed=r=>sign(lookupKey(keys,r.member,r.key_hash),'group-fence',parse(r.body))
+ const base=(s,g)=>({namespace:g.namespace,epoch:s.epoch,token:g.token,sourceHash:s.source_hash,membersHash:g.members_hash})
+ function bootstrapGroup(){
+   required();return transaction(()=>{
+     const a=state(),g=gs();need(a.epoch===1,'bootstrap closed')
+     return all().map(r=>sign(lookupKey(keys,r.member,r.key_hash),'group-fence',{...base(a,g),member:r.member,action:'join'}))
+   })
+ }
+ function prepareGroup(source,nextMembers=null){
+   required();resolveRevenue(source)
+   return transaction(()=>{
+     const a=state(),g=gs(),old=active(),next=members(nextMembers??old),h=membershipHash(next),sourceHash=digest(source),p=intent()
+     if(p){
+       need(p.source_hash===sourceHash&&p.members_hash===h,'different group publication pending')
+       return reqs(p.epoch).filter(r=>!r.ack_hash).map(signed)
+     }
+     const histories=all(),byId=new Map(histories.map(r=>[r.member,r])),used=new Set(histories.map(r=>r.key_hash))
+     for(const id of next){
+       const known=byId.get(id)
+       if(known){need(known.status==='active','retired identity cannot rejoin');lookupKey(keys,id,known.key_hash);continue}
+       const prior=histories.filter(r=>memberName(r.member)===memberName(id))
+       need(!old.some(x=>memberName(x)===memberName(id))&&generation(id)>Math.max(0,...prior.map(r=>generation(r.member))),'retire old generation before rejoin')
+       const kh=keyHash(lookupKey(keys,id));need(!used.has(kh),'member keys must be distinct');used.add(kh)
+     }
+     const e=a.epoch+1;need(Number.isSafeInteger(e),'epoch exhausted')
+     const token=randomUUID(),b={namespace:g.namespace,epoch:e,token,sourceHash,membersHash:h}
+     db.prepare('INSERT INTO group_intent VALUES(1,?,?,?,?,?,?)').run(e,token,sourceHash,JSON.stringify(source),JSON.stringify(next),h)
+     for(const id of [...new Set([...old,...next])].sort()){
+       const kh=keyHash(lookupKey(keys,id,byId.get(id)?.key_hash??null)),action=old.includes(id)?(next.includes(id)?'keep':'retire'):'join'
+       db.prepare('INSERT INTO group_requirements VALUES(?,?,?,?,NULL)').run(e,id,kh,JSON.stringify({...b,member:id,action}))
+     }
+     return reqs(e).map(signed)
+   })
+ }
+ function resumeGroup(){
+   required();return transaction(()=>{const p=intent();return p?reqs(p.epoch).filter(r=>!r.ack_hash).map(signed):[]})
+ }
+ function ackGroupFence(ack){
+   required();return transaction(()=>{
+     const p=intent(),b=ack?.body;if(!p||!groupFence(b)||b.epoch!==p.epoch)return rejected('no-matching-intent')
+     const row=reqs(p.epoch).find(r=>r.member===b.member)
+     if(!row||!verify(lookupKey(keys,row.member,row.key_hash),ack,'group-fence-ack')||digest(b)!==digest(parse(row.body)))return rejected('wrong-member-fence-ack')
+     const h=digest(ack)
+     if(row.ack_hash)return row.ack_hash===h?{status:'idempotent'}:rejected('fence-ack-conflict')
+     db.prepare('UPDATE group_requirements SET ack_hash=? WHERE epoch=? AND member=?').run(h,p.epoch,row.member)
+     return {status:'recorded'}
+   })
+ }
+ function finishGroup(){
+   required();return transaction(()=>{
+     const p=intent(),a=state();if(!p)return rejected('no-matching-intent')
+     const rows=reqs(p.epoch),missing=rows.filter(r=>!r.ack_hash).map(r=>r.member)
+     if(missing.length)return {status:'pending',missing}
+     const next=members(parse(p.members))
+     need(p.epoch===a.epoch+1&&digest(parse(p.source))===p.source_hash&&membershipHash(next)===p.members_hash,'group intent corruption')
+     for(const r of rows){
+       const b=parse(r.body)
+       if(b.action==='join')db.prepare("INSERT INTO group_members VALUES(?,?,'active')").run(r.member,r.key_hash)
+       if(b.action==='retire')db.prepare("UPDATE group_members SET status='retired' WHERE member=? AND status='active'").run(r.member)
+     }
+     need(digest(active())===digest(next),'group membership mismatch')
+     db.prepare('INSERT INTO snapshots VALUES(?,?,?)').run(p.epoch,p.source_hash,p.source)
+     db.prepare('UPDATE authority SET epoch=?,current_commit=NULL WHERE singleton=1').run(p.epoch)
+     db.prepare('UPDATE group_state SET token=?,members_hash=? WHERE singleton=1').run(p.token,p.members_hash)
+     db.exec('DELETE FROM group_intent')
+     return {status:'published',epoch:p.epoch,members:next}
+   })
+ }
+ function bodyFor(id){
+   const c=current();if(!c)return null
+   const r=db.prepare("SELECT m.key_hash,c.read_id,c.session,c.result_hash FROM group_outbox o JOIN group_members m ON m.member=o.member JOIN commits c ON c.id=o.commit_id WHERE o.commit_id=? AND o.member=? AND o.status<>'revoked' AND m.status='active'").get(c.commitId,id)
+   if(!r)return null
+   return {key:lookupKey(keys,id,r.key_hash),body:{...base(state(),gs()),member:id,commitId:c.commitId,readId:r.read_id,session:r.session,resultHash:r.result_hash,result:c.result}}
+ }
+ function groupEnvelope(id){
+   required();return transaction(()=>{const r=bodyFor(id);return r?sign(r.key,'group-delivery',r.body):null})
+ }
+ function ackGroupDelivery(ack){
+   required();return transaction(()=>{
+     const b=ack?.body;if(!groupBinding(b))return rejected('invalid-member-delivery-ack')
+     const r=bodyFor(b.member)
+     if(!r||!verify(r.key,ack,'group-delivery-ack')||digest(b)!==digest(binding(r.body)))return rejected('wrong-member-delivery-ack')
+     const out=db.prepare('SELECT status,ack_hash FROM group_outbox WHERE commit_id=? AND member=?').get(b.commitId,b.member),h=digest(ack)
+     if(out.status==='delivered')return out.ack_hash===h?{status:'idempotent'}:rejected('delivery-ack-conflict')
+     db.prepare("UPDATE group_outbox SET status='delivered',ack_hash=? WHERE commit_id=? AND member=?").run(h,b.commitId,b.member)
+     return {status:'delivered'}
+   })
+ }
+ function inspectGroup(id){
+   required();return transaction(()=>{
+     const r=db.prepare('SELECT c.*,r.source_hash AS read_hash,r.epoch AS read_epoch,r.session AS read_session,r.purpose,s.source_hash,s.source FROM commits c JOIN reads r ON r.id=c.read_id JOIN snapshots s ON s.epoch=c.epoch WHERE c.id=?').get(id)
+     if(!r)return null
+     const source=parse(r.source),result=parse(r.result),destinations=db.prepare('SELECT member,status,ack_hash AS ackHash FROM group_outbox WHERE commit_id=? ORDER BY member').all(id)
+     need(destinations.length>0&&r.read_epoch===r.epoch&&r.read_session===r.session&&r.purpose==='current'&&r.read_hash===r.source_hash&&digest(source)===r.source_hash&&digest(result)===r.result_hash,'corrupt group journal binding')
+     return {commitId:id,epoch:r.epoch,activeEpoch:state().epoch,sourceHash:r.source_hash,source,readId:r.read_id,session:r.session,resultHash:r.result_hash,result,destinations}
+   })
+ }
+ function groupStatus(){
+   required();return transaction(()=>{
+     const a=state(),p=intent(),rows=db.prepare('SELECT epoch,member,status,ack_hash AS ackHash FROM group_outbox ORDER BY epoch,member').all()
+     const now=rows.filter(r=>r.epoch===a.epoch),delivered=now.filter(r=>r.status==='delivered').length
+     return {epoch:a.epoch,members:active(),pending:p?{epoch:p.epoch,required:reqs(p.epoch).length,acked:reqs(p.epoch).filter(r=>r.ack_hash).length}:null,
+       aggregate:p?'fencing':!now.length?'empty':delivered===now.length?'delivered':delivered?'partial':'pending',outbox:rows}
+   })
+ }
+ return {bootstrapGroup,prepareGroup,resumeGroup,ackGroupFence,finishGroup,groupEnvelope,ackGroupDelivery,groupStatus,inspectGroup}
+}
