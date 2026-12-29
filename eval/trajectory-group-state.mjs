@@ -23,6 +23,10 @@ CREATE TRIGGER group_revoke AFTER UPDATE OF epoch ON authority WHEN NEW.epoch<>O
 BEGIN
  UPDATE group_outbox SET status='revoked' WHERE epoch<>NEW.epoch AND status<>'revoked';
 END;`
+// V27 fresh opt-in only. The immutable initial intent uses the V26 queue.
+export const groupBootstrapSchema=`
+CREATE TABLE group_bootstrap(singleton INTEGER PRIMARY KEY CHECK(singleton=1),binding_hash TEXT NOT NULL,activated INTEGER NOT NULL CHECK(activated IN (0,1)));
+`
 const parse=JSON.parse
 const rejected=reason=>({status:'rejected',reason})
 function lookupKey(keys,id,fingerprint=null){
@@ -37,10 +41,22 @@ export function initializeGroup(db,config){
  db.prepare('INSERT INTO group_state VALUES(1,?,?,?)').run(config.namespace,config.token,membershipHash(xs))
  for(let i=0;i<xs.length;i++)db.prepare("INSERT INTO group_members VALUES(?,?,'active')").run(xs[i],hashes[i])
 }
-export function createGroup({db,transaction,state,current,enabled,keys,managed=false,managedFence=false}){
+export function initializeGroupBootstrap(db,config,source){
+ const xs=members(config.members),sourceHash=digest(source),h=membershipHash(xs)
+ const p={epoch:1,token:config.token,source_hash:sourceHash,members_hash:h}
+ db.prepare('INSERT INTO group_bootstrap VALUES(1,?,0)').run(digest(intentBinding(p)))
+ db.prepare('INSERT INTO group_intent VALUES(1,?,?,?,?,?,?)').run(1,p.token,sourceHash,JSON.stringify(source),JSON.stringify(xs),h)
+ for(const id of xs){
+   const body={namespace:config.namespace,epoch:1,token:p.token,sourceHash,membersHash:h,member:id,action:'join'}
+   db.prepare('INSERT INTO group_requirements VALUES(?,?,?,?,NULL)').run(1,id,keyHash(lookupKey(config.keys,id)),JSON.stringify(body))
+ }
+}
+export function createGroup({db,transaction,state,current,enabled,keys,managed=false,managedFence=false,managedBootstrap=false}){
  const required=()=>need(enabled,'group authority not initialized')
  const gs=()=>db.prepare('SELECT * FROM group_state').get()
  const intent=()=>db.prepare('SELECT * FROM group_intent').get()
+ const boot=()=>managedBootstrap?db.prepare('SELECT * FROM group_bootstrap WHERE singleton=1').get():null
+ const bootPending=()=>managedBootstrap&&boot()?.activated!==1
  const all=()=>db.prepare('SELECT * FROM group_members ORDER BY member').all()
  const active=()=>all().filter(r=>r.status==='active').map(r=>r.member)
  const reqs=e=>db.prepare('SELECT * FROM group_requirements WHERE epoch=? ORDER BY member').all(e)
@@ -49,6 +65,7 @@ export function createGroup({db,transaction,state,current,enabled,keys,managed=f
  const base=(s,g)=>({namespace:g.namespace,epoch:s.epoch,token:g.token,sourceHash:s.source_hash,membersHash:g.members_hash})
  function bootstrapGroup(){
    required();return transaction(()=>{
+     if(managedBootstrap)return bootPending()?pendingView(intent()):null
      const a=state(),g=gs();need(a.epoch===1,'bootstrap closed')
      return all().map(r=>sign(lookupKey(keys,r.member,r.key_hash),'group-fence',{...base(a,g),member:r.member,action:'join'}))
    })
@@ -56,6 +73,7 @@ export function createGroup({db,transaction,state,current,enabled,keys,managed=f
  function prepareGroup(source,nextMembers=null){
    required();resolveRevenue(source)
    return transaction(()=>{
+     need(!bootPending(),'initial bootstrap pending')
      const a=state(),g=gs(),old=active(),next=members(nextMembers??old),h=membershipHash(next),sourceHash=digest(source),p=intent()
      if(p){
        need(p.source_hash===sourceHash&&p.members_hash===h,'different group publication pending')
@@ -96,11 +114,25 @@ export function createGroup({db,transaction,state,current,enabled,keys,managed=f
  function finishGroup(expected=null){
    required();return transaction(()=>{
      const p=intent(),a=state();
+     if(bootPending()){
+       if(!sameIntent(p,expected))return rejected('no-matching-bootstrap')
+       const b=boot(),g=gs(),rows=reqs(1),missing=rows.filter(r=>!r.ack_hash).map(r=>r.member),xs=members(parse(p.members))
+       need(b&&p.epoch===1&&a.epoch===1&&a.current_commit===null&&digest(intentBinding(p))===b.binding_hash&&digest(parse(p.source))===p.source_hash&&a.source_hash===p.source_hash&&g.token===p.token&&g.members_hash===p.members_hash&&membershipHash(xs)===p.members_hash&&digest(active())===digest(xs)&&digest(rows.map(r=>r.member))===digest(xs),'bootstrap intent corruption')
+       for(const r of rows){
+         const expectedBody={...base(a,g),member:r.member,action:'join'}
+         need(digest(parse(r.body))===digest(expectedBody)&&all().find(m=>m.member===r.member)?.key_hash===r.key_hash,'bootstrap requirement corruption')
+       }
+       if(missing.length)return {status:'pending',missing}
+       need(db.prepare('SELECT count(*) AS n FROM group_fence_queue WHERE epoch=1 AND lease_id IS NULL').get().n===rows.length,'inconsistent bootstrap settlement')
+       need(db.prepare('UPDATE group_bootstrap SET activated=1 WHERE singleton=1 AND activated=0').run().changes===1,'bootstrap activation conflict')
+       db.exec('DELETE FROM group_intent')
+       return {status:'activated',epoch:1,members:xs}
+     }
      if(managedFence&&expected&&Number.isSafeInteger(expected.epoch)&&expected.epoch<=a.epoch){
        const old=reqs(expected.epoch),snap=db.prepare('SELECT source_hash FROM snapshots WHERE epoch=?').get(expected.epoch)
        if(old.length&&snap?.source_hash===expected.sourceHash&&old.every(r=>{
          const b=parse(r.body);return r.ack_hash&&sameIntent({epoch:b.epoch,token:b.token,source_hash:b.sourceHash,members_hash:b.membersHash},expected)
-       }))return {status:'already-published',epoch:expected.epoch}
+       }))return {status:managedBootstrap&&expected.epoch===1?'already-activated':'already-published',epoch:expected.epoch}
      }
      if(!p||managedFence&&!sameIntent(p,expected))return rejected('no-matching-intent')
      const rows=reqs(p.epoch),missing=rows.filter(r=>!r.ack_hash).map(r=>r.member)
@@ -154,8 +186,8 @@ export function createGroup({db,transaction,state,current,enabled,keys,managed=f
    required();return transaction(()=>{
      const a=state(),p=intent(),rows=db.prepare('SELECT epoch,member,status,ack_hash AS ackHash FROM group_outbox ORDER BY epoch,member').all()
      const now=rows.filter(r=>r.epoch===a.epoch),delivered=now.filter(r=>r.status==='delivered').length,exhausted=now.filter(r=>r.status==='exhausted').length
-     return {epoch:a.epoch,members:active(),pending:p?{epoch:p.epoch,required:reqs(p.epoch).length,acked:reqs(p.epoch).filter(r=>r.ack_hash).length}:null,
-       aggregate:p?'fencing':!now.length?'empty':delivered===now.length?'delivered':exhausted===now.length?'exhausted':delivered+exhausted===now.length?'mixed-terminal':delivered+exhausted?'partial':'pending',outbox:rows}
+     return {epoch:a.epoch,...(managedBootstrap?{bootstrap:bootPending()?'pending':'active',activeEpoch:bootPending()?null:a.epoch}:{}),members:active(),pending:p?{epoch:p.epoch,required:reqs(p.epoch).length,acked:reqs(p.epoch).filter(r=>r.ack_hash).length}:null,
+       aggregate:bootPending()?'bootstrapping':p?'fencing':!now.length?'empty':delivered===now.length?'delivered':exhausted===now.length?'exhausted':delivered+exhausted===now.length?'mixed-terminal':delivered+exhausted?'partial':'pending',outbox:rows}
    })
  }
  const fences=createFenceDispatch({db,transaction,intent,reqs,signed,keyFor:r=>lookupKey(keys,r.member,r.key_hash),enabled:managedFence})

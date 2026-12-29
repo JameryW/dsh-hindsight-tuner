@@ -4400,3 +4400,66 @@ actual gate enqueues and verifies unchanged sealed rows. No real model
 training/inference, production authentication, end-to-end latency,
 consensus, rollback-resistant storage, Byzantine tolerance, or
 cross-host HA is demonstrated.
+
+### V27: managed initial bootstrap and activation barrier
+
+V27 adds a fresh opt-in `group.bootstrap: 'managed'`, which requires
+V26 `fenceDispatch`; V25 delivery dispatch is independently optional.
+Existing V24–V26 databases and bootstrap APIs are unchanged, no migration.
+Never open a new managed bootstrap store with an older writer.
+
+```js
+initializeAuthority(path, source, {
+  group: {namespace, token, members, keys,
+    dispatch: {clock: 'wall', leaseMs: 10000},
+    fenceDispatch: {clock: 'wall', leaseMs: 10000},
+    bootstrap: 'managed'}
+})
+const a = openAuthority(path, {groupKeys: keys})
+const pending = a.bootstrapGroup() // exact intent and missing members, not signed permits
+const outcome = await runFenceDispatch(a, pending.intent, targets)
+```
+
+Initial schema, epoch-1 snapshot, allocated authority, immutable bootstrap
+intent, exact join requirements and all queue rows are installed in one
+SQLite transaction. The allocated epoch is not a published epoch:
+`groupStatus()` reports `epoch: 1, activeEpoch: null, bootstrap: 'pending',
+aggregate: 'bootstrapping'`. Until explicit activation, source
+current and archive reads, commits, current permits, delivery claims and
+later publication intents fail closed. No outbox or result may be
+enqueued. The initial source snapshot cannot be read as an archive prior
+to activation. Initial receivers install the same V24 authenticated join
+fence, remain prepared, and serve no current result before delivery.
+
+V26's per-member leases, ACK validation, retry/restart semantics and
+independent loops manage the initial epoch: no unleased direct
+`bootstrapGroup` messages, no direct ACK, no majority, timeout, expiry
+or delivery exhaustion substitutes. `finishGroup(exactIntent)` validates
+the immutable initial binding and full membership, requires every ACK
+and no live lease, and atomically sets activation and removes the
+pending intent without incrementing epoch or creating an outbox. An
+all-ACKed state before finish is still unactivated. A crash or transaction
+abort before that commit leaves the group pending; exact retry returns
+`activated`, or `already-activated` after the original commit. Calling
+`bootstrapGroup()` after activation returns null; old initial intent
+replay cannot finish a later publication. After activation, epoch 1 can
+serve and subsequent epochs use V26's ordinary publication protocol.
+`runFenceDispatch` can resume with empty targets once all ACKs exist.
+Partial initial fencing cannot grant source activation. An unavailable
+required member blocks activation indefinitely.
+
+```sh
+node test/trajectory-group-bootstrap.mjs --audit NEW_AUDIT_DIR
+```
+
+Tests exercise real independent source/receiver/coordinator processes,
+SQLite and HTTP, crash/expiry/retries, lost reply versus drop-before,
+atomic initialization/claim/settlement/activation failures, competing
+finish, old intent replay and positive delivery after activation.
+The legacy-mode negative control can enqueue before bootstrap, whereas
+managed mode cannot. A scripted gate control reaches the real registry
+read but is refused by the initial activation barrier; eight activated
+scripted gate episodes exercise the same dispatch and epoch fencing.
+These are harness tests, not actual model inference/training or model
+quality results. No claim of production authentication, consensus,
+rollback-resistant durability, cross-host HA or end-to-end deadline.

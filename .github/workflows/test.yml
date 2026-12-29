@@ -98,6 +98,7 @@ jobs:
           node test/trajectory-group-publication.mjs
           node test/trajectory-group-dispatch.mjs
           node test/trajectory-group-fence-dispatch.mjs
+          node test/trajectory-group-bootstrap.mjs
           node test/trace-audit.mjs
           node test/outcomes.mjs
       - name: Strict memory snapshot and durable retain outbox
