@@ -4136,3 +4136,93 @@ No cross-host consensus, arbitrary external side effect atomicity,
 production identity/authorization, backup rollback safety, or measured
 latency/availability claim. At most one recorded fixture effect and
 receiver-current version validity are checked at observation points.
+
+### V24: independent receiver groups, all-member fencing and membership changes
+
+V24 adds a **fresh, exclusive opt-in group store** to the existing V20
+CAS authority. It cannot be combined with V21 local outbox or V22/V23
+remote store options, and does not migrate those stores.
+
+```js
+initializeAuthority(path, source, {
+  group: { namespace, token, members: ['a:1','b:1','c:1'], keys }
+})
+const authority = openAuthority(path, { groupKeys: keys })
+```
+
+Member identity is `name:generation`, with a distinct, pre-provisioned
+fixture HMAC key per incarnation. The source retains only key fingerprints;
+each independent receiver DB pins its own identity and key fingerprint.
+The fixture worker uses disposable secrets, not production key distribution.
+Fresh receivers are non-serving; initialize them with
+`initializeGroupReceiver(path, {namespace, member, key})`, then send their
+signed initial fence from `bootstrapGroup()`. A receiver can recover a
+missed bootstrap while epoch 1 is still committed. Delivery requires an
+installed exact fence. It does not require an extra activation RPC: a fresh
+current permit is signed by the source only after the corresponding
+publication/commit, and makes the prepared receiver serving. The existing
+read/commit gate remains unchanged; its source transaction creates one
+canonical commit and one destination row for **each active member** or none.
+
+**Publish and change membership.** `prepareGroup(source, nextMembers)`
+persists one immutable intent with next epoch, random token, source hash,
+new membership hash, and the union of old/new members. The source refuses
+current reads, commits, permits and ACK settlement while that intent is
+pending (archive reads remain available). Each signed member-specific
+fence has one action: keep, retire, join. The receiver atomically installs
+its fence and clears current visibility before signing the ACK. Same fence
+replay returns the same ACK; keep/retire require contiguous epochs;
+a never-used fresh incarnation may join at the proposed epoch. A retired
+incarnation cannot accept a later fence or delivery. Old identities/keys
+cannot be reused; retire an old generation before joining a higher one
+with a new distinct key. This is deliberately conservative, not atomic
+replacement of a live generation.
+
+`ackGroupFence` persists exact authenticated per-member ACK digests;
+`resumeGroup()` returns only outstanding fences after a crash. A majority
+is **not sufficient** for independent direct reads. `finishGroup()` commits
+only when every required member, including a retiring or joining member,
+has durably acknowledged the intended fence. A partitioned retired
+candidate cannot simply be removed: it may still be serving old results.
+If any required member is unreachable, publication remains pending
+indefinitely until recovered. During pending publication, an unfenced
+member may serve the old *still committed* epoch, including receiving an
+already-issued permit. Once the source commits, no old member can expose
+that epoch as current under these cooperative protocol assumptions.
+
+**Fanout.** `groupEnvelope(member)` signs the exact current commit/read/
+session/source/result/membership/receiver binding, and `ackGroupDelivery`
+settles only its matching destination. An immutable receiver effect and ACK
+are persisted atomically; replay recovers a lost reply, independently per
+member. `groupStatus()` reports pending, partial, delivered, empty or
+fencing for the current group, plus historical destination rows. On epoch
+advance, old rows are revoked (their ACK digests are retained); immutable
+effects remain historical. Current visibility is not simultaneous across
+receivers; a partial delivery can legitimately expose the new result at
+one member and nothing at another. This version does **not** generalize
+V23's managed lease scheduler, bounded claims, terminal exhaustion or seal
+protocol: unresolved destinations remain pending, and manual transport
+retries are idempotent. No autonomous retry daemon or external exactly-once
+is claimed.
+
+```sh
+node test/trajectory-group-publication.mjs --audit NEW_AUDIT_DIR
+```
+
+26 finite actual HTTP/subprocess schedules exercise independent receiver
+files/processes, partial effects, lost ACKs, concurrent delivery and source
+publication, four hard process deaths, early bootstrap, source atomic
+fanout failure, persistent partition, retired member and ABA generation
+isolation. The separate matched negative control deliberately bypasses
+the safe source API in a disposable database to commit a two-of-three
+quorum while its third receiver remains directly readable: one stale
+observation versus zero with the all-member barrier. This is not a
+supported weak deployment mode. Eight real scripted-policy runner
+gate enqueues produce 24 destination rows: 12 delivered and 12 revoked,
+four partial episodes, two recovered network faults. The gate's sealed
+rows remain unchanged, no model-authored results are credited. All
+counts describe these schedules, not failure probabilities or model
+efficacy. No actual model inference/training, cross-host consensus,
+untrusted/Byzantine members, production transport authentication,
+rollback-resistant durable storage, external effects, availability or
+performance guarantee is demonstrated.

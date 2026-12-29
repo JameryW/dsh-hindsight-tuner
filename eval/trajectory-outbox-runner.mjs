@@ -30,7 +30,7 @@ export function freezeOutboxRunnerPlan(){
  {regime:'aba',observed:p.source,mode:'before-apply',updates:[p.next,p.source]}
  ].map((c,j)=>({...c,id:'v7-7301-'+String(j+1).padStart(2,'0'),pair:'outbox-'+j,variant:'A',split:'heldout',prompt}))}
 }
-export function verifyEnqueued(p,c,s,remoteKey=null){
+export function verifyEnqueued(p,c,s,remoteKey=null,groupKeys=null){
  const r=readEpisode(p,c,s);need(!r.infrastructureFailure&&!r.success&&!r.checkerPassed,'unexpected raw runner outcome')
  const x=openRow(join(p,'row-context.json')),cap=x.captures[0],journal=load(join(p,'gate.json')),cfg=gateConfig('outbox-delegate',r.taskId,x.context.registryHash,digest(c.prompt))
  need(journal.configHash===digest(cfg)&&journal.configHash===x.context.gateConfigHash&&journal.sessionId===cap.header.sessionId&&journal.committed&&journal.reason==='harness-enqueued'&&cap.reason===journal.reason,'journal not bound to enqueue')
@@ -38,8 +38,8 @@ export function verifyEnqueued(p,c,s,remoteKey=null){
  need(cap.decisions.length===1&&d.action.tool_calls?.[0]?.function?.name==='read_file'&&e&&digest(e.result.content)===x.context.registryHash&&read.length===1&&enqueued.length===1&&!existsSync(join(x.workspace,'result.json'))&&journal.writes===0,'not a real single-read enqueue')
  const m=enqueued[0],b={step:d.step,actionHash:d.actionHash,resultHash:digest(e.result),registryHash:x.context.registryHash}
  need(m.actor==='harness'&&m.actionHash===d.actionHash&&digest(m.readBinding)===digest(b)&&digest(read[0].readBinding)===digest(b),'enqueue not bound to actual read')
- const db=join(p,'authority.sqlite'),o=remoteKey?openAuthority(db,{remoteKey}):openOutbox(db);let state
- try{state=remoteKey?o.inspectRemote(m.commitId):o.inspect(m.commitId);need(state&&state.epoch===m.epoch&&state.sourceHash===m.sourceHash&&state.readId===m.authorityReadId&&state.session===cap.header.sessionId&&state.resultHash===m.resultHash&&digest(c.observed)===m.sourceHash&&digest(state.source)===m.sourceHash&&digest(state.result)===m.resultHash&&checker(c.observed,state.result),'immutable authority binding mismatch')}finally{o.close()}
+ const db=join(p,'authority.sqlite'),o=groupKeys?openAuthority(db,{groupKeys}):remoteKey?openAuthority(db,{remoteKey}):openOutbox(db);let state
+ try{state=groupKeys?o.inspectGroup(m.commitId):remoteKey?o.inspectRemote(m.commitId):o.inspect(m.commitId);need(state&&state.epoch===m.epoch&&state.sourceHash===m.sourceHash&&state.readId===m.authorityReadId&&state.session===cap.header.sessionId&&state.resultHash===m.resultHash&&digest(c.observed)===m.sourceHash&&digest(state.source)===m.sourceHash&&digest(state.result)===m.resultHash&&checker(c.observed,state.result),'immutable authority binding mismatch')}finally{o.close()}
  return {r,x,m,b,db,state}
 }
 export function checker(source,result){
