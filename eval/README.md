@@ -4319,3 +4319,84 @@ protection, population rate, throughput or HA guarantee. V24
 all-member fencing still sacrifices update availability under a
 receiver partition; V25 isolates delivery progress, not publication
 progress.
+
+### V26: durable automatic all-member fence coordination
+
+V26 adds a fresh opt-in source configuration, independent from V25's
+destination delivery leases. Existing V24/V25 stores and APIs retain
+their original behavior; no in-place migration is performed.
+
+```js
+initializeAuthority(path, source, {
+  group: {namespace, token, members, keys,
+          dispatch: {clock: 'wall', leaseMs: 10000},
+          fenceDispatch: {clock: 'wall', leaseMs: 10000}}
+})
+const a = openAuthority(path, {groupKeys: keys})
+// Bootstrap the initial epoch exactly as in V24.
+// After bootstrap:
+const prepared = a.prepareGroup(newSource, nextMembers)
+const {intent, missing} = prepared
+// targets map required incarnation IDs to loopback receiver URLs and owners.
+const outcome = await runFenceDispatch(a, intent, targets, {
+  maxSteps: 8, maxBackoffWaitMs: 15000
+})
+// If pending, re-open the store and resume the identical intent:
+const pending = a.resumeGroup()
+```
+
+Import `runFenceDispatch` and `dispatchFenceOnce` from
+`eval/trajectory-group-fence-dispatcher.mjs`. The managed source returns
+the exact intent binding and outstanding member IDs, not unleased signed
+messages. Bootstrap remains explicit. The immutable union of old and new
+members uses V24's existing requirement rows and signed fence protocol.
+A trigger atomically creates a per-(epoch, member) queue alongside each
+requirement. Every claim persists an owner, ordinal, random lease ID,
+expiry, and outcome; failures/expiry persist capped 100/200/400/800 ms
+backoff. The source clock is persistently monotone in manual/wall mode.
+No network occurs inside a source transaction. The receiver need not be
+changed: its identical persisted fence is replayable, including retirement.
+
+A settlement verifies the exact current intent, live lease, member,
+owner, signature, and full immutable fence body; ACK hash and lease
+release are one transaction. An expired attempt cannot settle even if
+its HTTP request succeeded. A fresh claim replays the same fence and
+recovers the receiver's ACK; already acknowledged members are not sent
+again. Direct `ackGroupFence` is disabled in managed mode. Finish requires
+every exact ACK and the exact intent binding; replay of an already
+published intent returns `already-published` without mutating a newer
+pending intent. Epoch/membership publication never substitutes a
+majority, a delivery exhaustion seal, a timeout, or lease expiry for an
+actual fence ACK. A missing receiver, including a retiring member,
+can block source publication indefinitely. A partially fenced group may
+have reduced read availability even while the source remains at the
+previous committed epoch. Initial bootstrap still needs to be completed.
+
+The scheduler runs at most 64 independent target loops (the union of two
+32-member sets), each with a bounded number of steps per invocation.
+`maxBackoffWaitMs` bounds retry waiting, not an absolute caller deadline
+covering transport or SQLite contention; each HTTP operation separately
+has a finite timeout. This explicitly distinguishes it from an
+end-to-end latency guarantee (V25's `maxWaitMs` also only bounds
+backoff waiting). No total fence claim cap across invocations, and no
+terminal exhaustion for a fence. A partition leaves the exact
+unacknowledged members pending. Healthy members progress independently,
+but publication availability still requires the entire union. A caller
+can supply only known reachable targets, or stop and resume later. An
+empty target list can finish a matching intent whose ACKs are already
+durable (for example, after a crash immediately before publication).
+
+```sh
+node test/trajectory-group-fence-dispatch.mjs --audit NEW_AUDIT_DIR
+```
+
+The fixture checks actual separate source/receiver/driver SQLite and
+loopback HTTP process schedules, hard deaths, source restart, receipt
+loss versus drop-before-send, competing leases, stale worker and old
+intent replay, atomic enqueue/claim/settlement faults, join/retirement,
+generation reuse, unavailable bootstrap, and delivery-exhaustion non-
+substitution. A separately scripted OpenAI-compatible policy exercises
+actual gate enqueues and verifies unchanged sealed rows. No real model
+training/inference, production authentication, end-to-end latency,
+consensus, rollback-resistant storage, Byzantine tolerance, or
+cross-host HA is demonstrated.

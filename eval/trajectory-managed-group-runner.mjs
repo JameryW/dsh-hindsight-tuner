@@ -15,12 +15,12 @@ import {FIELD_ASSIST} from './trajectory-field-assist.mjs'
 import {need} from './trajectory-remote-wire.mjs'
 const here=dirname(fileURLToPath(import.meta.url)),members=['a:1','b:1','c:1'],[A,B,C]=members
 const is=(r,...xs)=>need(xs.includes(r.status),'unexpected managed runner status '+JSON.stringify(r))
-export async function evaluateManagedGroupRunner({out,endpoint,identity,timeout=600000,requestTimeout=300000,decode=96}){
- const plan=freezeOutboxRunnerPlan(),spec={schema:'dsh-hindsight-tuner/managed-group-runner@1',planHash:digest(plan),members,identity,timeout,requestTimeout,decode,maxSteps:4,observationView:FIELD_ASSIST,executionGate:'outbox-delegate',groupPublication:true,managedGroup:true,actor:'harness',faults:{'stable-gross':'lost-ack-a','stable-net':'drop-before-c','stable-fresh-version':'three-failed-c-then-seal'},implementationHashes:Object.fromEntries(['trajectory-managed-group-runner.mjs','trajectory-group-dispatcher.mjs','trajectory-group-dispatch-state.mjs','trajectory-group-state.mjs','trajectory-group-wire.mjs','trajectory-group-receiver.mjs','trajectory-remote-probe.mjs','trajectory-remote-worker.mjs','trajectory-remote-wire.mjs','trajectory-remote-http.mjs','trajectory-publication-cas.mjs','trajectory-outbox-runner.mjs','trajectory-execution-gate.mjs','trajectory-prompt-diagnostic.mjs','trajectory-row-journal.mjs','trajectory.mjs','agents/openai-compatible.mjs','trajectory-revenue-pack.mjs','trajectory-revenue-fixture.mjs'].map(f=>[f,fileSha(join(here,f))]))}
+export async function evaluateManagedGroupRunner({out,endpoint,identity,timeout=600000,requestTimeout=300000,decode=96,managedFence=false}){
+ const plan=freezeOutboxRunnerPlan(),spec={schema:'dsh-hindsight-tuner/managed-group-runner@1',planHash:digest(plan),members,identity,timeout,requestTimeout,decode,maxSteps:4,observationView:FIELD_ASSIST,executionGate:'outbox-delegate',groupPublication:true,managedGroup:true,...(managedFence?{managedFence:true}:{}),actor:'harness',faults:{'stable-gross':'lost-ack-a','stable-net':'drop-before-c','stable-fresh-version':'three-failed-c-then-seal'},implementationHashes:Object.fromEntries(['trajectory-managed-group-runner.mjs',...(managedFence?['trajectory-group-fence-dispatcher.mjs','trajectory-group-fence-state.mjs']:[]),'trajectory-group-dispatcher.mjs','trajectory-group-dispatch-state.mjs','trajectory-group-state.mjs','trajectory-group-wire.mjs','trajectory-group-receiver.mjs','trajectory-remote-probe.mjs','trajectory-remote-worker.mjs','trajectory-remote-wire.mjs','trajectory-remote-http.mjs','trajectory-publication-cas.mjs','trajectory-outbox-runner.mjs','trajectory-execution-gate.mjs','trajectory-prompt-diagnostic.mjs','trajectory-row-journal.mjs','trajectory.mjs','agents/openai-compatible.mjs','trajectory-revenue-pack.mjs','trajectory-revenue-fixture.mjs'].map(f=>[f,fileSha(join(here,f))]))}
  need(!existsSync(out),'choose fresh managed group run directory');mkdirSync(out,{mode:0o700});atomicJson(join(out,'run.json'),spec)
  const rows=[]
  for(const c of plan.cases){
-   const p=join(out,'revenue-'+c.id),keys=Object.fromEntries(members.map(m=>[m,randomUUID()+randomUUID()])),groupAuthority={namespace:c.id,token:randomUUID(),members,keys,dispatch:{clock:'manual'}}
+   const p=join(out,'revenue-'+c.id),keys=Object.fromEntries(members.map(m=>[m,randomUUID()+randomUUID()])),groupAuthority={namespace:c.id,token:randomUUID(),members,keys,dispatch:{clock:'manual'},...(managedFence?{fenceDispatch:{clock:'manual'}}:{})}
    await episode({p,c,spec,endpoint:localEndpoint(endpoint),groupAuthority})
    const {m,x,db,state}=verifyEnqueued(p,c,spec,null,keys)
    need(state.destinations.length===3&&state.destinations.every(r=>r.status==='pending'&&!r.ackHash),'not atomic managed enqueue')
@@ -34,10 +34,24 @@ export async function evaluateManagedGroupRunner({out,endpoint,identity,timeout=
      const call=(...args)=>a.call(...args),send=(id,op,b,options)=>remoteHttp(sinks.get(id).url,op,b,options),q=id=>call('groupDispatchStatus',m.commitId,id),step=(id,faults={})=>d.call('dispatchGroupOnce',{member:id,url:sinks.get(id).url,owner:'runner',faults})
      for(const f of await call('bootstrapGroup'))is(await send(f.body.member,'fence',f),'fenced')
      for(const id of members){const s=await q(id);need(s.deliveries===0&&s.reconciles===0&&(await send(id,'audit')).effects===0,'pre-dispatch effects')}
+     let fenceClaims=0,fenceRecoveries=0
      const update=async()=>{for(const source of c.updates??[]){
        const msgs=await call('prepareGroup',source)
-       for(const f of msgs){const r=await send(f.body.member,'fence',f);is(r,'fenced');is(await call('ackGroupFence',r.ack),'recorded')}
-       is(await call('finishGroup'),'published')
+       if(managedFence){
+         const opts=id=>({intent:msgs.intent,member:id,url:sinks.get(id).url,owner:'runner-fence'})
+         const fault=c.mode==='before-ack'?'drop-after':'drop-before'
+         is(await d.call('dispatchFenceOnce',{...opts(C),fault}),'retry')
+         for(const id of [A,B])is(await d.call('dispatchFenceOnce',opts(id)),'acked')
+         const pending=await call('finishGroup',msgs.intent);is(pending,'pending');need(digest(pending.missing)===digest([C])&&!await call('current'),'premature publication')
+         const q=await call('fenceStatus',msgs.intent.epoch);await call('advanceFenceClock',q.rows.find(r=>r.member===C).nextAt-q.now)
+         const retry=await d.call('dispatchFenceOnce',opts(C));is(retry,'acked');need(retry.receiver===(fault==='drop-after'?'idempotent':'fenced'),'fence replay mismatch')
+         const done=await call('fenceStatus',msgs.intent.epoch);need(done.rows.every(r=>r.acked&&!r.lease),'missing durable fence ACK')
+         fenceClaims+=done.rows.reduce((n,r)=>n+r.claims,0);fenceRecoveries++
+         is(await call('finishGroup',msgs.intent),'published')
+       }else{
+         for(const f of msgs){const r=await send(f.body.member,'fence',f);is(r,'fenced');is(await call('ackGroupFence',r.ack),'recorded')}
+         is(await call('finishGroup'),'published')
+       }
      }}
      const advance=async id=>{const s=await q(id);await call('advanceGroupClock',Math.max(0,s.nextAt-s.now))}
      let partial=false,recovery=null
@@ -76,10 +90,10 @@ export async function evaluateManagedGroupRunner({out,endpoint,identity,timeout=
      const historical=audits.reduce((n,r)=>n+r.effects,0),seals=audits.reduce((n,r)=>n+r.seals,0)
      need(historical===(c.mode==='stable'?expected:c.mode==='before-ack'?1:0)&&seals===exhausted,'effect/seal mismatch')
      const again=verifyEnqueued(p,c,spec,null,keys);need(again.x.commitHash===x.commitHash,'sealed runner row changed')
-     rows.push({id:c.id,mode:c.mode,epoch:last.epoch,activeEpoch:last.activeEpoch,delivered,exhausted,revoked,historical,seals,partial,recovery,claims:states.map(s=>({member:s.member,delivery:s.deliveries,reconcile:s.reconciles})),rawModelResult:false,rowCommitHash:x.commitHash,commitIdHash:digest(m.commitId)})
+     rows.push({id:c.id,...(managedFence?{fenceClaims,fenceRecoveries}:{}),mode:c.mode,epoch:last.epoch,activeEpoch:last.activeEpoch,delivered,exhausted,revoked,historical,seals,partial,recovery,claims:states.map(s=>({member:s.member,delivery:s.deliveries,reconcile:s.reconciles})),rawModelResult:false,rowCommitHash:x.commitHash,commitIdHash:digest(m.commitId)})
    }finally{if(a)await a.close();if(d)await d.close();for(const r of sinks.values())await r.close()}
  }
  const sum=k=>rows.reduce((n,r)=>n+r[k],0)
- const s={schema:'dsh-hindsight-tuner/managed-group-runner-summary@1',runHash:digest(spec),planHash:digest(plan),rows,summary:{enqueued:rows.length,destinations:rows.length*3,fullyDelivered:rows.filter(r=>r.delivered===3).length,mixedTerminal:rows.filter(r=>r.delivered>0&&r.exhausted>0).length,revokedEpisodes:rows.filter(r=>r.revoked===3).length,delivered:sum('delivered'),exhausted:sum('exhausted'),revoked:sum('revoked'),partialEpisodes:rows.filter(r=>r.partial).length,recoveries:rows.filter(r=>r.recovery).length,rawModelResults:0,staleCurrent:0}}
+ const s={schema:'dsh-hindsight-tuner/managed-group-runner-summary@1',runHash:digest(spec),planHash:digest(plan),rows,summary:{enqueued:rows.length,destinations:rows.length*3,fullyDelivered:rows.filter(r=>r.delivered===3).length,mixedTerminal:rows.filter(r=>r.delivered>0&&r.exhausted>0).length,revokedEpisodes:rows.filter(r=>r.revoked===3).length,delivered:sum('delivered'),exhausted:sum('exhausted'),revoked:sum('revoked'),partialEpisodes:rows.filter(r=>r.partial).length,recoveries:rows.filter(r=>r.recovery).length,rawModelResults:0,staleCurrent:0,...(managedFence?{fenceClaims:sum('fenceClaims'),fenceRecoveries:sum('fenceRecoveries')}: {})}}
  atomicJson(join(out,'summary.json'),s);return s
 }
