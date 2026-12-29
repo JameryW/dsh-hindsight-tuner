@@ -4,8 +4,9 @@
 import {randomUUID} from 'node:crypto'
 import {digest} from './trajectory.mjs'
 import {resolveRevenue} from './trajectory-execution-gate.mjs'
-import {sign,verify,need,str} from './trajectory-remote-wire.mjs'
+import {sign,verify,need,str,exact} from './trajectory-remote-wire.mjs'
 import {members,memberName,generation,membershipHash,keyHash,groupFence,groupBinding,binding,groupReadChallenge,groupReadProof} from './trajectory-group-wire.mjs'
+import {groupCheckpoint,extendsCheckpoint} from './trajectory-group-witness-wire.mjs'
 import {createGroupDispatch} from './trajectory-group-dispatch-state.mjs'
 import {createFenceDispatch,intentBinding,sameIntent} from './trajectory-group-fence-state.mjs'
 export const groupSchema=`
@@ -159,15 +160,42 @@ export function createGroup({db,transaction,state,current,enabled,keys,managed=f
    if(!r)return null
    return {key:lookupKey(keys,id,r.key_hash),body:{...base(state(),gs()),member:id,commitId:c.commitId,readId:r.read_id,session:r.session,resultHash:r.result_hash,result:c.result}}
  }
+ // Only activated managed history has durable exact fence requirements at
+ // every epoch, including epoch one. No implicit adoption of legacy stores.
+ function checkpointAt(e){
+   const a=state(),g=gs()
+   if(!managedBootstrap||bootPending()||!Number.isSafeInteger(e)||e<1||e>a.epoch)return null
+   const snap=db.prepare('SELECT * FROM snapshots WHERE epoch=?').get(e),rows=reqs(e)
+   if(!snap||digest(parse(snap.source))!==snap.source_hash||!rows.length||rows.some(r=>!r.ack_hash))return null
+   const b=parse(rows[0].body),cp={namespace:g.namespace,epoch:e,token:b.token,sourceHash:snap.source_hash,membersHash:b.membersHash,commit:null}
+   if(!groupCheckpoint(cp)||rows.some(r=>{const v=parse(r.body);return !groupFence(v)||v.member!==r.member||['namespace','epoch','token','sourceHash','membersHash'].some(k=>v[k]!==cp[k])}))return null
+   if(e===a.epoch&&(g.token!==cp.token||g.members_hash!==cp.membersHash||a.source_hash!==cp.sourceHash))return null
+   const cs=db.prepare('SELECT c.*,r.epoch AS read_epoch,r.session AS read_session,r.source_hash AS read_hash,r.purpose FROM commits c JOIN reads r ON r.id=c.read_id WHERE c.epoch=?').all(e)
+   if(cs.length>1)return null
+   if(cs.length){const c=cs[0];if(c.read_epoch!==e||c.read_session!==c.session||c.read_hash!==cp.sourceHash||c.purpose!=='current'||digest(parse(c.result))!==c.result_hash)return null
+     cp.commit={commitId:c.id,readId:c.read_id,session:c.session,resultHash:c.result_hash}}
+   if(e===a.epoch&&(a.current_commit!==(cp.commit?.commitId??null)||cp.commit&&!current()))return null
+   return groupCheckpoint(cp)?cp:null
+ }
+ const ancestry=prior=>prior===null||groupCheckpoint(prior)&&(()=>{const h=checkpointAt(prior.epoch);return h!==null&&extendsCheckpoint(prior,h)})()
+ function observeGroupCheckpoint(prior=null){
+   required();return transaction(()=>{
+     if(!managedBootstrap||bootPending()||intent())return rejected('checkpoint-not-active')
+     if(!ancestry(prior))return rejected('witness-ancestry-mismatch')
+     const cp=checkpointAt(state().epoch)
+     return cp?{status:'observed',checkpoint:cp}:rejected('checkpoint-corruption')
+   })
+ }
  // Validation linearizes at this authority transaction, after the remote
  // observation. It neither repairs an outbox nor promises future freshness.
- function validateGroupRead(challenge,proof){
+ function validateGroupRead(challenge,proof,witness=null){
    required();return transaction(()=>{
      if(!groupReadChallenge(challenge)||!groupReadProof(proof?.body)||proof.body.nonce!==challenge.nonce||proof.body.delivery.member!==challenge.member)return rejected('invalid-read-proof')
      const member=all().find(r=>r.member===challenge.member&&r.status==='active')
      if(!member)return rejected('inactive-member')
      if(!verify(lookupKey(keys,member.member,member.key_hash),proof,'group-read-proof'))return rejected('invalid-read-signature')
      if(bootPending()||intent())return rejected('publication-pending')
+     if(witness!==null&&(!managedBootstrap||!exact(witness,['prior'])||!ancestry(witness.prior)||!checkpointAt(state().epoch)))return rejected('witness-ancestry-mismatch')
      const r=bodyFor(member.member)
      if(!r||digest(r.body)!==digest(proof.body.delivery))return rejected('not-authority-current')
      const out=db.prepare('SELECT status FROM group_outbox WHERE commit_id=? AND member=?').get(r.body.commitId,member.member)
@@ -208,5 +236,5 @@ export function createGroup({db,transaction,state,current,enabled,keys,managed=f
  }
  const fences=createFenceDispatch({db,transaction,intent,reqs,signed,keyFor:r=>lookupKey(keys,r.member,r.key_hash),enabled:managedFence})
  const dispatch=createGroupDispatch({db,transaction,current,bodyFor,enabled:managed})
- return {...fences,...dispatch,bootstrapGroup,prepareGroup,resumeGroup,ackGroupFence,finishGroup,groupEnvelope,ackGroupDelivery,groupStatus,inspectGroup,validateGroupRead}
+ return {...fences,...dispatch,bootstrapGroup,prepareGroup,resumeGroup,ackGroupFence,finishGroup,groupEnvelope,ackGroupDelivery,groupStatus,inspectGroup,validateGroupRead,observeGroupCheckpoint}
 }
