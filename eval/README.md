@@ -4529,3 +4529,67 @@ runner additionally verifies pre-dispatch, pending-publication and final
 reads for its 8 enqueues / 24 destinations without modifying sealed
 captures or changing delivery/dispatch outcomes. No model training,
 inference or capability gain is measured.
+
+### V29: Independent monotonic witness for verified observations
+
+V28 can verify an old, internally consistent source/receiver pair after
+both databases are restored to a prior backup. Fresh nonce authentication
+alone does not prove history advanced monotonically. V29 adds a trusted,
+separately provisioned SQLite witness to the experimental read path:
+
+- `initializeGroupWitness(path, {id, namespace})` explicitly creates a new
+  witness; pin both values outside the source/receiver restore set.
+  `openGroupWitness` refuses a missing, mismatched or uninitialized file;
+  never auto-reset or silently fall back to V28.
+- `readWitnessedGroup(authority, witness, pin, options)` first reads the
+  witness checkpoint. Extend V28's authority validation transaction with
+  proof of the last witnessed epoch's exact ancestry (snapshot plus
+  durable managed group fence requirements, and exact historical
+  commit/read/session/result hash if a commit was witnessed). An equal
+  result or even a greater epoch number after a divergent restore is
+  insufficient. Only managed-bootstrap history is supported.
+- `witnessGroupCheckpoint(authority, witness, pin)` can explicitly record
+  an activated epoch even before it has a commit or any receiver effect.
+  No pending epoch is recorded. A source commit cannot disappear from
+  an already recorded epoch; a null commit may become a commit.
+- In a separate witness transaction, compare-and-set the precise prior
+  checkpoint and advance monotonically. Do not expose a verified result
+  until this CAS succeeds. A lost witness reply fails closed; if committed,
+  reconnect observes the durable checkpoint. If another reader advanced
+  the witness, retry with a new read, not a stale proof. Members of the
+  same epoch share a member-independent checkpoint.
+
+This is NOT a distributed atomic source/witness commit, and does not
+prevent unwitnessed publication, legitimate source mutation or direct V28
+calls. Guarantee: a verified read/checkpoint admitted through the trusted
+coordinator retains its last witnessed ancestry, provided that the
+independent witness is not itself rolled back or replaced. A checkpoint
+is an observation at the source transaction and witness CAS, not a lease
+or a promise about future state. Source publication and external witness
+storage are separate; a crash before witness commit can leave a publication
+unwitnessed. Explicit checkpoint instrumentation is optional and is not
+a source write gate. Restoration of the witness, unobserved publication,
+and death before witness record are deliberate negative scope controls.
+The witness is a separate logical SQLite/process domain, not a trusted
+hardware monotonic counter, distributed consensus service, production
+backup policy, authentication boundary, or HA guarantee. Pin/adapter/key
+configuration is trusted; a caller who directly invokes witness.record
+can violate ancestry assumptions. Source snapshots/fence/commit history
+must remain available. No existing authority/receiver schema migration,
+no automatic rollback recovery and no new model inference or training.
+
+```sh
+node test/trajectory-group-witness.mjs
+node test/trajectory-group-witness.mjs --audit /tmp/witness-audit
+```
+
+The fixed fault plan exercises 24 real independent process/SQLite/HTTP
+schedules, including real VACUUM INTO backups, source-only and paired
+restores, same-epoch commit fork, divergent same/higher epoch history,
+checkpoint without delivery, restored-witness and unwitnessed publication
+controls, lost witness reply, transaction abort, competing readers,
+missing witness, pending checkpoint, and recovery to a matching newer
+backup. The scripted Gate runner records checkpoints at initial activated
+commit and following each successful publication; pending checkpoints
+must be refused, and its sealed captures and delivery outcomes remain
+unchanged. No production or model capability claim.

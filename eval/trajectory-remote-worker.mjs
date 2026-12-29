@@ -1,6 +1,7 @@
 /** Test-only loopback server/subprocess. Fault actions deliberately available
  * only here, not through a production endpoint. */
 import {createServer} from 'node:http'
+import {openGroupWitness} from './trajectory-group-witness.mjs'
 import {openGroupReceiver} from './trajectory-group-receiver.mjs'
 import {openRemoteReceiver} from './trajectory-remote-receiver.mjs'
 import {openAuthority} from './trajectory-publication-cas.mjs'
@@ -8,7 +9,11 @@ import {dispatchFenceOnce,runFenceDispatch} from './trajectory-group-fence-dispa
 import {dispatchGroupOnce,runGroupDispatch} from './trajectory-group-dispatcher.mjs'
 import {dispatchRemoteOnce,runRemoteDispatch} from './trajectory-remote-dispatcher.mjs'
 const [role,path,key]=process.argv.slice(2)
-if(role==='receiver'||role==='group-receiver'){
+if(role==='group-witness'){
+ const witness=openGroupWitness(path,JSON.parse(key))
+ process.on('message',m=>{try{if(m.op==='close'){witness.close();process.exit(0)}if(m.op==='recordHold'){const [when,...args]=m.args;if(when==='before'){process.send({held:'witness-before-record'});return}if(when==='after'){witness.record(...args);process.send({held:'witness-after-record'});return}throw Error('invalid hold')}if(!['head','record'].includes(m.op))throw Error('unsupported witness operation');process.send({id:m.id,value:witness[m.op](...m.args)})}catch(e){process.send({id:m.id,error:e.message})}})
+ process.send({ready:true,pid:process.pid})
+}else if(role==='receiver'||role==='group-receiver'){
  const receiver=role==='group-receiver'?openGroupReceiver(path,key):openRemoteReceiver(path,key)
  const server=createServer(async(req,res)=>{
    try{
@@ -55,7 +60,7 @@ if(role==='receiver'||role==='group-receiver'){
      if(role==='group-dispatcher'&&m.op==='dispatchFenceLoop'){
        const value=await runFenceDispatch(authority,...m.args);process.send({id:m.id,value});return
      }
-     if(role.startsWith('group-'))allowed.push('bootstrapGroup','prepareGroup','resumeGroup','ackGroupFence','finishGroup','groupEnvelope','ackGroupDelivery','groupStatus','inspectGroup','claimGroup','failGroup','settleGroup','groupDispatchClock','advanceGroupClock','groupDispatchStatus','claimFence','failFence','settleFence','fenceClock','advanceFenceClock','fenceStatus','validateGroupRead')
+     if(role.startsWith('group-'))allowed.push('bootstrapGroup','prepareGroup','resumeGroup','ackGroupFence','finishGroup','groupEnvelope','ackGroupDelivery','groupStatus','inspectGroup','claimGroup','failGroup','settleGroup','groupDispatchClock','advanceGroupClock','groupDispatchStatus','claimFence','failFence','settleFence','fenceClock','advanceFenceClock','fenceStatus','validateGroupRead','observeGroupCheckpoint')
      if(!allowed.includes(m.op))throw Error('unsupported operation')
      process.send({id:m.id,value:authority[m.op](...m.args)})
    }catch(e){process.send({id:m.id,error:e.message})}
