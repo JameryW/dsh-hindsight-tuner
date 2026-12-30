@@ -6,6 +6,7 @@ import {mkdtempSync,rmSync,copyFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {initializeAuthority} from './trajectory-publication-cas.mjs'
+import {initializeDestinationGuard} from './trajectory-group-destination-guard.mjs'
 import {initializeGroupDestination} from './trajectory-group-destination.mjs'
 import {initializeGroupReceiver} from './trajectory-group-receiver.mjs'
 import {initializeGroupWitness} from './trajectory-group-witness.mjs'
@@ -24,10 +25,10 @@ const cases=['valid-dispatch','same-permit-idempotent','wrong-member','wrong-wit
 const is=(r,s)=>need(r?.status===s,'unexpected '+JSON.stringify(r))
 const wait=async fn=>{const end=Date.now()+5000;while(Date.now()<end){if(fn())return;await new Promise(ok=>setTimeout(ok,10))}throw Error('hold timeout')}
 export const freezeEffectPlan=()=>({schema:'dsh-hindsight-tuner/group-effect-admission-plan@1',cases,members,gross,net,scope:'fresh receiver effect admission; independent live witness outside stopped-worker restore; actual SQLite HTTP subprocess; no model'})
-export async function effectFixture(opt=true,withDestination=false){
+export async function effectFixture(opt=true,withDestination=false,withGuard=false){
  const dir=mkdtempSync(join(tmpdir(),'group-admission-')),path=join(dir,'source.sqlite'),wp=join(dir,'witness.sqlite'),pin={id:randomUUID(),namespace:'fixture-v30'},pair=generateKeyPairSync('ed25519',{publicKeyEncoding:{type:'spki',format:'pem'},privateKeyEncoding:{type:'pkcs8',format:'pem'}}),keys=Object.fromEntries(members.map(m=>[m,randomUUID()+randomUUID()])),workers=[],sinks=new Map(),paths=new Map(),f={events:[],crashes:0,restores:0,weakAccepted:0,limitAccepted:0,checks:0}
- const destinations=new Map(),destPaths=new Map(),destConfig=new Map()
- f.destinations=destinations
+ const destinations=new Map(),destPaths=new Map(),destConfig=new Map(),guards=new Map(),guardPaths=new Map(),guardConfigs=new Map()
+ f.destinations=destinations;f.guards=guards
  const start=async(role,p,k)=>{const w=await remoteWorker(role,p,k);workers.push(w);return w}
  const authority=()=>start('group-authority',path,JSON.stringify(keys)),dispatcher=()=>start('group-dispatcher',path,JSON.stringify(keys)),witness=()=>start('group-witness',wp,JSON.stringify({...pin,admissionPrivateKey:pair.privateKey}))
  f.abortEffect=()=>{const db=new DatabaseSync(paths.get(A));try{db.exec("CREATE TRIGGER reject_effect BEFORE INSERT ON effect_receipts BEGIN SELECT RAISE(ABORT,'injected'); END")}finally{db.close()}}
@@ -40,7 +41,15 @@ export async function effectFixture(opt=true,withDestination=false){
  f.clearDestinationAbort=m=>{const db=new DatabaseSync(destPaths.get(m));try{db.exec('DROP TRIGGER reject_outcome')}finally{db.close()}}
  f.destinationAudit=m=>remoteHttp(destinations.get(m).url,'audit')
  f.destinationFault=(m,fault)=>destinations.get(m).call('destinationFault',fault)
- f.reopenDestination=async m=>{const old=destinations.get(m);await old.close();destinations.set(m,await start('group-destination',destPaths.get(m),destConfig.get(m)));await f.reopen(m)}
+ const startDestination=m=>start('group-destination',destPaths.get(m),JSON.stringify({...destConfig.get(m),...(withGuard?{guardUrl:guards.get(m).url}:{})}))
+ f.reopenDestination=async m=>{const old=destinations.get(m);await old.close();destinations.set(m,await startDestination(m));await f.reopen(m)}
+ f.guardAudit=m=>remoteHttp(guards.get(m).url,'audit')
+ f.guardFault=(m,op,kind)=>guards.get(m).call('guardFault',{op,kind})
+ f.guardRestart=async m=>{await guards.get(m).close();guards.set(m,await start('destination-guard',guardPaths.get(m),guardConfigs.get(m)));await f.reopenDestination(m)}
+ f.transitionFault=(m,stage)=>destinations.get(m).call('transitionFault',stage)
+ f.releaseTransition=m=>destinations.get(m).call('releaseTransition')
+ f.backupDestination=(m,label)=>{const p=destPaths.get(m),db=new DatabaseSync(p);try{db.exec("VACUUM INTO '"+(p+'.'+label).replaceAll("'","''")+"'")}finally{db.close()}}
+ f.restoreDestination=async(m,label)=>{await destinations.get(m).close();const p=destPaths.get(m);for(const suffix of ['-wal','-shm'])rmSync(p+suffix,{force:true});copyFileSync(p+'.'+label,p);destinations.set(m,await startDestination(m));await f.reopen(m);f.restores++}
  f.reopenWithDestination=async(m,url)=>{await sinks.get(m).close();sinks.set(m,await receiver(m,paths.get(m),f.w.url,url))}
  f.receiverHeld=m=>sinks.get(m).held
  f.receiverUrl=m=>sinks.get(m).url
@@ -86,14 +95,21 @@ export async function effectFixture(opt=true,withDestination=false){
      if(withDestination){
        need(opt,'destination requires effect admission')
        const dPair=generateKeyPairSync('ed25519',{publicKeyEncoding:{type:'spki',format:'pem'},privateKeyEncoding:{type:'pkcs8',format:'pem'}}),dp=p+'.destination'
-       destinationPin={id:randomUUID(),publicKey:dPair.publicKey};destPaths.set(m,dp);destConfig.set(m,JSON.stringify({memberKey:keys[m],privateKey:dPair.privateKey}))
-       initializeGroupDestination(dp,{namespace:pin.namespace,member:m,key:keys[m],witnessPin:{id:pin.id,publicKey:pair.publicKey},destinationPin})
-       destinations.set(m,await start('group-destination',dp,destConfig.get(m)))
+       destinationPin={id:randomUUID(),publicKey:dPair.publicKey};destPaths.set(m,dp);destConfig.set(m,{memberKey:keys[m],privateKey:dPair.privateKey})
+       let guardPin=null
+       if(withGuard){
+         const gp=dp+'.guard',gPair=generateKeyPairSync('ed25519',{publicKeyEncoding:{type:'spki',format:'pem'},privateKeyEncoding:{type:'pkcs8',format:'pem'}})
+         guardPin={id:randomUUID(),publicKey:gPair.publicKey};guardPaths.set(m,gp);guardConfigs.set(m,JSON.stringify({privateKey:gPair.privateKey}))
+         initializeDestinationGuard(gp,{namespace:pin.namespace,member:m,destinationPin,guardPin});guards.set(m,await start('destination-guard',gp,guardConfigs.get(m)))
+       }
+       initializeGroupDestination(dp,{namespace:pin.namespace,member:m,key:keys[m],witnessPin:{id:pin.id,publicKey:pair.publicKey},destinationPin,guardPin})
+       destinations.set(m,await startDestination(m))
      }
-     initializeGroupReceiver(p,{namespace:pin.namespace,member:m,key:keys[m],managed:true,...(opt?{effectAdmission:{id:pin.id,publicKey:pair.publicKey}}:{}),destinationPin});sinks.set(m,await receiver(m,p))
+     initializeGroupReceiver(p,{namespace:pin.namespace,member:m,key:keys[m],managed:true,...(opt?{effectAdmission:{id:pin.id,publicKey:pair.publicKey}}:{}),destinationPin,destinationGuarded:withGuard});sinks.set(m,await receiver(m,p))
    }
    need(new Set([f.a.pid,f.d.pid,f.w.pid,...[...sinks.values()].map(x=>x.pid)]).size===5,'independent processes required')
    if(withDestination)need(new Set([f.a.pid,f.d.pid,f.w.pid,...[...sinks.values(),...destinations.values()].map(x=>x.pid)]).size===7,'independent destination processes required')
+   if(withGuard)need(withDestination&&new Set([f.a.pid,f.d.pid,f.w.pid,...[...sinks.values(),...destinations.values(),...guards.values()].map(x=>x.pid)]).size===9,'independent guard processes required')
    f.initial=(await f.call('bootstrapGroup')).intent;return f
  }catch(e){await f.cleanup();throw e}
 }
