@@ -12,9 +12,10 @@ import {verifyEffect} from './trajectory-group-effect-wire.mjs'
 import {verifyDestination,validDestinationApplied,destinationId} from './trajectory-group-destination.mjs'
 import {remoteHttp} from './trajectory-remote-http.mjs'
 import {MAX_REMOTE_ATTEMPTS} from './trajectory-remote-dispatch-state.mjs'
-export function initializeGroupReceiver(path,{namespace,member,key,managed=false,effectAdmission=null,destinationPin=null}){
+export function initializeGroupReceiver(path,{namespace,member,key,managed=false,effectAdmission=null,destinationPin=null,destinationGuarded=false}){
  need(str(namespace)&&identity(member),'invalid receiver identity')
  need(effectAdmission===null||managed&&admissionPin(effectAdmission),'invalid effect admission pin')
+ need(!destinationGuarded||destinationPin,'guarded read requires destination pin')
  need(destinationPin===null||effectAdmission&&admissionPin(destinationPin),'invalid destination pin')
  const kh=keyHash(key),db=new DatabaseSync(path)
  try{
@@ -24,6 +25,7 @@ export function initializeGroupReceiver(path,{namespace,member,key,managed=false
    if(managed)db.exec(`CREATE TABLE group_seals(epoch INTEGER PRIMARY KEY,commit_id TEXT NOT NULL UNIQUE,binding_hash TEXT NOT NULL,ack TEXT NOT NULL);`)
    if(effectAdmission){db.exec('CREATE TABLE effect_admission(singleton INTEGER PRIMARY KEY CHECK(singleton=1),id TEXT NOT NULL,publicKey TEXT NOT NULL); CREATE TABLE effect_receipts(commit_id TEXT PRIMARY KEY REFERENCES effects(commit_id),receipt_hash TEXT NOT NULL,receipt TEXT NOT NULL)');db.prepare('INSERT INTO effect_admission VALUES(1,?,?)').run(effectAdmission.id,effectAdmission.publicKey)}
    if(destinationPin){db.exec('CREATE TABLE destination_pin(singleton INTEGER PRIMARY KEY CHECK(singleton=1),id TEXT NOT NULL,publicKey TEXT NOT NULL); CREATE TABLE destination_receipts(commit_id TEXT PRIMARY KEY REFERENCES effects(commit_id),receipt TEXT NOT NULL)');db.prepare('INSERT INTO destination_pin VALUES(1,?,?)').run(destinationPin.id,destinationPin.publicKey)}
+   if(destinationGuarded)db.exec('CREATE TABLE destination_guarded(singleton INTEGER PRIMARY KEY CHECK(singleton=1)); INSERT INTO destination_guarded VALUES(1)')
    db.prepare("INSERT INTO state VALUES(1,?,?,?,0,'fresh',NULL,NULL)").run(namespace,member,kh)
  }finally{db.close()}
 }
@@ -35,6 +37,7 @@ export function openGroupReceiver(path,key,{witnessUrl=null,witnessAdapter=null,
  const managed=!!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='group_seals'").get()
  const admitted=!!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='effect_admission'").get()
  const destination=!!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='destination_pin'").get()
+ const destinationGuarded=!!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='destination_guarded'").get()
  const destPin=()=>db.prepare('SELECT id,publicKey FROM destination_pin WHERE singleton=1').get()
  const destinationCall=async q=>{
    let r;try{r=await remoteHttp(destinationUrl,'destinationExecute',q)}catch{return null}
@@ -121,6 +124,7 @@ export function openGroupReceiver(path,key,{witnessUrl=null,witnessAdapter=null,
    const r=await destinationCall({operation:op,message:msg,authorization:receipt,nonce:randomUUID()})
    if(!r)return reject('destination-unavailable')
    const o=r.outcome
+   if(o.status==='rejected')return reject(typeof o.reason==='string'?o.reason:'destination-refused')
    if(o.effectId!==destinationId(b))return reject('destination-refused')
    if(o.status==='applied'){
      if(!validDestinationApplied(destPin(),key,pin(),r,o.delivery)||digest(binding(o.delivery))!==digest(b))return reject('invalid-destination-receipt')
@@ -161,7 +165,7 @@ export function openGroupReceiver(path,key,{witnessUrl=null,witnessAdapter=null,
  }
  const lookup=msg=>lookupOrSeal(msg,false),seal=msg=>lookupOrSeal(msg,true)
  // Read-only observation, not a delivery ACK or freshness guarantee.
- function readCurrent(challenge){
+ function localRead(challenge){
    if(!groupReadChallenge(challenge))return reject('invalid-read-challenge')
    return tx(()=>{
      const s=state();if(s.member!==challenge.member)return reject('wrong-member')
@@ -171,6 +175,19 @@ export function openGroupReceiver(path,key,{witnessUrl=null,witnessAdapter=null,
      const delivery=JSON.parse(row.body),ack=JSON.parse(row.ack)
      if(!groupDelivery(delivery)||!validEffectReceipt(delivery)||!matches(s,delivery)||row.epoch!==s.epoch||row.envelope_hash!==digest(delivery)||!verify(key,ack,'group-delivery-ack')||digest(ack.body)!==digest(binding(delivery))||sealFor(s.epoch))return reject('corrupt-effect')
      return {status:'observed',proof:sign(key,'group-read-proof',{nonce:challenge.nonce,delivery})}
+   })
+ }
+ function readCurrent(challenge){
+   if(!destinationGuarded)return localRead(challenge)
+   challenge=structuredClone(challenge)
+   const prior=localRead(challenge)
+   if(prior.status!=='observed')return prior
+   const delivery=prior.proof.body.delivery
+   const q={operation:'read',message:sign(key,'group-destination-read',binding(delivery)),authorization:null,nonce:randomUUID()}
+   return destinationCall(q).then(r=>{
+     if(!r||!validDestinationApplied(destPin(),key,pin(),r,delivery))return reject('destination-current-unconfirmed')
+     const current=localRead(challenge)
+     return digest(current)===digest(prior)?current:reject('receiver-current-changed')
    })
  }
  function audit(){return tx(()=>{

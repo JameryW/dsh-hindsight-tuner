@@ -4867,3 +4867,67 @@ idempotency/receipt contract for its actual mutation.
 node test/trajectory-group-destination.mjs
 node test/trajectory-group-destination.mjs --audit /tmp/destination-audit
 ```
+
+### V34: fail-closed recovery when the destination itself rolls back
+
+V33's independent destination was the durable effect owner. A restore of that
+database may erase both its mutation and outcome history. A retry cannot
+infer whether the earlier effect happened. V34 adds an optional independent
+monotonic **destination transition guard**, with separately pinned signing
+identity and per-member SQLite database. Fresh provisioning only; V33
+databases retain their previous behavior.
+
+For every actual destination transition (fence, mutation, or exhaustion
+seal), the destination checks the live guard, derives a stable predecessor
+and proposed successor digest, and obtains a fresh signed reservation before
+writing. The local destination transaction atomically updates the effect or
+fence, outcome and successor checkpoint. The guard finalizes exactly that
+successor before a success response is signed. No network call runs inside
+the local transaction. Signatures bind request identity, fresh nonce and
+the exact state; only a first successful reservation enables a write.
+
+Recovery distinguishes these states:
+
+| Guard state | Local checkpoint | Behavior |
+| --- | --- | --- |
+| Current | Exact current | Normal request / idempotent return |
+| Pending | Exact successor | Finalize the observed durable successor; no new mutation |
+| Pending | Predecessor or other | Quarantine: cannot infer whether an effect was lost |
+| Current | Older/different | Refuse: destination history rolled back |
+| Unavailable / invalid signature | Any | Refuse; never manufacture absence, exhaustion or success |
+
+A lost reserve response with a persisted reservation and no successor, an
+actual pre-mutation crash, and a restore erasing a post-mutation local
+successor all lead to uncertainty. V34 intentionally sacrifices availability
+in these ambiguous states (including fences) until an authoritative correct
+successor is restored or an operator resolves the incident. Retrying the
+reservation, expiring a deadline or assuming absence cannot clear it. No
+operator override is implemented here.
+
+A guarded receiver additionally performs a live, authenticated read-only
+destination observation before returning its normal proof, rechecks the
+local proof, and still requires the existing witnessed authority read.
+A restored destination cannot be treated as current just because the receiver
+retained a historical signed effect receipt. Previously returned ACKs and
+observations cannot be revoked, and this remains a check-time observation,
+not a lease.
+
+The matched stopped-worker scenarios restore the same pre-mutation local
+checkpoint after a guard reservation, with zero vs one observed mutation
+before restore. Both must refuse retry. The V33 control sees two application
+transactions separated by a destination restore, and a historical read
+accepted after restore; this is not proof of duplicate arbitrary external
+physical actions. V34 also tests local durable-successor recovery, rollback
+of a finalized transition, real partitions, authentication replay/corruption,
+independent members, late operations, bounded delivery claims and fences.
+
+Scope: guard and witness histories/keys remain outside the destination,
+receiver and source restore set. The complete database is restored while
+workers are stopped. No Byzantine, live partial corruption, all-copy
+rollback, cross-store atomicity, or arbitrary external physical exactly-once
+guarantee; no model training or inference result.
+
+```sh
+node test/trajectory-group-destination-rollback.mjs
+node test/trajectory-group-destination-rollback.mjs --audit /tmp/destination-rollback-audit
+```
