@@ -8,6 +8,7 @@ import {digest} from './trajectory.mjs'
 import {exact,str,need} from './trajectory-remote-wire.mjs'
 import {groupCheckpoint,extendsCheckpoint} from './trajectory-group-witness-wire.mjs'
 import {admissionPin,admissionRequest,signAdmission,commitAdmissionRequest,signCommitAdmission} from './trajectory-group-admission-wire.mjs'
+import {effectRequest,signEffect} from './trajectory-group-effect-wire.mjs'
 const config=c=>exact(c,['id','namespace'])&&str(c.id)&&str(c.namespace)
 export function initializeGroupWitness(path,c,{admissionPublicKey=null,commitAdmission=false}={}){
  need(typeof commitAdmission==='boolean'&&(!commitAdmission||admissionPublicKey!==null)&&config(c)&&(admissionPublicKey===null||admissionPin({id:c.id,publicKey:admissionPublicKey})),'invalid witness identity or admission key')
@@ -80,5 +81,13 @@ export function openGroupWitness(path,c,{admissionPrivateKey=null}={}){
    })
    return ['reserved','idempotent'].includes(r.status)?{...r,receipt:signCommitAdmission(admissionPrivateKey,request)}:r
  }
- return {head,record,reserve,reserveCommit,close:()=>db.close()}
+ function authorizeEffect(request){
+   if(!commitAdmission||!effectRequest(request)||request.id!==c.id||request.checkpoint.namespace!==c.namespace)return {status:'rejected',reason:'invalid-effect-request'}
+   return tx(()=>{
+     const old=checked()
+     if(digest(old)!==digest(request.checkpoint))return {status:'rejected',reason:'witness-not-current'}
+     return {status:'authorized',receipt:signEffect(admissionPrivateKey,request)}
+   })
+ }
+ return {head,record,reserve,reserveCommit,authorizeEffect,close:()=>db.close()}
 }
