@@ -2,6 +2,7 @@
  * only here, not through a production endpoint. */
 import {createServer} from 'node:http'
 import {openGroupWitness} from './trajectory-group-witness.mjs'
+import {openGroupDestination} from './trajectory-group-destination.mjs'
 import {openGroupReceiver} from './trajectory-group-receiver.mjs'
 import {openRemoteReceiver} from './trajectory-remote-receiver.mjs'
 import {openAuthority} from './trajectory-publication-cas.mjs'
@@ -9,7 +10,32 @@ import {dispatchFenceOnce,runFenceDispatch} from './trajectory-group-fence-dispa
 import {dispatchGroupOnce,runGroupDispatch} from './trajectory-group-dispatcher.mjs'
 import {dispatchRemoteOnce,runRemoteDispatch} from './trajectory-remote-dispatcher.mjs'
 const [role,path,key]=process.argv.slice(2)
-if(role==='group-witness'){
+if(role==='group-destination'){
+ const cfg=JSON.parse(key),destination=openGroupDestination(path,cfg.memberKey,cfg.privateKey)
+ let fault=null,release=null,last=null
+ const server=createServer(async(req,res)=>{
+   try{
+     if(req.method==='GET'&&req.url==='/audit'){res.end(JSON.stringify(destination.audit()));return}
+     if(req.method!=='POST'||req.url!=='/destinationExecute'){res.writeHead(404).end();return}
+     let raw='';for await(const b of req){raw+=b;if(raw.length>65536){res.writeHead(413).end();return}}
+     const f=fault;fault=null
+     if(f==='drop-before'){req.socket.destroy();return}
+     if(f==='hold-before'){process.send({held:'destination-before'});await new Promise(ok=>{release=ok})}
+     const result=destination.execute(JSON.parse(raw))
+     if(f==='drop-after'){req.socket.destroy();return}
+     if(f==='hold-after'){process.send({held:'destination-after'});await new Promise(ok=>{release=ok})}
+     if(f==='replay'&&last){res.end(JSON.stringify(last));return}
+     if(f==='corrupt'&&result.signature)result.signature='00'.repeat(64)
+     last=result;res.end(JSON.stringify(result))
+   }catch{res.writeHead(400).end()}
+ })
+ server.listen(0,'127.0.0.1',()=>process.send({ready:true,pid:process.pid,url:'http://127.0.0.1:'+server.address().port}))
+ process.on('message',m=>{
+   if(m.op==='close'){server.closeAllConnections?.();server.close(()=>{destination.close();process.exit(0)});return}
+   if(m.op==='destinationFault'){fault=m.args[0];process.send({id:m.id,value:true});return}
+   if(m.op==='releaseDestination'){release?.();release=null;process.send({id:m.id,value:true});return}
+ })
+}else if(role==='group-witness'){
  const configuration=JSON.parse(key),{admissionPrivateKey,...pin}=configuration,witness=openGroupWitness(path,pin,{admissionPrivateKey})
  let effectFault=null,releaseEffect=null,lastEffect=null
  const witnessServer=createServer(async(req,res)=>{
@@ -30,7 +56,7 @@ if(role==='group-witness'){
  process.on('message',m=>{try{if(m.op==='close'){witnessServer.closeAllConnections?.();witnessServer.close(()=>{witness.close();process.exit(0)});return}if(m.op==='effectFault'){effectFault=m.args[0];process.send({id:m.id,value:true});return}if(m.op==='releaseEffect'){releaseEffect?.();releaseEffect=null;process.send({id:m.id,value:true});return}if(m.op==='recordHold'){const [when,...args]=m.args;if(when==='before'){process.send({held:'witness-before-record'});return}if(when==='after'){witness.record(...args);process.send({held:'witness-after-record'});return}throw Error('invalid hold')}if(m.op==='reserveHold'){const [when,...args]=m.args;if(when==='before'){process.send({held:'witness-before-reserve'});return}if(when==='after'){witness.reserve(...args);process.send({held:'witness-after-reserve'});return}throw Error('invalid hold')}if(m.op==='commitReserveHold'){const [when,...args]=m.args;if(when==='before'){process.send({held:'witness-before-commit'});return}if(when==='after'){const r=witness.reserveCommit(...args);if(!r.receipt)throw Error('commit reservation refused');process.send({held:'witness-after-commit'});return}throw Error('invalid hold')}if(!['head','record','reserve','reserveCommit','authorizeEffect'].includes(m.op))throw Error('unsupported witness operation');process.send({id:m.id,value:witness[m.op](...m.args)})}catch(e){process.send({id:m.id,error:e.message})}})
 }else if(role==='receiver'||role==='group-receiver'){
  const cfg=role==='group-receiver'&&key.startsWith('{')?JSON.parse(key):{memberKey:key}
- const receiver=role==='group-receiver'?openGroupReceiver(path,cfg.memberKey,{witnessUrl:cfg.witnessUrl??null}):openRemoteReceiver(path,key)
+ const receiver=role==='group-receiver'?openGroupReceiver(path,cfg.memberKey,{witnessUrl:cfg.witnessUrl??null,destinationUrl:cfg.destinationUrl??null}):openRemoteReceiver(path,key)
  const server=createServer(async(req,res)=>{
    try{
      if(req.method==='GET'&&req.url==='/audit'){res.end(JSON.stringify(receiver.audit()));return}

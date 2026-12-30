@@ -1,0 +1,80 @@
+/** V33: destination owns the mutation and receipt in one transaction.
+ * A receiver is only a recoverable projection, never the effect owner.
+ * The independently retained destination DB is the idempotency boundary. */
+import {sign as edSign,verify as edVerify,createPublicKey} from 'node:crypto'
+import {DatabaseSync} from 'node:sqlite'
+import {digest} from './trajectory.mjs'
+import {exact,need,verify,str} from './trajectory-remote-wire.mjs'
+import {identity,keyHash,groupFence,groupBinding,groupDelivery,binding} from './trajectory-group-wire.mjs'
+import {admissionPin} from './trajectory-group-admission-wire.mjs'
+import {fromGroupBinding} from './trajectory-group-witness-wire.mjs'
+import {MAX_REMOTE_ATTEMPTS} from './trajectory-remote-dispatch-state.mjs'
+import {verifyEffect} from './trajectory-group-effect-wire.mjs'
+export const destinationId=b=>digest({kind:'group-destination-effect',binding:b})
+const rejected=reason=>({status:'rejected',reason})
+const domain=(id,requestHash,outcome)=>digest({kind:'group-destination-response',id,requestHash,outcome})
+export function verifyDestination(pin,response,requestHash){
+ try{return admissionPin(pin)&&exact(response,['id','requestHash','outcome','signature'])&&response.id===pin.id&&response.requestHash===requestHash&&/^[0-9a-f]{128}$/.test(response.signature)&&edVerify(null,Buffer.from(domain(response.id,response.requestHash,response.outcome)),pin.publicKey,Buffer.from(response.signature,'hex'))}catch{return false}
+}
+export function destinationOperation(key,witnessPin,q){
+ if(!exact(q,['operation','message','authorization','nonce'])||!str(q.nonce))return null
+ const {operation,message:m,authorization:a}=q
+ if(operation==='fence')return a===null&&verify(key,m,'group-fence')&&groupFence(m.body)?m.body:null
+ if(!['dispatch','lookup','seal'].includes(operation))return null
+ if(operation==='dispatch'&&(!verify(key,m,'group-dispatch-delivery')||!exact(m.body,['delivery','attemptId','ordinal'])||!groupDelivery(m.body.delivery)||!str(m.body.attemptId)||!Number.isSafeInteger(m.body.ordinal)||m.body.ordinal<1||m.body.ordinal>MAX_REMOTE_ATTEMPTS))return null
+ if(operation!=='dispatch'&&(!verify(key,m,'group-dispatch-'+operation)||!exact(m.body,['binding','attemptId'])||!groupBinding(m.body.binding)||!str(m.body.attemptId)))return null
+ const b=operation==='dispatch'?binding(m.body.delivery):m.body.binding,r=a?.request
+ return r&&verifyEffect(witnessPin,a,r)&&r.operation===operation&&r.messageHash===digest(m)&&r.member===b.member&&digest(r.checkpoint)===digest(fromGroupBinding(b))?b:null
+}
+export function validDestinationApplied(pin,key,witnessPin,response,b){
+ try{
+   if(!verifyDestination(pin,response,response.requestHash))return false
+   const o=response.outcome
+   return o.status==='applied'&&o.effectId===destinationId(binding(b))&&digest(o.delivery)===digest(b)&&digest(destinationOperation(key,witnessPin,o.original))===digest(binding(b))&&o.original.operation==='dispatch'&&digest(o.original.message.body.delivery)===digest(b)
+ }catch{return false}
+}
+export function initializeGroupDestination(path,{namespace,member,key,witnessPin,destinationPin}){
+ need(str(namespace)&&identity(member)&&admissionPin(witnessPin)&&admissionPin(destinationPin),'invalid destination configuration')
+ const db=new DatabaseSync(path)
+ try{
+   db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+   CREATE TABLE destination_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1),namespace TEXT NOT NULL,member TEXT NOT NULL,key_hash TEXT NOT NULL,witness_pin TEXT NOT NULL,destination_pin TEXT NOT NULL,epoch INTEGER NOT NULL,fence TEXT,retired INTEGER NOT NULL);
+   CREATE TABLE outcomes(epoch INTEGER PRIMARY KEY,effect_id TEXT NOT NULL UNIQUE,binding_hash TEXT NOT NULL,outcome TEXT NOT NULL);
+   CREATE TABLE mutations(sequence INTEGER PRIMARY KEY AUTOINCREMENT,effect_id TEXT NOT NULL,result_hash TEXT NOT NULL);`)
+   db.prepare('INSERT INTO destination_state VALUES(1,?,?,?,?,?,0,NULL,0)').run(namespace,member,keyHash(key),JSON.stringify(witnessPin),JSON.stringify(destinationPin))
+ }finally{db.close()}
+}
+export function openGroupDestination(path,key,privateKey){
+ const db=new DatabaseSync(path);db.exec('PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;')
+ const state=()=>db.prepare('SELECT * FROM destination_state').get()
+ let witnessPin,pin
+ try{const s=state();need(s?.key_hash===keyHash(key),'destination key mismatch');witnessPin=JSON.parse(s.witness_pin);pin=JSON.parse(s.destination_pin);need(createPublicKey(privateKey).export({type:'spki',format:'pem'})===pin.publicKey,'destination signing key mismatch')}catch(e){db.close();throw e}
+ const tx=fn=>{db.exec('BEGIN IMMEDIATE');try{const x=fn();db.exec('COMMIT');return x}catch(e){db.exec('ROLLBACK');throw e}}
+ function execute(q){
+   const b=destinationOperation(key,witnessPin,q);if(!b)return rejected('invalid-destination-operation')
+   const requestHash=digest(q),outcome=tx(()=>{
+     const s=state()
+     if(s.namespace!==b.namespace||s.member!==b.member)return rejected('wrong-destination')
+     if(q.operation==='fence'){
+       if(s.fence&&digest(JSON.parse(s.fence))===digest(b))return {status:'fenced',fenceHash:digest(b)}
+       if(s.retired||(s.epoch===0?b.action!=='join':b.action==='join'||b.epoch!==s.epoch+1))return rejected('destination-fence-sequence')
+       db.prepare('UPDATE destination_state SET epoch=?,fence=?,retired=?').run(b.epoch,JSON.stringify(b),b.action==='retire'?1:0)
+       return {status:'fenced',fenceHash:digest(b)}
+     }
+     const f=s.fence?JSON.parse(s.fence):null
+     if(!f||s.retired||!['namespace','member','epoch','token','sourceHash','membersHash'].every(k=>b[k]===f[k]))return rejected('destination-fence-mismatch')
+     const id=destinationId(b),prior=db.prepare('SELECT * FROM outcomes WHERE epoch=?').get(b.epoch)
+     if(prior)return prior.effect_id===id&&prior.binding_hash===digest(b)?JSON.parse(prior.outcome):rejected('destination-conflict')
+     if(q.operation==='lookup')return {status:'absent',effectId:id}
+     const result=q.operation==='seal'?{status:'sealed',effectId:id}:{status:'applied',effectId:id,delivery:q.message.body.delivery,original:q}
+     // The actual fixture mutation is the independent append-only log, not
+     // a count of rows in the receiver's restorable projection.
+     if(result.status==='applied')db.prepare('INSERT INTO mutations(effect_id,result_hash) VALUES(?,?)').run(id,b.resultHash)
+     db.prepare('INSERT INTO outcomes VALUES(?,?,?,?)').run(b.epoch,id,digest(b),JSON.stringify(result))
+     return result
+   })
+   return {id:pin.id,requestHash,outcome,signature:edSign(null,Buffer.from(domain(pin.id,requestHash,outcome)),privateKey).toString('hex')}
+ }
+ function audit(){return tx(()=>({member:state().member,epoch:state().epoch,applications:db.prepare('SELECT count(*) AS n FROM mutations').get().n,distinctEffects:db.prepare('SELECT count(DISTINCT effect_id) AS n FROM mutations').get().n,seals:db.prepare("SELECT count(*) AS n FROM outcomes WHERE json_extract(outcome,'$.status')='sealed'").get().n}))}
+ return {execute,audit,close:()=>db.close()}
+}
