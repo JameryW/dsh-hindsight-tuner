@@ -13,3 +13,12 @@ export function signAdmission(key,request){
 export function verifyAdmission(pin,receipt,request){
  try{return admissionPin(pin)&&admissionRequest(request)&&request.id===pin.id&&exact(receipt,['request','signature'])&&digest(receipt.request)===digest(request)&&typeof receipt.signature==='string'&&/^[0-9a-f]{128}$/.test(receipt.signature)&&verify(null,Buffer.from(digest({kind:'group-epoch-admission',request})),pin.publicKey,Buffer.from(receipt.signature,'hex'))}catch{return false}
 }
+
+export const commitAdmissionRequest=r=>exact(r,['id','nonce','priorHash','intentHash','checkpoint'])&&str(r.id)&&str(r.nonce)&&hash(r.priorHash)&&hash(r.intentHash)&&groupCheckpoint(r.checkpoint)&&r.checkpoint.commit!==null
+export function signCommitAdmission(key,request){
+ need(commitAdmissionRequest(request)&&createPrivateKey(key).asymmetricKeyType==='ed25519','invalid commit reservation signing key/request')
+ return {request,signature:sign(null,Buffer.from(digest({kind:'group-commit-admission',request})),key).toString('hex')}
+}
+export function verifyCommitAdmission(pin,receipt,request){
+ try{return admissionPin(pin)&&commitAdmissionRequest(request)&&request.id===pin.id&&exact(receipt,['request','signature'])&&digest(receipt.request)===digest(request)&&typeof receipt.signature==='string'&&/^[0-9a-f]{128}$/.test(receipt.signature)&&verify(null,Buffer.from(digest({kind:'group-commit-admission',request})),pin.publicKey,Buffer.from(receipt.signature,'hex'))}catch{return false}
+}

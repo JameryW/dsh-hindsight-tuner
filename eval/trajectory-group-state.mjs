@@ -56,7 +56,7 @@ export function initializeGroupBootstrap(db,config,source){
    db.prepare('INSERT INTO group_requirements VALUES(?,?,?,?,NULL)').run(1,id,keyHash(lookupKey(config.keys,id)),JSON.stringify(body))
  }
 }
-export function createGroup({db,transaction,state,current,enabled,keys,managed=false,managedFence=false,managedBootstrap=false,admissionEnabled=false}){
+export function createGroup({db,transaction,state,current,enabled,keys,managed=false,managedFence=false,managedBootstrap=false,admissionEnabled=false,commitIntent=()=>null}){
  const required=()=>need(enabled,'group authority not initialized')
  const gs=()=>db.prepare('SELECT * FROM group_state').get()
  const intent=()=>db.prepare('SELECT * FROM group_intent').get()
@@ -78,7 +78,7 @@ export function createGroup({db,transaction,state,current,enabled,keys,managed=f
  function prepareGroup(source,nextMembers=null){
    required();resolveRevenue(source)
    return transaction(()=>{
-     need(!bootPending(),'initial bootstrap pending')
+     need(!bootPending(),'initial bootstrap pending');need(!commitIntent(),'commit admission pending')
      const a=state(),g=gs(),old=active(),next=members(nextMembers??old),h=membershipHash(next),sourceHash=digest(source),p=intent()
      if(p){
        need(p.source_hash===sourceHash&&p.members_hash===h,'different group publication pending')

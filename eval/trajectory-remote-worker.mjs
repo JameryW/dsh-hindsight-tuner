@@ -11,7 +11,7 @@ import {dispatchRemoteOnce,runRemoteDispatch} from './trajectory-remote-dispatch
 const [role,path,key]=process.argv.slice(2)
 if(role==='group-witness'){
  const configuration=JSON.parse(key),{admissionPrivateKey,...pin}=configuration,witness=openGroupWitness(path,pin,{admissionPrivateKey})
- process.on('message',m=>{try{if(m.op==='close'){witness.close();process.exit(0)}if(m.op==='recordHold'){const [when,...args]=m.args;if(when==='before'){process.send({held:'witness-before-record'});return}if(when==='after'){witness.record(...args);process.send({held:'witness-after-record'});return}throw Error('invalid hold')}if(m.op==='reserveHold'){const [when,...args]=m.args;if(when==='before'){process.send({held:'witness-before-reserve'});return}if(when==='after'){witness.reserve(...args);process.send({held:'witness-after-reserve'});return}throw Error('invalid hold')}if(!['head','record','reserve'].includes(m.op))throw Error('unsupported witness operation');process.send({id:m.id,value:witness[m.op](...m.args)})}catch(e){process.send({id:m.id,error:e.message})}})
+ process.on('message',m=>{try{if(m.op==='close'){witness.close();process.exit(0)}if(m.op==='recordHold'){const [when,...args]=m.args;if(when==='before'){process.send({held:'witness-before-record'});return}if(when==='after'){witness.record(...args);process.send({held:'witness-after-record'});return}throw Error('invalid hold')}if(m.op==='reserveHold'){const [when,...args]=m.args;if(when==='before'){process.send({held:'witness-before-reserve'});return}if(when==='after'){witness.reserve(...args);process.send({held:'witness-after-reserve'});return}throw Error('invalid hold')}if(m.op==='commitReserveHold'){const [when,...args]=m.args;if(when==='before'){process.send({held:'witness-before-commit'});return}if(when==='after'){const r=witness.reserveCommit(...args);if(!r.receipt)throw Error('commit reservation refused');process.send({held:'witness-after-commit'});return}throw Error('invalid hold')}if(!['head','record','reserve','reserveCommit'].includes(m.op))throw Error('unsupported witness operation');process.send({id:m.id,value:witness[m.op](...m.args)})}catch(e){process.send({id:m.id,error:e.message})}})
  process.send({ready:true,pid:process.pid})
 }else if(role==='receiver'||role==='group-receiver'){
  const receiver=role==='group-receiver'?openGroupReceiver(path,key):openRemoteReceiver(path,key)
@@ -60,11 +60,17 @@ if(role==='group-witness'){
      if(role==='group-dispatcher'&&m.op==='dispatchFenceLoop'){
        const value=await runFenceDispatch(authority,...m.args);process.send({id:m.id,value});return
      }
-     if(role.startsWith('group-'))allowed.push('bootstrapGroup','prepareGroup','resumeGroup','ackGroupFence','finishGroup','groupEnvelope','ackGroupDelivery','groupStatus','inspectGroup','claimGroup','failGroup','settleGroup','groupDispatchClock','advanceGroupClock','groupDispatchStatus','claimFence','failFence','settleFence','fenceClock','advanceFenceClock','fenceStatus','validateGroupRead','observeGroupCheckpoint','prepareGroupAdmission')
+     if(role.startsWith('group-'))allowed.push('bootstrapGroup','prepareGroup','resumeGroup','ackGroupFence','finishGroup','groupEnvelope','ackGroupDelivery','groupStatus','inspectGroup','claimGroup','failGroup','settleGroup','groupDispatchClock','advanceGroupClock','groupDispatchStatus','claimFence','failFence','settleFence','fenceClock','advanceFenceClock','fenceStatus','validateGroupRead','observeGroupCheckpoint','prepareGroupAdmission','prepareGroupCommit','resumeGroupCommit','finishGroupCommit','commitAdmissionPin','inspectGroupCommitAdmission')
      if(role==='group-authority'&&m.op==='finishGroupHold'){
        const [when,...args]=m.args
        if(when==='before'){process.send({held:'source-before-activation'});return}
        if(when==='after'){const r=authority.finishGroup(...args);if(!['activated','published'].includes(r.status))throw Error('activation not committed');process.send({held:'source-after-activation'});return}
+       throw Error('invalid hold')
+     }
+     if(role==='group-authority'&&m.op==='finishCommitHold'){
+       const [when,...args]=m.args
+       if(when==='before'){process.send({held:'source-before-commit'});return}
+       if(when==='after'){const r=authority.finishGroupCommit(...args);if(r.status!=='committed')throw Error('commit not persisted');process.send({held:'source-after-commit'});return}
        throw Error('invalid hold')
      }
      if(!allowed.includes(m.op))throw Error('unsupported operation')

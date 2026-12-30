@@ -8,7 +8,8 @@ import {resolveRevenue} from './trajectory-execution-gate.mjs'
 import {sign,verify,fenceBody,receiptBody} from './trajectory-remote-wire.mjs'
 import {groupDispatchSchema,initializeGroupDispatch,validGroupDispatch} from './trajectory-group-dispatch-state.mjs'
 import {fenceDispatchSchema,initializeFenceDispatch,validFenceDispatch} from './trajectory-group-fence-state.mjs'
-import {admissionPin} from './trajectory-group-admission-wire.mjs'
+import {admissionPin,verifyCommitAdmission} from './trajectory-group-admission-wire.mjs'
+import {groupCheckpoint,extendsCheckpoint} from './trajectory-group-witness-wire.mjs'
 import {groupSchema,groupBootstrapSchema,groupAdmissionSchema,initializeGroup,initializeGroupBootstrap,createGroup} from './trajectory-group-state.mjs'
 import {dispatchSchema,createRemoteDispatch,REMOTE_LEASE_MS,validLeaseMs} from './trajectory-remote-dispatch-state.mjs'
 const need=(x,m)=>{if(!x)throw Error(m)},obj=x=>x!==null&&typeof x==='object'&&!Array.isArray(x)
@@ -61,6 +62,7 @@ END;
 export function initializeAuthority(path,source,{enableOutbox=false,remote=null,group=null}={}){
  need(!group||(!enableOutbox&&!remote&&(!group.dispatch||validGroupDispatch(group.dispatch))&&(!group.fenceDispatch||validFenceDispatch(group.fenceDispatch))&&(group.bootstrap===undefined||group.bootstrap==='managed'&&validFenceDispatch(group.fenceDispatch))),'invalid or nonexclusive group store')
  need(!remote||(!enableOutbox&&str(remote.namespace)&&str(remote.token)&&(!remote.dispatch||(['manual','wall'].includes(remote.dispatch.clock)&&validLeaseMs(remote.dispatch.leaseMs??REMOTE_LEASE_MS)))),'invalid remote scope')
+ need(group?.commitAdmission===undefined||group.commitAdmission===true&&admissionPin(group.admission),'invalid commit admission configuration')
  need(group?.admission===undefined||group.bootstrap==='managed'&&admissionPin(group.admission),'invalid witness admission pin')
  resolveRevenue(source)
  const db=new DatabaseSync(path)
@@ -69,7 +71,7 @@ export function initializeAuthority(path,source,{enableOutbox=false,remote=null,
    db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;')
    // Fresh managed bootstrap installs schema, snapshot, intent and queue atomically.
    if(managedBootstrap)db.exec('BEGIN IMMEDIATE')
-   db.exec(schema);if(enableOutbox)db.exec(outboxSchema);if(remote)db.exec(remoteSchema);if(group)db.exec(groupSchema);if(group?.dispatch)db.exec(groupDispatchSchema);if(group?.fenceDispatch)db.exec(fenceDispatchSchema);if(remote?.dispatch)db.exec(dispatchSchema);if(managedBootstrap)db.exec(groupBootstrapSchema);if(group?.admission)db.exec(groupAdmissionSchema)
+   db.exec(schema);if(enableOutbox)db.exec(outboxSchema);if(remote)db.exec(remoteSchema);if(group)db.exec(groupSchema);if(group?.dispatch)db.exec(groupDispatchSchema);if(group?.fenceDispatch)db.exec(fenceDispatchSchema);if(remote?.dispatch)db.exec(dispatchSchema);if(managedBootstrap)db.exec(groupBootstrapSchema);if(group?.admission)db.exec(groupAdmissionSchema);if(group?.commitAdmission)db.exec('CREATE TABLE group_commit_intent(singleton INTEGER PRIMARY KEY CHECK(singleton=1),id TEXT NOT NULL,request TEXT NOT NULL); CREATE TABLE group_commit_receipts(commit_id TEXT PRIMARY KEY REFERENCES commits(id),receipt TEXT NOT NULL,receipt_hash TEXT NOT NULL)')
    if(!managedBootstrap)db.exec('BEGIN IMMEDIATE')
    if(remote?.dispatch)db.prepare('INSERT INTO remote_dispatch_clock VALUES(1,?,?,?)').run(remote.dispatch.clock,remote.dispatch.clock==='manual'?0:Date.now(),remote.dispatch.leaseMs??REMOTE_LEASE_MS)
    if(group)initializeGroup(db,group);if(group?.dispatch)initializeGroupDispatch(db,group.dispatch);if(group?.fenceDispatch)initializeFenceDispatch(db,group.fenceDispatch);if(remote)db.prepare('INSERT INTO remote_state VALUES(1,?,?)').run(remote.namespace,remote.token)
@@ -88,6 +90,8 @@ export function openAuthority(path,{remoteKey=null,groupKeys=null}={}){
  const managedBootstrap=!!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='group_bootstrap'").get()
  const bootstrapPending=()=>managedBootstrap&&db.prepare('SELECT activated FROM group_bootstrap WHERE singleton=1').get()?.activated!==1
  const admissionEnabled=!!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='group_admission'").get()
+ const commitAdmissionEnabled=!!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='group_commit_intent'").get()
+ const commitIntent=()=>commitAdmissionEnabled?db.prepare('SELECT * FROM group_commit_intent WHERE singleton=1').get():null
  const managedFence=!!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='group_fence_clock'").get()
  const managedGroup=!!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='group_dispatch_clock'").get()
  const managedDispatch=!!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='remote_dispatch_clock'").get()
@@ -114,9 +118,8 @@ export function openAuthority(path,{remoteKey=null,groupKeys=null}={}){
      return {epoch,sourceHash:digest(source)}
    })
  }
- function commit({session,requestId,receipt,result}){
+ function validateCommit({session,requestId,receipt,result}){
    if(!str(session)||!str(requestId)||!exact(receipt,['id','session','purpose','epoch','sourceHash'])||!str(receipt.id)||!obj(result))return refusal('invalid-request')
-   return transaction(()=>{
      if(bootstrapPending())return refusal('bootstrap-pending')
      if(pending())return refusal('publication-pending')
      const a=state(),r=readRow(receipt.id)
@@ -131,11 +134,70 @@ export function openAuthority(path,{remoteKey=null,groupKeys=null}={}){
        return refusal('idempotency-conflict')
      }
      if(a.current_commit!==null)return refusal('already-committed')
-     const id=randomUUID()
-     db.prepare('INSERT INTO commits VALUES (?,?,?,?,?,?,?)').run(id,r.epoch,session,requestId,r.id,digest(result),JSON.stringify(result))
-     const changed=db.prepare('UPDATE authority SET current_commit=? WHERE singleton=1 AND epoch=? AND current_commit IS NULL').run(id,r.epoch)
-     need(changed.changes===1,'CAS failed inside transaction')
-     return {status:'committed',commitId:id,epoch:r.epoch}
+     return {status:'eligible',read:r}
+ }
+ function insertCommit(id,{session,requestId,receipt,result}){
+   const r=readRow(receipt.id)
+   db.prepare('INSERT INTO commits VALUES (?,?,?,?,?,?,?)').run(id,r.epoch,session,requestId,r.id,digest(result),JSON.stringify(result))
+   need(db.prepare('UPDATE authority SET current_commit=? WHERE singleton=1 AND epoch=? AND current_commit IS NULL').run(id,r.epoch).changes===1,'CAS failed inside transaction')
+   return {status:'committed',commitId:id,epoch:r.epoch}
+ }
+ function commit(request){
+   return transaction(()=>{
+     const v=validateCommit(request)
+     if(v.status!=='eligible')return v
+     if(commitAdmissionEnabled)return refusal('commit-admission-required')
+     return insertCommit(randomUUID(),request)
+   })
+ }
+ let commitChallenge=null
+ const commitAdmissionPin=()=>commitAdmissionEnabled?{id:db.prepare('SELECT id FROM group_admission WHERE singleton=1').get().id,namespace:db.prepare('SELECT namespace FROM group_state').get().namespace}:null
+ function commitCheckpoint(id,request){
+   const a=state(),g=db.prepare('SELECT * FROM group_state').get()
+   return {namespace:g.namespace,epoch:a.epoch,token:g.token,sourceHash:a.source_hash,membersHash:g.members_hash,commit:{commitId:id,readId:request.receipt.id,session:request.session,resultHash:digest(request.result)}}
+ }
+ function prepareGroupCommit(request,prior){
+   return transaction(()=>{
+     commitChallenge=null
+     if(!commitAdmissionEnabled)return refusal('commit-admission-not-enabled')
+     if(!exact(request,['session','requestId','receipt','result']))return refusal('invalid-request')
+     const v=validateCommit(request);if(v.status==='idempotent')return groupCheckpoint(prior)&&digest(prior)===digest(commitCheckpoint(v.commitId,request))?v:refusal('witness-commit-conflict')
+     if(v.status!=='eligible')return v
+     if(!groupCheckpoint(prior))return refusal('invalid-witness-head')
+     const p=commitIntent(),id=p?.id??randomUUID()
+     if(p&&digest(parse(p.request))!==digest(request))return refusal('different-commit-pending')
+     const next=commitCheckpoint(id,request)
+     if(prior.epoch!==next.epoch||!extendsCheckpoint(prior,next)||prior.commit!==null&&(!p||digest(prior)!==digest(next)))return refusal('witness-commit-conflict')
+     if(!p)db.prepare('INSERT INTO group_commit_intent VALUES(1,?,?)').run(id,JSON.stringify(request))
+     commitChallenge={id:commitAdmissionPin().id,nonce:randomUUID(),priorHash:digest(prior),intentHash:digest(request),checkpoint:next}
+     return {status:'prepared',request:structuredClone(commitChallenge)}
+   })
+ }
+ function resumeGroupCommit(){return transaction(()=>{const p=commitIntent();return p?{commitId:p.id,request:parse(p.request)}:null})}
+ function finishGroupCommit(receipt){
+   return transaction(()=>{
+     const challenge=commitChallenge;commitChallenge=null
+     const p=commitIntent()
+     if(!p||!challenge)return refusal('no-commit-challenge')
+     const request=parse(p.request),v=validateCommit(request)
+     if(v.status!=='eligible')return v
+     const pin=db.prepare('SELECT id,publicKey FROM group_admission WHERE singleton=1').get()
+     if(challenge.intentHash!==digest(request)||digest(challenge.checkpoint)!==digest(commitCheckpoint(p.id,request))||!verifyCommitAdmission(pin,receipt,challenge))return refusal('commit-admission-required')
+     const result=insertCommit(p.id,request)
+     db.prepare('INSERT INTO group_commit_receipts VALUES(?,?,?)').run(p.id,JSON.stringify(receipt),digest(receipt))
+     db.exec('DELETE FROM group_commit_intent')
+     return result
+   })
+ }
+ function inspectGroupCommitAdmission(id){
+   if(!commitAdmissionEnabled)return null
+   return transaction(()=>{
+     const row=db.prepare('SELECT w.*,c.epoch,c.read_id,c.session,c.request_id,c.result_hash,c.result,r.source_hash,r.purpose FROM group_commit_receipts w JOIN commits c ON c.id=w.commit_id JOIN reads r ON r.id=c.read_id WHERE w.commit_id=?').get(id)
+     if(!row)return null
+     const receipt=parse(row.receipt),q=receipt.request,cp=q?.checkpoint,pin=db.prepare('SELECT id,publicKey FROM group_admission WHERE singleton=1').get()
+     const request={session:row.session,requestId:row.request_id,receipt:{id:row.read_id,session:row.session,purpose:row.purpose,epoch:row.epoch,sourceHash:row.source_hash},result:parse(row.result)}
+     need(digest(receipt)===row.receipt_hash&&verifyCommitAdmission(pin,receipt,q)&&q.intentHash===digest(request)&&cp.epoch===row.epoch&&cp.sourceHash===row.source_hash&&cp.commit.commitId===id&&cp.commit.readId===row.read_id&&cp.commit.session===row.session&&cp.commit.resultHash===row.result_hash&&digest(request.result)===row.result_hash,'corrupt commit admission journal')
+     return {commitId:id,epoch:row.epoch,receiptHash:row.receipt_hash,checkpointHash:digest(cp)}
    })
  }
  /** Never hand out a current permit for an archived or now obsolete commit.
@@ -218,6 +280,6 @@ export function openAuthority(path,{remoteKey=null,groupKeys=null}={}){
  }
  function remoteStatus(){remoteRequired();return transaction(()=>({epoch:state().epoch,pending:pending()?.epoch??null,fences:db.prepare('SELECT epoch,ack_hash AS ackHash FROM remote_fences ORDER BY epoch').all(),outbox:db.prepare('SELECT epoch,status,ack_hash AS ackHash FROM remote_outbox ORDER BY epoch').all()}))}
  const dispatch=createRemoteDispatch({db,transaction,current,state,remoteState,remoteRequired,remoteKey,enabled:managedDispatch})
- const group=createGroup({db,transaction,current,state,enabled:groupEnabled,keys:groupKeys,managed:managedGroup,managedFence,managedBootstrap,admissionEnabled})
- return {...group,...dispatch,read,publish,commit,current,archive,prepareRemote,resumeRemote,finishRemote,remoteEnvelope,ackRemote,inspectRemote,remoteStatus,close:()=>db.close()}
+ const group=createGroup({db,transaction,current,state,enabled:groupEnabled,keys:groupKeys,managed:managedGroup,managedFence,managedBootstrap,admissionEnabled,commitIntent})
+ return {...group,...dispatch,read,publish,commit,commitAdmissionPin,prepareGroupCommit,resumeGroupCommit,finishGroupCommit,inspectGroupCommitAdmission,current,archive,prepareRemote,resumeRemote,finishRemote,remoteEnvelope,ackRemote,inspectRemote,remoteStatus,close:()=>db.close()}
 }

@@ -4665,3 +4665,80 @@ rollback control. The runner activates bootstrap and later epochs with
 admission before the scripted Gate's existing durable outbox protocol;
 sealed captures are checked unchanged. These are deterministic harness
 tests, not new model inference, training or production behavior.
+
+### V31: Witness-before-commit admission (fresh opt-in)
+
+V30 pins epoch activation but deliberately does not reserve a result
+commit within that epoch. V31 closes this gap for newly provisioned
+managed groups using `group.commitAdmission:true` together with V30
+`group.admission`. Provision the separate witness with both
+`admissionPublicKey` and `commitAdmission:true`. Both modes are durable;
+old V30 stores are not migrated implicitly.
+
+- The normal source `commit` still validates a real current read and
+  exact authoritative result, but refuses new commits on V31 stores.
+  `prepareGroupCommit(request, prior)` validates the same predicates
+  and the witnessed exact active epoch. In a source transaction it
+  allocates one commit ID and persists the precise request (session,
+  request ID, read receipt, result) in a singleton pending intent.
+  Concurrent different requests cannot replace it. Pending commit
+  admission prevents preparation of a new epoch.
+- The independent witness accepts `reserveCommit` only for the exact
+  reserved epoch, null-to-commit or exact idempotent recovery. CAS
+  compares the full prior checkpoint. Unlike V30, ordinary
+  observation-only `record` cannot establish a new commit.
+  The witness signs a distinct Ed25519 commit-domain challenge only
+  after durable reservation; it binds the original epoch, commit ID,
+  read ID, session, result hash, prior hash and exact intent hash.
+- `finishGroupCommit` consumes its fresh source-handle challenge,
+  revalidates the original durable intent and read/result with the
+  active epoch, checks the signature and atomically inserts the
+  commit, updates the current pointer, triggers per-member outbox
+  enqueue, stores the exact signed receipt in the source journal, and
+  removes pending intent. `inspectGroupCommitAdmission` checks its
+  signature, intent and commit/read/result binding without exposing
+  result bytes. No current permit or delivery before
+  successful commit. A stale signed receipt cannot authorize a new
+  source process. After crash, `resumeGroupCommit` returns the exact
+  pending request and ID; a fresh challenge resumes the same
+  reservation. A source restored before the intent cannot invent a
+  commit matching an already reserved witness. A committed same
+  request is idempotent, including a lost source reply if the current
+  witness exactly matches. No replacement/cancel path.
+- The actual scripted Gate obtains the same source read receipt as
+  before. Its trusted adapter uses loopback HTTP via the existing
+  evaluation proxy to call the separate witness process, keeping the
+  private key out of the Gate child. The source identity is pinned
+  by the initialized database, not model output. The runner checks
+  the witness commit before first destination delivery and the
+  sealed trajectory row is unchanged by later publication/dispatch.
+
+The scope is still trusted non-adversarial recovery with stopped
+source/dispatcher processes during restore and an independent
+witness and key outside the restore set. The source and witness
+transactions are not atomic together. A crash after witness
+reservation and loss of the exact source intent may require
+operator restore; never synthesize a replacement or clear the
+witness. Pending intent may block epoch advancement indefinitely.
+An older restored already-committed pointer or raw receiver effect
+is not made rollback-aware by commit admission; use V29 witnessed
+reads for verified observations. No online rollback defense,
+witness rollback/replacement defense, Byzantine guarantees,
+cross-service exactly-once, production authentication, HA or
+availability under partition. The test proxy is loopback-only and
+trusted, not a general production endpoint. No model training
+or capability claim.
+
+```sh
+node test/trajectory-group-commit-admission.mjs
+node test/trajectory-group-commit-admission.mjs --audit /tmp/commit-admission-audit
+```
+
+Matched V30/V31 same-epoch rollback schedules compare a commit
+that was delivered without any post-commit witness read, followed
+by source and receiver restoration. Separate positive controls
+include exact-intent recovery after witness reservation, concurrent
+source requests, legitimate next epoch, and idempotent lost source
+reply. Fault injection uses independent SQLite processes, actual
+backup/restore, HTTP receiver effects, hard deaths and transaction
+abort. The scripted Gate runs the existing eight-case delivery plan.
