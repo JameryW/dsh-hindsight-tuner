@@ -4814,3 +4814,56 @@ bounded attempts, ahead reservation before activation, exact
 newer restore, and same-commit replay after rollback. The
 scripted Gate uses the same eight-task plan and actual durable
 source/Receiver paths. No model inference/training gain claimed.
+
+### V33: independent destination apply-or-return ledger
+
+V32 authenticates a live witness checkpoint before installing a receiver row,
+but the same valid commit can be installed again if the receiver is restored
+to its pre-effect backup. V33 optionally provisions an independent destination
+per member incarnation. This is a fresh-mode fixture, not an automatic
+migration. A receiver is a recoverable projection of the destination outcome.
+
+- The effect identifier hashes the complete group binding (namespace, member
+  generation, epoch/token, source/membership hashes, commit/read/session and
+  result hash). It is independent of transport attempts and fresh nonces.
+- The destination authenticates the source message and exact witness
+  operation receipt, checks its own durable member fence, and atomically
+  writes its mutation log and terminal outcome. A conflicting binding is
+  refused; a retry receives the previously committed result. Seal and apply
+  linearize in the same transaction domain. Absence is not a terminal outcome.
+- A distinct Ed25519 destination pin authenticates the response against the
+  entire request, including a fresh receiver nonce. Lookup/seal can recover
+  an applied result and original authorization after receiver rollback.
+  The local projection, original witness receipt and destination receipt are
+  committed together. No destination response means no success/absence/
+  exhaustion ACK; bounded delivery claims still require reconciliation.
+- Fence ACKs are issued only after the destination and receiver each
+  durably install the fence. A delayed operation cannot mutate a destination
+  already fenced to another epoch. A lost destination fence reply is
+  retried, not bypassed. The witnessed read protocol remains required for
+  current-result observations; this is not a cross-store read lease.
+
+The matched cases stop before mutation and after durable mutation but before
+the reply, restore identical pending source/receiver observations, retry, and
+read the independent destination mutation log (which is never restored).
+Both must end with exactly one mutation; the latter must already show one
+before retry. The V32 comparison observes two successful local installations
+across rollback, **not** two proven external physical effects. Additional
+faults cover transactional aborts, seal/apply ordering, lost replies,
+partition, stale fencing, signature replay, and concurrent retries. The
+scripted Gate exercises the existing 8-task/24-destination flow; no training
+or model capability result is implied.
+
+Scope: a trusted, independently retained SQLite destination and witness,
+loopback HTTP, cooperative stopped-worker restores. The mutation here is a
+transactional fixture log, not arbitrary external API calls, payments,
+physical actions, Byzantine operation, or whole-system disaster recovery.
+The protocol does not guarantee availability during partitions or undo
+effects already committed. Rolling back the destination itself is outside
+the tested guarantee; an external service must own an equivalent durable
+idempotency/receipt contract for its actual mutation.
+
+```sh
+node test/trajectory-group-destination.mjs
+node test/trajectory-group-destination.mjs --audit /tmp/destination-audit
+```
