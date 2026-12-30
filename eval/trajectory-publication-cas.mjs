@@ -8,7 +8,8 @@ import {resolveRevenue} from './trajectory-execution-gate.mjs'
 import {sign,verify,fenceBody,receiptBody} from './trajectory-remote-wire.mjs'
 import {groupDispatchSchema,initializeGroupDispatch,validGroupDispatch} from './trajectory-group-dispatch-state.mjs'
 import {fenceDispatchSchema,initializeFenceDispatch,validFenceDispatch} from './trajectory-group-fence-state.mjs'
-import {groupSchema,groupBootstrapSchema,initializeGroup,initializeGroupBootstrap,createGroup} from './trajectory-group-state.mjs'
+import {admissionPin} from './trajectory-group-admission-wire.mjs'
+import {groupSchema,groupBootstrapSchema,groupAdmissionSchema,initializeGroup,initializeGroupBootstrap,createGroup} from './trajectory-group-state.mjs'
 import {dispatchSchema,createRemoteDispatch,REMOTE_LEASE_MS,validLeaseMs} from './trajectory-remote-dispatch-state.mjs'
 const need=(x,m)=>{if(!x)throw Error(m)},obj=x=>x!==null&&typeof x==='object'&&!Array.isArray(x)
 const exact=(x,keys)=>obj(x)&&Object.keys(x).sort().join(',')===keys.slice().sort().join(',')
@@ -60,6 +61,7 @@ END;
 export function initializeAuthority(path,source,{enableOutbox=false,remote=null,group=null}={}){
  need(!group||(!enableOutbox&&!remote&&(!group.dispatch||validGroupDispatch(group.dispatch))&&(!group.fenceDispatch||validFenceDispatch(group.fenceDispatch))&&(group.bootstrap===undefined||group.bootstrap==='managed'&&validFenceDispatch(group.fenceDispatch))),'invalid or nonexclusive group store')
  need(!remote||(!enableOutbox&&str(remote.namespace)&&str(remote.token)&&(!remote.dispatch||(['manual','wall'].includes(remote.dispatch.clock)&&validLeaseMs(remote.dispatch.leaseMs??REMOTE_LEASE_MS)))),'invalid remote scope')
+ need(group?.admission===undefined||group.bootstrap==='managed'&&admissionPin(group.admission),'invalid witness admission pin')
  resolveRevenue(source)
  const db=new DatabaseSync(path)
  const managedBootstrap=group?.bootstrap==='managed'
@@ -67,12 +69,13 @@ export function initializeAuthority(path,source,{enableOutbox=false,remote=null,
    db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;')
    // Fresh managed bootstrap installs schema, snapshot, intent and queue atomically.
    if(managedBootstrap)db.exec('BEGIN IMMEDIATE')
-   db.exec(schema);if(enableOutbox)db.exec(outboxSchema);if(remote)db.exec(remoteSchema);if(group)db.exec(groupSchema);if(group?.dispatch)db.exec(groupDispatchSchema);if(group?.fenceDispatch)db.exec(fenceDispatchSchema);if(remote?.dispatch)db.exec(dispatchSchema);if(managedBootstrap)db.exec(groupBootstrapSchema)
+   db.exec(schema);if(enableOutbox)db.exec(outboxSchema);if(remote)db.exec(remoteSchema);if(group)db.exec(groupSchema);if(group?.dispatch)db.exec(groupDispatchSchema);if(group?.fenceDispatch)db.exec(fenceDispatchSchema);if(remote?.dispatch)db.exec(dispatchSchema);if(managedBootstrap)db.exec(groupBootstrapSchema);if(group?.admission)db.exec(groupAdmissionSchema)
    if(!managedBootstrap)db.exec('BEGIN IMMEDIATE')
    if(remote?.dispatch)db.prepare('INSERT INTO remote_dispatch_clock VALUES(1,?,?,?)').run(remote.dispatch.clock,remote.dispatch.clock==='manual'?0:Date.now(),remote.dispatch.leaseMs??REMOTE_LEASE_MS)
    if(group)initializeGroup(db,group);if(group?.dispatch)initializeGroupDispatch(db,group.dispatch);if(group?.fenceDispatch)initializeFenceDispatch(db,group.fenceDispatch);if(remote)db.prepare('INSERT INTO remote_state VALUES(1,?,?)').run(remote.namespace,remote.token)
    db.prepare('INSERT INTO snapshots VALUES (1,?,?)').run(digest(source),JSON.stringify(source));db.exec('INSERT INTO authority VALUES (1,1,NULL)')
    if(managedBootstrap)initializeGroupBootstrap(db,group,source)
+   if(group?.admission)db.prepare('INSERT INTO group_admission VALUES(1,?,?)').run(group.admission.id,group.admission.publicKey)
    db.exec('COMMIT')
  }finally{db.close()}
 }
@@ -84,6 +87,7 @@ export function openAuthority(path,{remoteKey=null,groupKeys=null}={}){
  const groupEnabled=!!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='group_state'").get()
  const managedBootstrap=!!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='group_bootstrap'").get()
  const bootstrapPending=()=>managedBootstrap&&db.prepare('SELECT activated FROM group_bootstrap WHERE singleton=1').get()?.activated!==1
+ const admissionEnabled=!!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='group_admission'").get()
  const managedFence=!!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='group_fence_clock'").get()
  const managedGroup=!!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='group_dispatch_clock'").get()
  const managedDispatch=!!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='remote_dispatch_clock'").get()
@@ -214,6 +218,6 @@ export function openAuthority(path,{remoteKey=null,groupKeys=null}={}){
  }
  function remoteStatus(){remoteRequired();return transaction(()=>({epoch:state().epoch,pending:pending()?.epoch??null,fences:db.prepare('SELECT epoch,ack_hash AS ackHash FROM remote_fences ORDER BY epoch').all(),outbox:db.prepare('SELECT epoch,status,ack_hash AS ackHash FROM remote_outbox ORDER BY epoch').all()}))}
  const dispatch=createRemoteDispatch({db,transaction,current,state,remoteState,remoteRequired,remoteKey,enabled:managedDispatch})
- const group=createGroup({db,transaction,current,state,enabled:groupEnabled,keys:groupKeys,managed:managedGroup,managedFence,managedBootstrap})
+ const group=createGroup({db,transaction,current,state,enabled:groupEnabled,keys:groupKeys,managed:managedGroup,managedFence,managedBootstrap,admissionEnabled})
  return {...group,...dispatch,read,publish,commit,current,archive,prepareRemote,resumeRemote,finishRemote,remoteEnvelope,ackRemote,inspectRemote,remoteStatus,close:()=>db.close()}
 }

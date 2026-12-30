@@ -6,6 +6,7 @@ import {digest} from './trajectory.mjs'
 import {resolveRevenue} from './trajectory-execution-gate.mjs'
 import {sign,verify,need,str,exact} from './trajectory-remote-wire.mjs'
 import {members,memberName,generation,membershipHash,keyHash,groupFence,groupBinding,binding,groupReadChallenge,groupReadProof} from './trajectory-group-wire.mjs'
+import {admissionPin,verifyAdmission} from './trajectory-group-admission-wire.mjs'
 import {groupCheckpoint,extendsCheckpoint} from './trajectory-group-witness-wire.mjs'
 import {createGroupDispatch} from './trajectory-group-dispatch-state.mjs'
 import {createFenceDispatch,intentBinding,sameIntent} from './trajectory-group-fence-state.mjs'
@@ -27,6 +28,9 @@ END;`
 // V27 fresh opt-in only. The immutable initial intent uses the V26 queue.
 export const groupBootstrapSchema=`
 CREATE TABLE group_bootstrap(singleton INTEGER PRIMARY KEY CHECK(singleton=1),binding_hash TEXT NOT NULL,activated INTEGER NOT NULL CHECK(activated IN (0,1)));
+`
+export const groupAdmissionSchema=`
+CREATE TABLE group_admission(singleton INTEGER PRIMARY KEY CHECK(singleton=1),id TEXT NOT NULL,publicKey TEXT NOT NULL);
 `
 const parse=JSON.parse
 const rejected=reason=>({status:'rejected',reason})
@@ -52,7 +56,7 @@ export function initializeGroupBootstrap(db,config,source){
    db.prepare('INSERT INTO group_requirements VALUES(?,?,?,?,NULL)').run(1,id,keyHash(lookupKey(config.keys,id)),JSON.stringify(body))
  }
 }
-export function createGroup({db,transaction,state,current,enabled,keys,managed=false,managedFence=false,managedBootstrap=false}){
+export function createGroup({db,transaction,state,current,enabled,keys,managed=false,managedFence=false,managedBootstrap=false,admissionEnabled=false}){
  const required=()=>need(enabled,'group authority not initialized')
  const gs=()=>db.prepare('SELECT * FROM group_state').get()
  const intent=()=>db.prepare('SELECT * FROM group_intent').get()
@@ -112,7 +116,37 @@ export function createGroup({db,transaction,state,current,enabled,keys,managed=f
      return {status:'recorded'}
    })
  }
- function finishGroup(expected=null){
+ // One fresh challenge per open authority handle; never persisted in a
+ // backup. After uncertainty, ask the live witness for a new receipt.
+ let challenge=null
+ const pin=()=>db.prepare('SELECT id,publicKey FROM group_admission WHERE singleton=1').get()
+ const candidate=p=>({namespace:gs().namespace,epoch:p.epoch,token:p.token,sourceHash:p.source_hash,membersHash:p.members_hash,commit:null})
+ function prepareGroupAdmission(expected,prior){
+   required();return transaction(()=>{
+     challenge=null
+     if(!admissionEnabled)return rejected('admission-not-enabled')
+     const p=intent(),a=state(),identity=pin()
+     if(!sameIntent(p,expected)||!admissionPin(identity))return rejected('no-matching-admission-intent')
+     const next=candidate(p),rows=reqs(p.epoch)
+     if(!groupCheckpoint(next)||!rows.length||rows.some(r=>!r.ack_hash))return rejected('admission-fences-pending')
+     if(p.epoch!==(bootPending()?1:a.epoch+1)||digest(parse(p.source))!==p.source_hash||membershipHash(members(parse(p.members)))!==p.members_hash||rows.some(r=>{const b=parse(r.body);return !groupFence(b)||b.member!==r.member||['namespace','epoch','token','sourceHash','membersHash'].some(k=>b[k]!==next[k])})||db.prepare('SELECT count(*) AS n FROM group_fence_queue WHERE epoch=? AND lease_id IS NULL').get(p.epoch).n!==rows.length)return rejected('invalid-admission-intent')
+     if(prior!==null&&!groupCheckpoint(prior))return rejected('invalid-witness-head')
+     const replay=digest(prior)===digest(next)
+     if(bootPending()){
+       if(!replay&&prior!==null)return rejected('witness-head-mismatch')
+     }else if(!replay){
+       if(prior===null||prior.epoch!==a.epoch||!ancestry(prior,true)||p.epoch!==a.epoch+1)return rejected('witness-head-mismatch')
+     }
+     challenge={id:identity.id,nonce:randomUUID(),priorHash:digest(prior),checkpoint:next}
+     return {status:'prepared',request:structuredClone(challenge)}
+   })
+ }
+ function admitted(p,receipt){
+   if(!admissionEnabled)return true
+   const request=challenge;challenge=null
+   return request!==null&&digest(request.checkpoint)===digest(candidate(p))&&verifyAdmission(pin(),receipt,request)
+ }
+ function finishGroup(expected=null,receipt=null){
    required();return transaction(()=>{
      const p=intent(),a=state();
      if(bootPending()){
@@ -125,6 +159,7 @@ export function createGroup({db,transaction,state,current,enabled,keys,managed=f
        }
        if(missing.length)return {status:'pending',missing}
        need(db.prepare('SELECT count(*) AS n FROM group_fence_queue WHERE epoch=1 AND lease_id IS NULL').get().n===rows.length,'inconsistent bootstrap settlement')
+       if(!admitted(p,receipt))return rejected('witness-admission-required')
        need(db.prepare('UPDATE group_bootstrap SET activated=1 WHERE singleton=1 AND activated=0').run().changes===1,'bootstrap activation conflict')
        db.exec('DELETE FROM group_intent')
        return {status:'activated',epoch:1,members:xs}
@@ -141,6 +176,7 @@ export function createGroup({db,transaction,state,current,enabled,keys,managed=f
      if(managedFence)need(db.prepare('SELECT count(*) AS n FROM group_fence_queue WHERE epoch=? AND lease_id IS NULL').get(p.epoch).n===rows.length,'inconsistent fence settlement')
      const next=members(parse(p.members))
      need(p.epoch===a.epoch+1&&digest(parse(p.source))===p.source_hash&&membershipHash(next)===p.members_hash,'group intent corruption')
+     if(!admitted(p,receipt))return rejected('witness-admission-required')
      for(const r of rows){
        const b=parse(r.body)
        if(b.action==='join')db.prepare("INSERT INTO group_members VALUES(?,?,'active')").run(r.member,r.key_hash)
@@ -162,7 +198,7 @@ export function createGroup({db,transaction,state,current,enabled,keys,managed=f
  }
  // Only activated managed history has durable exact fence requirements at
  // every epoch, including epoch one. No implicit adoption of legacy stores.
- function checkpointAt(e){
+ function checkpointAt(e,allowPending=false){
    const a=state(),g=gs()
    if(!managedBootstrap||bootPending()||!Number.isSafeInteger(e)||e<1||e>a.epoch)return null
    const snap=db.prepare('SELECT * FROM snapshots WHERE epoch=?').get(e),rows=reqs(e)
@@ -174,10 +210,10 @@ export function createGroup({db,transaction,state,current,enabled,keys,managed=f
    if(cs.length>1)return null
    if(cs.length){const c=cs[0];if(c.read_epoch!==e||c.read_session!==c.session||c.read_hash!==cp.sourceHash||c.purpose!=='current'||digest(parse(c.result))!==c.result_hash)return null
      cp.commit={commitId:c.id,readId:c.read_id,session:c.session,resultHash:c.result_hash}}
-   if(e===a.epoch&&(a.current_commit!==(cp.commit?.commitId??null)||cp.commit&&!current()))return null
+   if(e===a.epoch&&(a.current_commit!==(cp.commit?.commitId??null)||cp.commit&&!allowPending&&!current()))return null
    return groupCheckpoint(cp)?cp:null
  }
- const ancestry=prior=>prior===null||groupCheckpoint(prior)&&(()=>{const h=checkpointAt(prior.epoch);return h!==null&&extendsCheckpoint(prior,h)})()
+ const ancestry=(prior,allowPending=false)=>prior===null||groupCheckpoint(prior)&&(()=>{const h=checkpointAt(prior.epoch,allowPending);return h!==null&&extendsCheckpoint(prior,h)})()
  function observeGroupCheckpoint(prior=null){
    required();return transaction(()=>{
      if(!managedBootstrap||bootPending()||intent())return rejected('checkpoint-not-active')
@@ -236,5 +272,5 @@ export function createGroup({db,transaction,state,current,enabled,keys,managed=f
  }
  const fences=createFenceDispatch({db,transaction,intent,reqs,signed,keyFor:r=>lookupKey(keys,r.member,r.key_hash),enabled:managedFence})
  const dispatch=createGroupDispatch({db,transaction,current,bodyFor,enabled:managed})
- return {...fences,...dispatch,bootstrapGroup,prepareGroup,resumeGroup,ackGroupFence,finishGroup,groupEnvelope,ackGroupDelivery,groupStatus,inspectGroup,validateGroupRead,observeGroupCheckpoint}
+ return {...fences,...dispatch,bootstrapGroup,prepareGroup,resumeGroup,ackGroupFence,finishGroup,prepareGroupAdmission,groupEnvelope,ackGroupDelivery,groupStatus,inspectGroup,validateGroupRead,observeGroupCheckpoint}
 }
