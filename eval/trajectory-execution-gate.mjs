@@ -5,6 +5,7 @@ import {join,dirname} from 'node:path'
 import {digest} from './trajectory.mjs'
 import {deriveArithmetic} from './trajectory-field-assist.mjs'
 import {atomicJson} from './trajectory-row-journal.mjs'
+export const COMMIT_WITNESS_ENV='HINDSIGHT_EVAL_COMMIT_WITNESS_URL'
 export const GATE_ENV='HINDSIGHT_EVAL_REVENUE_GATE'
 const need=(x,m)=>{if(!x)throw Error(m)},obj=x=>x!==null&&typeof x==='object'&&!Array.isArray(x)
 const exact=(x,keys)=>obj(x)&&Object.keys(x).sort().join(',')===keys.slice().sort().join(',')
@@ -78,7 +79,14 @@ export function createRevenueGate({config,rootDir,captureDir,sessionId,prompt,pr
          authority=openAuthority(path)
          const source=authority.read(sessionId)
          need(digest(source.observed)===digest(JSON.parse(observed))&&source.receipt.sourceHash===digest(source.observed),'authority read differs from actual tool receipt')
-         const v=resolveRevenue(JSON.parse(observed)),res=authority.commit({session:sessionId,requestId:'fixture-'+config.taskId,receipt:source.receipt,result:v})
+         const v=resolveRevenue(JSON.parse(observed)),request={session:sessionId,requestId:'fixture-'+config.taskId,receipt:source.receipt,result:v}
+         const pin=authority.commitAdmissionPin()
+         let res
+         if(pin){
+           const {admitGroupCommit}=await import('./trajectory-group-commit-admission.mjs'),{remoteHttp}=await import('./trajectory-remote-http.mjs'),url=process.env[COMMIT_WITNESS_ENV]
+           need(url,'missing independent commit witness')
+           res=await admitGroupCommit(authority,{head:()=>remoteHttp(url,'witnessHead'),reserveCommit:(...args)=>remoteHttp(url,'witnessReserveCommit',args)},pin,request)
+         }else res=authority.commit(request)
          need(res.status==='committed','transaction commit refused')
          committed=true;event(step,action,'enqueued',{actor:'harness',readBinding,commitId:res.commitId,epoch:res.epoch,authorityReadId:source.receipt.id,sourceHash:source.receipt.sourceHash,resultHash:digest(v)})
        }catch{event(step,action,'rejected',{reason:'authority-enqueue-refused'});return {results:[result],terminal:'harness-blocked'}}

@@ -15,7 +15,7 @@ import {makeCampaign,validateCampaign,resultFieldAudit} from './trajectory-colle
 import {makeRevenuePack,checkRevenueFixture} from './trajectory-revenue-pack.mjs'
 import {localEndpoint,scoreEpisode} from './trajectory-rollout.mjs'
 import {modelObservationView as observedView} from './trajectory-verifier-feedback.mjs'
-import {GATE_ENV,gateConfig} from './trajectory-execution-gate.mjs'
+import {GATE_ENV,COMMIT_WITNESS_ENV,gateConfig} from './trajectory-execution-gate.mjs'
 import {bindings,verifyIdentity} from './trajectory-factorial-rollout.mjs'
 const need=(x,m)=>{if(!x)throw Error(m)},load=p=>JSON.parse(readFileSync(p,'utf8')),here=dirname(fileURLToPath(import.meta.url)),model='factorial-heldout-policy'
 const SCHEMA='dsh-hindsight-tuner/decode-diagnostic@1'
@@ -69,7 +69,8 @@ export function summarizePairs(rows,plan){
   const contrasts={};for(const metric of ['readVerified','success']){const p={both:0,neither:0,AOnly:0,BOnly:0,infraPairs:0};for(const pair of new Set(plan.cases.map(c=>c.pair))){const a=rows.find(r=>r.pair===pair&&r.variant==='A'),b=rows.find(r=>r.pair===pair&&r.variant==='B');need(a&&b,'missing prompt pair');if(a.infrastructureFailure||b.infrastructureFailure){p.infraPairs++;continue}p[a[metric]?(b[metric]?'both':'AOnly'):(b[metric]?'BOnly':'neither')]++}contrasts[metric]={...p,delta:p.infraPairs?null:(p.BOnly-p.AOnly)/6}}
   return {variants,contrasts}
 }
-export async function episode({p,c,spec,endpoint,remoteAuthority=null,groupAuthority=null,activateGroup=null}){
+export async function episode({p,c,spec,endpoint,remoteAuthority=null,groupAuthority=null,activateGroup=null,commitWitness=null}){
+  need(Boolean(commitWitness)===(spec.commitAdmission===true)&&(!commitWitness||groupAuthority?.commitAdmission===true),'unexpected commit witness binding')
   need(Boolean(groupAuthority)===(spec.groupPublication===true)&&(!groupAuthority||(!remoteAuthority&&spec.executionGate==='outbox-delegate')),'unexpected group authority configuration')
   need(!activateGroup||typeof activateGroup==='function'&&groupAuthority?.bootstrap==='managed'&&spec.managedBootstrap===true,'unexpected bootstrap callback')
   need(Boolean(remoteAuthority)===(spec.remotePublication===true)&&(!remoteAuthority||spec.executionGate==='outbox-delegate'),'unexpected remote authority configuration')
@@ -81,6 +82,12 @@ export async function episode({p,c,spec,endpoint,remoteAuthority=null,groupAutho
   }
   let n=0
   const server=createServer(async(req,res)=>{try{
+    if(commitWitness&&req.method==='GET'&&req.url==='/witnessHead'){res.end(JSON.stringify(await commitWitness.head()));return}
+    if(commitWitness&&req.method==='POST'&&req.url==='/witnessReserveCommit'){
+      let raw='';for await(const b of req){raw+=b;need(raw.length<=32768,'witness request size')}
+      const args=JSON.parse(raw);need(Array.isArray(args)&&args.length===2,'invalid witness args')
+      res.end(JSON.stringify(await commitWitness.reserveCommit(...args)));return
+    }
     need(req.method==='POST'&&['/v1/chat/completions','/chat/completions'].includes(req.url),'invalid proxy request');let raw='';for await(const b of req){raw+=b;need(raw.length<=1048576,'request size')}
     const q=JSON.parse(raw);need(q.model===model&&q.temperature===0&&n<spec.maxSteps,'policy protocol mismatch')
     const view=spec.observationView===undefined?null:observedView(q,context(p,c,spec).registryHash,spec.observationView);const resp=await fetch(localEndpoint(endpoint)+'/v1/chat/completions',{method:'POST',headers:{'content-type':'application/json'},body:view?JSON.stringify(view.request):raw,signal:AbortSignal.timeout(spec.requestTimeout)});need(resp.ok,'generation request failed');const body=await resp.json(),a=body.choices[0].message,action={role:'assistant',content:a.content??null,tool_calls:a.tool_calls??[]}
@@ -89,6 +96,7 @@ export async function episode({p,c,spec,endpoint,remoteAuthority=null,groupAutho
   }catch{res.statusCode=409;res.end('diagnostic proxy rejected request')}})
   try{await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok)})
     const env={...process.env,HOME:join(p,'home'),USERPROFILE:join(p,'home'),DSH_HOME:join(p,'dsh'),HINDSIGHT_API_URL:'http://127.0.0.1:9',HINDSIGHT_AUTO_INJECT:'none',HINDSIGHT_EVAL_HINT:'none',HINDSIGHT_EVAL_LLM_PROVIDER:'openai',HINDSIGHT_EVAL_LLM_BASE_URL:'http://127.0.0.1:'+server.address().port,HINDSIGHT_EVAL_LLM_MODEL:model,HINDSIGHT_EVAL_LLM_API_KEY:'',HINDSIGHT_EVAL_ALLOW_SHELL:'false',HINDSIGHT_EVAL_MAX_STEPS:String(spec.maxSteps),HINDSIGHT_EVAL_LLM_REQUEST_TIMEOUT_MS:String(spec.requestTimeout),HINDSIGHT_EVAL_TRAJECTORY_DIR:pack.captured,HINDSIGHT_EVAL_TRAJECTORY_EXECUTION:'true'}
+    if(commitWitness)env[COMMIT_WITNESS_ENV]='http://127.0.0.1:'+server.address().port;else delete env[COMMIT_WITNESS_ENV]
     if(spec.executionGate)env[GATE_ENV]=JSON.stringify(gateConfig(spec.executionGate,'revenue-'+c.id,context(p,c,spec).registryHash,digest(c.prompt)));else delete env[GATE_ENV]
     const cli=await launch([join(here,'ab.mjs'),'--tasks',join(p,'pack','tasks.json'),'--arms','A0','--agent-preset','openai','--no-isolate','--no-rubric','--repeats','1','--attempts','1','--timeout',String(spec.timeout),'--report',join(p,'pack','report.json'),'--durable-row-context',cp],env)
     need(digest(await identity(endpoint))===digest(spec.identity),'post policy mismatch');const commitHash=existsSync(join(p,'row-commit.json'))?openRow(cp).commitHash:null
