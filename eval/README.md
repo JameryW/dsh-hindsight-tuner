@@ -4742,3 +4742,75 @@ source requests, legitimate next epoch, and idempotent lost source
 reply. Fault injection uses independent SQLite processes, actual
 backup/restore, HTTP receiver effects, hard deaths and transaction
 abort. The scripted Gate runs the existing eight-case delivery plan.
+
+### V32: Receiver effect admission against a live independent witness
+
+V31 admits the source commit before enqueue but an old, valid signed
+delivery permit can still install a stale effect after restoring source
+and Receiver backups together. A newly provisioned **managed Receiver**
+may opt in using `effectAdmission:{id,publicKey}`, pinning the V31
+commit-admission witness identity and public key in its own DB. Open
+the Receiver with the trusted loopback witness endpoint (`witnessUrl`).
+The test witness offers `authorizeEffect`; existing V31 epoch and
+commit reservation rules remain unchanged.
+
+- Managed `dispatch`, `lookup` and `seal` verify their existing
+  member-specific authenticated messages, then get a fresh witness
+  signature over the receiver-generated nonce, exact operation,
+  authenticated message hash, member and full commit checkpoint.
+  The witness signs only the exact current reserved commit; an ahead
+  epoch, fork or null commit is refused. No signature, wrong key,
+  missing/unavailable service or reused authorization means no ACK,
+  effect or new seal. Trusted receiver adapter must contact the live
+  witness, not a cache. No private key is passed to Receiver.
+- After the witness RPC, the existing receiver transaction rechecks
+  its own exact fence, seal and current effect. For a new effect,
+  persist the complete signed authorization and digest atomically
+  with the effect and serving pointer. Existing effects require a
+  valid stored authorization as well as a fresh one for replay or
+  reconciliation. Current read proof checks the stored receipt;
+  it is still an observation, not a live witness read.
+- A newer publication waits for all member fences as before.
+  An authorization delayed until after the local fence advances
+  cannot install an old effect. Fence RPCs themselves cannot
+  require the new witness epoch: the fence protocol precedes the
+  epoch reservation. Receiver authorization is an observation of
+  the witness, not an atomic cross-store commit or future lease.
+- Independent delivery attempt counts, backoff, leases and seal
+  semantics remain. Witness refusal/transport uncertainty does not
+  create an ACK or claim exhausted. The receiver can require live
+  witness even for a stored historical delivery ACK; availability
+  is intentionally sacrificed during a partition. The existing
+  runner verifies one durable authorization per effect.
+
+**Scope:** fresh opt-in Receiver files; trusted non-adversarial
+coordination, stopped source/Receiver workers during restoration,
+independent witness history/key preserved, ordinary all-member
+fencing. No proof of physical external side effects, no online
+rollback or malicious-source defense, no hardware monotonicity,
+no cross-store exactly-once. In particular, restoring a Receiver
+to before its effect while the witness still pins that same
+commit can install the same effect again; the witness does not
+yet track destination-specific effects. This is a deliberate
+negative scope control. Old raw Receiver audit/current and
+previously returned ACKs are not revocable capabilities; use
+V29 witnessed reads for verified observations. Older stores
+are not implicitly migrated. The HTTP endpoint is trusted
+loopback fixture transport, not production authentication,
+and no hard end-to-end wall-clock deadline is claimed.
+
+```sh
+node test/trajectory-group-effect-admission.mjs
+node test/trajectory-group-effect-admission.mjs --audit /tmp/effect-audit
+```
+
+The matched V31/V32 schedules restore exact source/Receiver
+backups after a newer witnessed epoch and replay the same
+authentic old permit. Further positive and negative controls
+cover witness death/unavailability, wrong key/signature/replay,
+dropped requests/replies, receiver death, atomic rollback,
+late authorization after fence, stale lookup/seal, durable
+bounded attempts, ahead reservation before activation, exact
+newer restore, and same-commit replay after rollback. The
+scripted Gate uses the same eight-task plan and actual durable
+source/Receiver paths. No model inference/training gain claimed.

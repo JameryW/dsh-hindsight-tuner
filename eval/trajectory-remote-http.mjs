@@ -2,7 +2,7 @@ import {request} from 'node:http'
 import {need} from './trajectory-remote-wire.mjs'
 export function remoteHttp(url,op,body,{fault=null,timeout=5000}={}){
  const base=new URL(url);need(base.protocol==='http:'&&base.hostname==='127.0.0.1'&&!base.username&&!base.password&&base.pathname==='/'&&!base.search&&!base.hash&&base.port,'fixture transport requires loopback HTTP')
- need(['fence','deliver','audit','dispatch','lookup','seal','readCurrent','witnessHead','witnessReserveCommit'].includes(op)&&Number.isSafeInteger(timeout)&&timeout>=1&&timeout<=60000,'invalid fixture request')
+ need(['fence','deliver','audit','dispatch','lookup','seal','readCurrent','witnessHead','witnessReserveCommit','authorizeEffect'].includes(op)&&Number.isSafeInteger(timeout)&&timeout>=1&&timeout<=60000,'invalid fixture request')
  return new Promise((ok,fail)=>{
    const payload=body===undefined?null:JSON.stringify(body),headers=payload?{'content-type':'application/json','content-length':Buffer.byteLength(payload)}:{}
    if(fault)headers['x-test-fault']=fault

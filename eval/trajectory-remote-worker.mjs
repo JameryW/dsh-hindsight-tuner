@@ -11,10 +11,26 @@ import {dispatchRemoteOnce,runRemoteDispatch} from './trajectory-remote-dispatch
 const [role,path,key]=process.argv.slice(2)
 if(role==='group-witness'){
  const configuration=JSON.parse(key),{admissionPrivateKey,...pin}=configuration,witness=openGroupWitness(path,pin,{admissionPrivateKey})
- process.on('message',m=>{try{if(m.op==='close'){witness.close();process.exit(0)}if(m.op==='recordHold'){const [when,...args]=m.args;if(when==='before'){process.send({held:'witness-before-record'});return}if(when==='after'){witness.record(...args);process.send({held:'witness-after-record'});return}throw Error('invalid hold')}if(m.op==='reserveHold'){const [when,...args]=m.args;if(when==='before'){process.send({held:'witness-before-reserve'});return}if(when==='after'){witness.reserve(...args);process.send({held:'witness-after-reserve'});return}throw Error('invalid hold')}if(m.op==='commitReserveHold'){const [when,...args]=m.args;if(when==='before'){process.send({held:'witness-before-commit'});return}if(when==='after'){const r=witness.reserveCommit(...args);if(!r.receipt)throw Error('commit reservation refused');process.send({held:'witness-after-commit'});return}throw Error('invalid hold')}if(!['head','record','reserve','reserveCommit'].includes(m.op))throw Error('unsupported witness operation');process.send({id:m.id,value:witness[m.op](...m.args)})}catch(e){process.send({id:m.id,error:e.message})}})
- process.send({ready:true,pid:process.pid})
+ let effectFault=null,releaseEffect=null,lastEffect=null
+ const witnessServer=createServer(async(req,res)=>{
+   try{
+     if(req.method!=='POST'||req.url!=='/authorizeEffect'){res.writeHead(404).end();return}
+     let raw='';for await(const b of req){raw+=b;if(raw.length>32768){res.writeHead(413).end();return}}
+     const fault=effectFault;effectFault=null
+     if(fault==='drop-before'){req.socket.destroy();return}
+     const response=witness.authorizeEffect(JSON.parse(raw))
+     if(fault==='drop-after'){req.socket.destroy();return}
+     if(fault==='hold-after'){process.send({held:'effect-authorized'});await new Promise(ok=>{releaseEffect=ok})}
+     if(fault==='replay'&&lastEffect){res.end(JSON.stringify(lastEffect));return}
+     if(fault==='corrupt'&&response.receipt)response.receipt.signature='00'.repeat(64)
+     lastEffect=response;res.end(JSON.stringify(response))
+   }catch{res.writeHead(400).end()}
+ })
+ witnessServer.listen(0,'127.0.0.1',()=>process.send({ready:true,pid:process.pid,url:'http://127.0.0.1:'+witnessServer.address().port}))
+ process.on('message',m=>{try{if(m.op==='close'){witnessServer.closeAllConnections?.();witnessServer.close(()=>{witness.close();process.exit(0)});return}if(m.op==='effectFault'){effectFault=m.args[0];process.send({id:m.id,value:true});return}if(m.op==='releaseEffect'){releaseEffect?.();releaseEffect=null;process.send({id:m.id,value:true});return}if(m.op==='recordHold'){const [when,...args]=m.args;if(when==='before'){process.send({held:'witness-before-record'});return}if(when==='after'){witness.record(...args);process.send({held:'witness-after-record'});return}throw Error('invalid hold')}if(m.op==='reserveHold'){const [when,...args]=m.args;if(when==='before'){process.send({held:'witness-before-reserve'});return}if(when==='after'){witness.reserve(...args);process.send({held:'witness-after-reserve'});return}throw Error('invalid hold')}if(m.op==='commitReserveHold'){const [when,...args]=m.args;if(when==='before'){process.send({held:'witness-before-commit'});return}if(when==='after'){const r=witness.reserveCommit(...args);if(!r.receipt)throw Error('commit reservation refused');process.send({held:'witness-after-commit'});return}throw Error('invalid hold')}if(!['head','record','reserve','reserveCommit','authorizeEffect'].includes(m.op))throw Error('unsupported witness operation');process.send({id:m.id,value:witness[m.op](...m.args)})}catch(e){process.send({id:m.id,error:e.message})}})
 }else if(role==='receiver'||role==='group-receiver'){
- const receiver=role==='group-receiver'?openGroupReceiver(path,key):openRemoteReceiver(path,key)
+ const cfg=role==='group-receiver'&&key.startsWith('{')?JSON.parse(key):{memberKey:key}
+ const receiver=role==='group-receiver'?openGroupReceiver(path,cfg.memberKey,{witnessUrl:cfg.witnessUrl??null}):openRemoteReceiver(path,key)
  const server=createServer(async(req,res)=>{
    try{
      if(req.method==='GET'&&req.url==='/audit'){res.end(JSON.stringify(receiver.audit()));return}
@@ -23,7 +39,7 @@ if(role==='group-witness'){
      const fault=req.headers['x-test-fault']
      if(typeof receiver[req.url.slice(1)]!=='function'){res.writeHead(404).end();return}
      if(fault==='drop-before'){req.socket.destroy();return}
-     const result=receiver[req.url.slice(1)](JSON.parse(raw))
+     const result=await receiver[req.url.slice(1)](JSON.parse(raw))
      // Result is already persisted before losing the reply.
      if(fault==='drop-after'){req.socket.destroy();return}
      if(fault==='hold-after'){process.send?.({held:req.url});return}
