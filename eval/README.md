@@ -4593,3 +4593,75 @@ backup. The scripted Gate runner records checkpoints at initial activated
 commit and following each successful publication; pending checkpoints
 must be refused, and its sealed captures and delivery outcomes remain
 unchanged. No production or model capability claim.
+
+### V30: Witness-before-activation epoch admission (opt-in)
+
+V29 observes activated epochs after publication. Even without any later
+read or explicit checkpoint, a fresh V30 managed group can require the
+independent witness to durably reserve each epoch *before* source activation.
+
+- Fresh `initializeAuthority(..., {group: {..., bootstrap:'managed',
+  admission:{id,publicKey}}})` persists an Ed25519 witness identity/public-key
+  pin in the source database. The independent witness is provisioned once
+  with the V29 identity and `{admissionPublicKey}`, then opened with
+  the matching `{admissionPrivateKey}`. Its persisted mode refuses a
+  keyless or mismatched reopen and permits observation-only record calls
+  to extend a commit within the already reserved epoch, never advance it. Source
+  workers need no witness private key. Legacy stores have no such gate;
+  there is no implicit migration.
+- After every exact fence ACK is durable, `prepareGroupAdmission(intent,
+  prior)` checks the pending intent and witness head/ancestry. It returns
+  a fresh challenge bound to witness ID, prior checkpoint hash, epoch,
+  token, source hash and membership hash. No signature or change from
+  the witness means no activation. The reservation has a null commit.
+- `admitGroupEpoch` obtains the pinned head, requests the challenge, and
+  calls `reserve`. Witness CAS allows the exact next epoch or idempotent
+  recovery of the exact reserved checkpoint, not a gap or regression.
+  The witness signs the request only after committing its reservation.
+  In a new source transaction, `finishGroup(intent,receipt)` checks the
+  signature, fresh one-use challenge and exact intent, and retains all
+  original all-member fence/lease conditions. Both bootstrap and later
+  activation are guarded directly in the source, not just the adapter.
+  Direct `finishGroup` without a receipt is rejected after all fences.
+  Existing automatic fence dispatch may finish the fence queue but does
+  not obtain witness admission; call the coordinator for activation.
+- A crash after reservation but before activation leaves the witness ahead
+  and publication pending. Reopen the original source and witness; get a
+  new challenge and replay the *identical* reservation. No replay of an
+  old signed receipt after source restart. If the source backup predates
+  the intent, do not generate an alternative epoch/token to bypass the
+  reservation: wait for restoration of the matching source intent. Fences
+  may already have invalidated old receiver views; refusal does not undo
+  them, and the system can remain unavailable.
+  Crash after activation can recover historical idempotent finish.
+  Source and witness are not an atomic distributed transaction.
+
+**Scope:** non-adversarial recovery with stopped source/dispatcher workers
+during restore; a fresh V30 database, trusted coordinator and independent
+witness history/key outside the restore domain. Not an online rollback or
+malicious-source defense. A V29 witnessed reader refuses an old restored
+source/receiver pair when the reserved epoch is ahead. This does *not*
+make raw local reads, direct V28 reads, old-epoch commit or dispatch APIs
+rollback-aware; it does not fence already-restored older receiver effects
+by itself. Same-epoch result commit is still not reserved by the witness;
+a restored same-epoch fork before any witnessed commit remains a deliberate
+negative control. No retroactive protection for pre-V30 databases, witness
+rollback/replacement, availability under partition, lease or real-time
+freshness bound, distributed consensus, production authentication or
+automatic disaster recovery. A signed challenge is not a general-purpose
+capability; trusted adapters and the original source process are required.
+
+```sh
+node test/trajectory-group-admission.mjs
+node test/trajectory-group-admission.mjs --audit /tmp/admission-audit
+```
+
+The fixed plan tests actual independent SQLite processes, receiver HTTP,
+hard deaths around reservation/activation, transaction aborts, lost
+responses, exact-intent restoration, restored pre-intent fork refusal,
+unavailable or wrongly pinned witness, invalid signatures and stale
+receipts, concurrent reservation CAS, and a matched V29 post-publication
+rollback control. The runner activates bootstrap and later epochs with
+admission before the scripted Gate's existing durable outbox protocol;
+sealed captures are checked unchanged. These are deterministic harness
+tests, not new model inference, training or production behavior.
