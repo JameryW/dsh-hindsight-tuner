@@ -88,7 +88,7 @@ if(role==='destination-guard'){
    if(m.op==='releaseTransition'){transitionRelease?.();transitionRelease=null;process.send({id:m.id,value:true});return}
    if(m.op==='recoveryJobFault'){recoveryFault=m.args[0];process.send({id:m.id,value:true});return}
    if(m.op==='releaseRecoveryJob'){recoveryRelease?.();recoveryRelease=null;process.send({id:m.id,value:true});return}
-   if(['enqueueRepairJob','runRepairJobOnce','recoveryJobAudit','advanceRecoveryClock'].includes(m.op)){
+   if(['enqueueRepairJob','runRepairJobOnce','reconcileRepairJobOnce','recoveryReconcileAudit','recoveryJobAudit','advanceRecoveryClock'].includes(m.op)){
      Promise.resolve().then(()=>destination[m.op](...m.args)).then(value=>process.send({id:m.id,value}),e=>process.send({id:m.id,error:e.message}));return
    }
    if(m.op==='destinationRepairReadiness'){destination.repairReadiness(m.args[0]).then(value=>process.send({id:m.id,value}),e=>process.send({id:m.id,error:e.message}));return}

@@ -5466,3 +5466,46 @@ already-prepared page in a retained job DB, restarts the target and
 Destination, loses the first exact reply after confirmation, and retries
 to an authenticated current readiness observation before activation.
 The scripted policy and gate are not model training or quality evidence.
+
+### V45: read-only reconciliation after the recovery budget
+
+For an explicitly selected V44 `budget-unknown` job, a trusted local
+operator may call `reconcileRepairJobOnce(id, owner)`. The original job
+and its three consumed recovery claims remain unchanged. A separate
+additive SQLite reconciliation ledger (also on reopening a V44 job DB)
+persists at most two claims, with independent lease IDs, owner/expiry
+fencing, and persisted backoff. No transaction is held across I/O.
+Jobs that are pending, already ready/partial, or unknown to this
+Destination are ineligible. The same exact target-signed ticket is
+revalidated on each claim; duplicate calls cannot reset either budget.
+
+The reconciler sends only V43 read-only, nonce-bound signed status
+requests. It checks the original successor manifest, all four eligible
+matching Guard tips, and the retained Destination head before and after
+the observations. It does not retrieve, prepare, resume, apply or finalize
+a repair, even if the target's local successor is durable but the
+Witness still holds a pending intent. Results are historical:
+`ready-after-reconcile` denotes exact readiness at observation;
+`partial-after-reconcile` denotes the exact witnessed partial page,
+not group readiness; `reconcile-unknown` means neither could be
+established within budget. Pending/unconfirmed, superseded, unavailable,
+or authentication-failed evidence cannot establish success or failure.
+A replayed observation cannot settle a new claim, and an expired worker
+cannot settle even after an affirmative observation. A terminal result
+is retained; no automatic fresh checks or additional recovery claims.
+Audit through `recoveryReconcileAudit(id)` alongside the unchanged
+`recoveryJobAudit(id)`. No external settlement HTTP endpoint or
+business mutation permit is added. Reconciliation writes only the job
+ledger/clock; Guard and Witness status requests are read-only. The
+trusted retained job DB and existing V44 threat boundaries still apply.
+
+Run `node test/trajectory-group-guard-recovery-reconcile.mjs --audit /tmp/reconcile`
+for paired last-claim process deaths before application and after
+confirmation, unconfirmed local successor, superseded manifest, signed
+status replay/corruption, expired observation, exhausted lease, partial
+page, peer partition, additive V44 schema reopening, and an actual
+delivery control. The managed runner with `repairReconcile:true` loses
+the first two recovery requests before execution and the last response
+after confirmation, reopens the Destination, and explicitly reconciles
+before activation. These tests exercise harness behavior, not model
+training/inference gains.

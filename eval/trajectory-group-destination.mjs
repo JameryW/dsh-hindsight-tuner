@@ -162,6 +162,19 @@ export function openGroupDestination(path,key,privateKey,{guardUrl=null,onTransi
    }
    return jobs.finish(id,owner,c.lease.id,evidence)
  }
+ // V45: only fresh signed *read-only* status probes. Never call exact or
+ // generic recovery here; a pending Witness successor remains unknown.
+ async function reconcileRepairJobOnce(id,owner){
+   if(!jobs)return {status:'disabled'}
+   const c=jobs.claimReconcile(id,owner)
+   if(c.status!=='claimed')return c
+   await onRecoveryJob('reconcile-claimed')
+   const group=JSON.parse(guard().pin),target=group.replicas.findIndex(p=>p.id===c.ticket.value.targetId)
+   const status=await repairReadiness(target,c.ticket.value.successor)
+   const evidence=['ready','target-partial'].includes(status.status)?{manifestHash:c.ticket.value.successor,readiness:status.status,...(status.status==='ready'?{tip:status.tip}:{})}:null
+   await onRecoveryJob('reconcile-observed')
+   return jobs.finishReconcile(id,owner,c.lease.id,evidence)
+ }
  function audit(){return tx(()=>({member:state().member,epoch:state().epoch,applications:db.prepare('SELECT count(*) AS n FROM mutations').get().n,distinctEffects:db.prepare('SELECT count(DISTINCT effect_id) AS n FROM mutations').get().n,...(guarded?{guardHead:guard().head}:{}),seals:db.prepare("SELECT count(*) AS n FROM outcomes WHERE json_extract(outcome,'$.status')='sealed'").get().n}))}
- return {execute,audit,repairReadiness,enqueueRepairJob,runRepairJobOnce,recoveryJobAudit:id=>jobs?.audit(id)??null,advanceRecoveryClock:ms=>jobs?.advance(ms)??null,close:()=>{jobs?.close();db.close()}}
+ return {execute,audit,repairReadiness,enqueueRepairJob,runRepairJobOnce,reconcileRepairJobOnce,recoveryReconcileAudit:id=>jobs?.reconcileAudit(id)??null,recoveryJobAudit:id=>jobs?.audit(id)??null,advanceRecoveryClock:ms=>jobs?.advance(ms)??null,close:()=>{jobs?.close();db.close()}}
 }
