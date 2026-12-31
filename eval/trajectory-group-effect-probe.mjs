@@ -6,7 +6,7 @@ import {mkdtempSync,rmSync,copyFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {initializeAuthority} from './trajectory-publication-cas.mjs'
-import {initializeDestinationGuard,repairGuardCall,collectGuardRepair,repairDestinationGuard,destinationGuardCall} from './trajectory-group-destination-guard.mjs'
+import {initializeDestinationGuard,repairGuardCall,collectGuardRepair,repairDestinationGuard,destinationGuardCall,collectGuardRepairPage,repairDestinationGuardPage} from './trajectory-group-destination-guard.mjs'
 import {initializeGroupDestination} from './trajectory-group-destination.mjs'
 import {initializeGroupReceiver} from './trajectory-group-receiver.mjs'
 import {initializeGroupWitness} from './trajectory-group-witness.mjs'
@@ -47,9 +47,12 @@ export async function effectFixture(opt=true,withDestination=false,withGuard=fal
  f.replicaAudit=async m=>Promise.all(replicas.get(m).map(async w=>{try{return await remoteHttp(w.url,'audit')}catch{return null}}))
  const repairArgs=m=>[replicas.get(m).map(w=>w.url),repairPins.get(m).group,repairPins.get(m).destinationPin,destConfig.get(m).privateKey]
  f.repair=(m,i)=>repairDestinationGuard(...repairArgs(m),i)
+ f.repairPage=(m,i)=>repairDestinationGuardPage(...repairArgs(m),i)
+ f.repairPageCollect=(m,i,c)=>collectGuardRepairPage(...repairArgs(m),i,c)
  f.repairCall=(m,i,op,challenge=null,certificate=null)=>{const [urls,group,pin,key]=repairArgs(m);return repairGuardCall(urls[i],group.replicas[i],pin,key,op,challenge,certificate)}
  f.repairCollect=(m,i,c)=>collectGuardRepair(...repairArgs(m),i,c)
  f.guardManual=(m,i,op,prior=null,next=null)=>{const [urls,group,pin,key]=repairArgs(m);return destinationGuardCall(urls[i],group.replicas[i],pin,key,op,prior,next)}
+ f.repairAnchorAbort=(m,i,enabled)=>{const db=new DatabaseSync(replicaPaths.get(m)[i]);try{db.exec(enabled?"CREATE TRIGGER repair_anchor_abort BEFORE INSERT ON guard_repair_anchor BEGIN SELECT RAISE(ABORT,'injected'); END":"DROP TRIGGER repair_anchor_abort")}finally{db.close()}}
  f.repairAbort=(m,i,enabled)=>{const db=new DatabaseSync(replicaPaths.get(m)[i]);try{db.exec(enabled?"CREATE TRIGGER repair_abort BEFORE UPDATE OF head ON guard_state BEGIN SELECT RAISE(ABORT,'injected'); END":"DROP TRIGGER repair_abort")}finally{db.close()}}
  f.replicaFault=(m,i,op,kind)=>replicas.get(m)[i].call('guardFault',{op,kind})
  f.backupGuard=(m,i,label)=>{const p=withQuorum?replicaPaths.get(m)[i]:guardPaths.get(m),db=new DatabaseSync(p);try{db.exec("VACUUM INTO '"+(p+'.'+label).replaceAll("'","''")+"'")}finally{db.close()}}
