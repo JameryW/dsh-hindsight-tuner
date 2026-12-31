@@ -54,11 +54,11 @@ function chainValid(genesis,head,rows){
  return h===head
 }
 const challengeShape=c=>exact(c,['groupHash','genesis','destinationId','targetId','nonce','stateHash'])&&hash(c.groupHash)&&hash(c.genesis)&&str(c.destinationId)&&str(c.targetId)&&str(c.nonce)&&hash(c.stateHash)
-const repairRequestShape=q=>exact(q,['id','destinationId','nonce','op','challenge','certificate'])&&str(q.id)&&str(q.destinationId)&&str(q.nonce)&&['repair-challenge','repair-vote','repair-apply','repair-page-challenge','repair-page-vote','repair-page-apply','repair-page-recover','repair-page-status'].includes(q.op)
+const repairRequestShape=q=>exact(q,['id','destinationId','nonce','op','challenge','certificate'])&&str(q.id)&&str(q.destinationId)&&str(q.nonce)&&['repair-challenge','repair-vote','repair-apply','repair-page-challenge','repair-page-vote','repair-page-apply','repair-page-recover','repair-page-status','repair-page-ticket','repair-page-recover-exact'].includes(q.op)
 export async function repairGuardCall(url,pin,destinationPin,key,op,challenge=null,certificate=null){
  const request={id:pin.id,destinationId:destinationPin.id,nonce:randomUUID(),op,challenge,certificate},body={request,signature:sig(key,'destination-guard-repair-request',request)}
  try{
-   const r=await remoteHttp(url,'destinationGuard',body)
+   const r=await remoteHttp(url,'destinationGuard',body,['repair-page-ticket','repair-page-recover-exact'].includes(op)?{maxResponseBytes:4096}:{})
    return signedValid(pin,'destination-guard-repair-response',r)&&r.value.requestHash===digest(body)?r.value:null
  }catch{return null}
 }
@@ -95,6 +95,25 @@ export async function recoverDestinationGuardPage(url,group,destinationPin,key,t
  if(!quorumGuardPin(group)||!Number.isInteger(target)||target<0||target>=4)return null
  return repairGuardCall(url,group.replicas[target],destinationPin,key,'repair-page-recover')
 }
+// V44: a durable recovery job names the *one* already-prepared successor.
+// The ticket is a target-signed identity, not a permit or a repair certificate.
+const RECOVERY_TICKET='destination-guard-recovery-ticket'
+export function recoveryTicketTarget(group,destinationPin,ticket){
+ if(!quorumGuardPin(group)||!admissionPin(destinationPin))return null
+ const v=ticket?.value,p=group.replicas.find(x=>x.id===v?.targetId)
+ return p&&exact(v,['groupHash','destinationId','targetId','predecessor','successor'])&&v.groupHash===digest(group)&&v.destinationId===destinationPin.id&&hash(v.predecessor)&&hash(v.successor)&&v.predecessor!==v.successor&&signedValid(p,RECOVERY_TICKET,ticket)?p:null
+}
+export async function requestGuardRecoveryTicket(url,group,destinationPin,key,target){
+ if(!quorumGuardPin(group)||!Number.isInteger(target)||target<0||target>=4)return null
+ const p=group.replicas[target],r=await repairGuardCall(url,p,destinationPin,key,'repair-page-ticket')
+ return r?.status==='ticket'&&recoveryTicketTarget(group,destinationPin,r.ticket)?.id===p.id?r.ticket:null
+}
+export async function recoverExactGuardTicket(url,group,destinationPin,key,ticket){
+ const p=recoveryTicketTarget(group,destinationPin,ticket)
+ if(!p)return null
+ const r=await repairGuardCall(url,p,destinationPin,key,'repair-page-recover-exact',ticket)
+ return exact(r,['requestHash','status','manifestHash','applied'])&&r.status==='confirmed'&&r.manifestHash===ticket.value.successor&&typeof r.applied==='boolean'?r:null
+}
 // V43: fresh signed, read-only observation. A settled certificate is not
 // evidence of a ready replica, and local eligibility is not group alignment.
 // The result is diagnostic only: never substitute it for a live effect vote.
@@ -114,11 +133,12 @@ export async function guardRepairStatus(url,group,destinationPin,key,target){
    return v.status===expected?v:null
  }catch{return null}
 }
-export async function checkGuardRepairReadiness(urls,group,destinationPin,key,target){
- if(!quorumGuardPin(group)||!Array.isArray(urls)||urls.length!==4||new Set(urls.filter(Boolean)).size!==urls.filter(Boolean).length||!Number.isInteger(target)||target<0||target>=4)return {status:'invalid'}
+export async function checkGuardRepairReadiness(urls,group,destinationPin,key,target,expectedManifest=null){
+ if(!quorumGuardPin(group)||!Array.isArray(urls)||urls.length!==4||new Set(urls.filter(Boolean)).size!==urls.filter(Boolean).length||!Number.isInteger(target)||target<0||target>=4||expectedManifest!==null&&!hash(expectedManifest))return {status:'invalid'}
  const observations=await Promise.all(group.replicas.map((_,i)=>guardRepairStatus(urls[i],group,destinationPin,key,i)))
  const own=observations[target],peers=observations.filter((_,i)=>i!==target)
  if(!own||own.status==='unconfirmed')return {status:'target-unconfirmed'}
+ if(expectedManifest!==null&&own.manifestHash!==expectedManifest)return {status:'target-superseded'}
  if(own.status!=='eligible')return {status:'target-'+own.status}
  if(peers.some(p=>p?.status!=='eligible'))return {status:'peers-unready'}
  if(peers.some(p=>!same(p.tip,peers[0].tip)))return {status:'peers-diverged'}
@@ -359,6 +379,36 @@ export function openDestinationGuard(path,key,{repairWitness=null}={}){
        if(!scan||!same(manifest,certificates.proof()))return {status:'invalid'}
        const {tip,anchor,pending}=scan.state
        return signed(key,STATUS_DOMAIN,{...base,status:anchor&&tip.count<anchor.count?'partial':pending?'pending':'eligible',tip,anchor,pending:Boolean(pending),manifestHash:digest(manifest)})
+     }
+     if(q.op==='repair-page-ticket'||q.op==='repair-page-recover-exact'){
+       if(!repairWitness.prepared||q.certificate!==null)return {status:'invalid'}
+       const reply=result=>signed(key,'destination-guard-repair-response',{requestHash:digest(body),...result})
+       const manifest=certificates.proof(),current=digest(manifest)
+       if(q.op==='repair-page-ticket'){
+         if(q.challenge!==null)return {status:'invalid'}
+         const proof=await retrieveGuardRepairIntent(repairWitness,pin,key,manifest)
+         if(!proof)return {status:'invalid'}
+         const candidate=pageCandidate({challenge:proof.record.challenge,certificate:proof.record.votes})
+         if(!candidate||!same(candidate.proof,proof))return {status:'invalid'}
+         return reply({status:'ticket',ticket:signed(key,RECOVERY_TICKET,{groupHash:digest(group),destinationId:destinationPin.id,targetId:pin.id,predecessor:current,successor:digest(proof.manifest)})})
+       }
+       if(recoveryTicketTarget(group,destinationPin,q.challenge)?.id!==pin.id)return {status:'invalid'}
+       const ticket=q.challenge.value
+       // A retry must never settle another page, even if one is now pending.
+       if(current===ticket.successor){
+         // confirm only; do not advance some different successor
+         if(!await syncGuardRepairWitness(repairWitness,pin,key,certificates))return {status:'invalid'}
+         return reply({status:'confirmed',manifestHash:current,applied:false})
+       }
+       if(current!==ticket.predecessor)return {status:'invalid'}
+       const proof=await retrieveGuardRepairIntent(repairWitness,pin,key,manifest)
+       if(!proof||digest(proof.manifest)!==ticket.successor)return {status:'invalid'}
+       const stored={challenge:proof.record.challenge,certificate:proof.record.votes}
+       const candidate=pageCandidate(stored)
+       if(!candidate||!same(candidate.proof,proof)||!await prepareGuardRepairWitness(repairWitness,pin,key,proof,false))return {status:'invalid'}
+       const result=tx(()=>applyCandidate(stored,proof))
+       if(result.status!=='repaired'||digest(certificates.proof())!==ticket.successor||!await syncGuardRepairWitness(repairWitness,pin,key,certificates))return {status:'invalid'}
+       return reply({status:'confirmed',manifestHash:ticket.successor,applied:true})
      }
      if(q.op==='repair-page-recover'){
        if(!repairWitness.prepared||q.challenge!==null||q.certificate!==null)return {status:'invalid'}

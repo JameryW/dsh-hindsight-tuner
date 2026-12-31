@@ -61,8 +61,8 @@ if(role==='destination-guard'){
  })
 }else if(role==='group-destination'){
  const cfg=JSON.parse(key)
- let fault=null,release=null,last=null,transitionFault=null,transitionRelease=null
- const destination=openGroupDestination(path,cfg.memberKey,cfg.privateKey,{guardUrl:cfg.guardUrl??null,onTransition:async stage=>{
+ let fault=null,release=null,last=null,transitionFault=null,transitionRelease=null,recoveryFault=null,recoveryRelease=null
+ const destination=openGroupDestination(path,cfg.memberKey,cfg.privateKey,{guardUrl:cfg.guardUrl??null,recoveryJobPath:cfg.recoveryJobPath??null,onRecoveryJob:async stage=>{if(recoveryFault===stage){recoveryFault=null;process.send({held:'recovery-'+stage});await new Promise(ok=>{recoveryRelease=ok})}},onTransition:async stage=>{
    if(transitionFault===stage){transitionFault=null;process.send({held:'transition-'+stage});await new Promise(ok=>{transitionRelease=ok})}
  }})
  const server=createServer(async(req,res)=>{
@@ -86,6 +86,11 @@ if(role==='destination-guard'){
    if(m.op==='close'){server.closeAllConnections?.();server.close(()=>{destination.close();process.exit(0)});return}
    if(m.op==='transitionFault'){transitionFault=m.args[0];process.send({id:m.id,value:true});return}
    if(m.op==='releaseTransition'){transitionRelease?.();transitionRelease=null;process.send({id:m.id,value:true});return}
+   if(m.op==='recoveryJobFault'){recoveryFault=m.args[0];process.send({id:m.id,value:true});return}
+   if(m.op==='releaseRecoveryJob'){recoveryRelease?.();recoveryRelease=null;process.send({id:m.id,value:true});return}
+   if(['enqueueRepairJob','runRepairJobOnce','recoveryJobAudit','advanceRecoveryClock'].includes(m.op)){
+     Promise.resolve().then(()=>destination[m.op](...m.args)).then(value=>process.send({id:m.id,value}),e=>process.send({id:m.id,error:e.message}));return
+   }
    if(m.op==='destinationRepairReadiness'){destination.repairReadiness(m.args[0]).then(value=>process.send({id:m.id,value}),e=>process.send({id:m.id,error:e.message}));return}
    if(m.op==='destinationFault'){fault=m.args[0];process.send({id:m.id,value:true});return}
    if(m.op==='releaseDestination'){release?.();release=null;process.send({id:m.id,value:true});return}

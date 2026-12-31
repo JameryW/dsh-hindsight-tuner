@@ -6,8 +6,9 @@ import {mkdtempSync,rmSync,copyFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {initializeAuthority} from './trajectory-publication-cas.mjs'
-import {initializeDestinationGuard,openDestinationGuard,bindGuardRepairWitness,repairGuardCall,collectGuardRepair,repairDestinationGuard,destinationGuardCall,collectGuardRepairPage,repairDestinationGuardPage,guardRepairStatus,checkGuardRepairReadiness} from './trajectory-group-destination-guard.mjs'
+import {initializeDestinationGuard,openDestinationGuard,bindGuardRepairWitness,repairGuardCall,collectGuardRepair,repairDestinationGuard,destinationGuardCall,collectGuardRepairPage,repairDestinationGuardPage,guardRepairStatus,checkGuardRepairReadiness,requestGuardRecoveryTicket,recoverExactGuardTicket} from './trajectory-group-destination-guard.mjs'
 import {initializeGuardRepairWitness,repairWitnessCall,retrieveGuardRepairIntent} from './trajectory-guard-repair-witness.mjs'
+import {initializeGuardRecoveryJobs} from './trajectory-guard-recovery-jobs.mjs'
 import {initializeGroupDestination} from './trajectory-group-destination.mjs'
 import {initializeGroupReceiver} from './trajectory-group-receiver.mjs'
 import {initializeGroupWitness} from './trajectory-group-witness.mjs'
@@ -26,12 +27,13 @@ const cases=['valid-dispatch','same-permit-idempotent','wrong-member','wrong-wit
 const is=(r,s)=>need(r?.status===s,'unexpected '+JSON.stringify(r))
 const wait=async fn=>{const end=Date.now()+5000;while(Date.now()<end){if(fn())return;await new Promise(ok=>setTimeout(ok,10))}throw Error('hold timeout')}
 export const freezeEffectPlan=()=>({schema:'dsh-hindsight-tuner/group-effect-admission-plan@1',cases,members,gross,net,scope:'fresh receiver effect admission; independent live witness outside stopped-worker restore; actual SQLite HTTP subprocess; no model'})
-export async function effectFixture(opt=true,withDestination=false,withGuard=false,withQuorum=false,withRepairWitness=false,withPreparedRepair=false){
+export async function effectFixture(opt=true,withDestination=false,withGuard=false,withQuorum=false,withRepairWitness=false,withPreparedRepair=false,withRecoveryJobs=false){
  const dir=mkdtempSync(join(tmpdir(),'group-admission-')),path=join(dir,'source.sqlite'),wp=join(dir,'witness.sqlite'),pin={id:randomUUID(),namespace:'fixture-v30'},pair=generateKeyPairSync('ed25519',{publicKeyEncoding:{type:'spki',format:'pem'},privateKeyEncoding:{type:'pkcs8',format:'pem'}}),keys=Object.fromEntries(members.map(m=>[m,randomUUID()+randomUUID()])),workers=[],sinks=new Map(),paths=new Map(),f={events:[],crashes:0,restores:0,weakAccepted:0,limitAccepted:0,checks:0}
  const destinations=new Map(),destPaths=new Map(),destConfig=new Map(),guards=new Map(),guardPaths=new Map(),guardConfigs=new Map(),replicas=new Map(),replicaPaths=new Map(),replicaConfigs=new Map()
  const repairPins=new Map(),repairWitnesses=new Map(),repairWitnessPaths=new Map(),repairWitnessConfigs=new Map()
  need(!withRepairWitness||withQuorum,'repair witness requires a pinned quorum')
  need(!withPreparedRepair||withRepairWitness,'prepared repair requires repair witness')
+ need(!withRecoveryJobs||withPreparedRepair,'recovery jobs require prepared repair')
  f.destinations=destinations;f.guards=guards;f.replicas=replicas;f.repairWitnesses=repairWitnesses
  const start=async(role,p,k)=>{const w=await remoteWorker(role,p,k);workers.push(w);return w}
  const authority=()=>start('group-authority',path,JSON.stringify(keys)),dispatcher=()=>start('group-dispatcher',path,JSON.stringify(keys)),witness=()=>start('group-witness',wp,JSON.stringify({...pin,admissionPrivateKey:pair.privateKey}))
@@ -66,6 +68,8 @@ export async function effectFixture(opt=true,withDestination=false,withGuard=fal
  f.repairWitnessFault=(m,i,op,kind)=>repairWitnesses.get(m).call('repairWitnessFault',{op,kind,targetId:repairPins.get(m).group.replicas[i].id})
  f.retrieveRepairIntent=(m,i,manifest,overrideTarget=null)=>{const cfg=JSON.parse(replicaConfigs.get(m)[i]);return retrieveGuardRepairIntent(cfg.repairWitness,overrideTarget??repairPins.get(m).group.replicas[i],cfg.privateKey,manifest)}
  f.recoverRepair=(m,i)=>f.repairCall(m,i,'repair-page-recover')
+ f.recoveryTicket=(m,i)=>{const [urls,group,pin,key]=repairArgs(m);return requestGuardRecoveryTicket(urls[i],group,pin,key,i)}
+ f.recoverExact=(m,i,ticket)=>{const [urls,group,pin,key]=repairArgs(m);return recoverExactGuardTicket(urls[i],group,pin,key,ticket)}
  f.repairStatus=(m,i,urlOverride=null,groupOverride=null)=>{const [urls,group,pin,key]=repairArgs(m);return guardRepairStatus(urlOverride??urls[i],groupOverride??group,pin,key,i)}
  f.repairReadiness=(m,i)=>checkGuardRepairReadiness(...repairArgs(m),i)
  f.destinationRepairReadiness=(m,i)=>destinations.get(m).call('destinationRepairReadiness',i)
@@ -186,6 +190,7 @@ export async function effectFixture(opt=true,withDestination=false,withGuard=fal
          guardPin={id:randomUUID(),publicKey:gPair.publicKey};guardPaths.set(m,gp);guardConfigs.set(m,JSON.stringify({privateKey:gPair.privateKey}))
          initializeDestinationGuard(gp,{namespace:pin.namespace,member:m,destinationPin,guardPin});guards.set(m,await start('destination-guard',gp,guardConfigs.get(m)))
        }
+       if(withRecoveryJobs){const jp=dp+'.recovery-jobs';initializeGuardRecoveryJobs(jp,guardPin,destinationPin,{clock:'manual'});destConfig.get(m).recoveryJobPath=jp}
        initializeGroupDestination(dp,{namespace:pin.namespace,member:m,key:keys[m],witnessPin:{id:pin.id,publicKey:pair.publicKey},destinationPin,guardPin})
        destinations.set(m,await startDestination(m))
      }
