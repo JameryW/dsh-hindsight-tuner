@@ -9,6 +9,7 @@ import {identity} from './trajectory-group-wire.mjs'
 import {admissionPin} from './trajectory-group-admission-wire.mjs'
 import {remoteHttp} from './trajectory-remote-http.mjs'
 import {openGuardPrefixIndex,tipShape,nextTip} from './trajectory-guard-prefix-index.mjs'
+import {openGuardRepairCertificates} from './trajectory-guard-repair-certificates.mjs'
 const bytes=(kind,x)=>Buffer.from(digest({kind,...x}))
 const sig=(key,kind,x)=>sign(null,bytes(kind,x),key).toString('hex')
 const valid=(pin,signature,kind,x)=>{try{return admissionPin(pin)&&/^[0-9a-f]{128}$/.test(signature)&&verify(null,bytes(kind,x),pin.publicKey,Buffer.from(signature,'hex'))}catch{return false}}
@@ -113,7 +114,7 @@ export function openDestinationGuard(path,key){
  const db=new DatabaseSync(path);db.exec('PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL')
  const read=()=>db.prepare('SELECT * FROM guard_state').get()
  const tx=fn=>{db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec('COMMIT');return r}catch(e){db.exec('ROLLBACK');throw e}}
- let destinationPin,pin,group=null,genesis=null,activeChallenge=null,activePageChallenge=null,index=null
+ let destinationPin,pin,group=null,genesis=null,activeChallenge=null,activePageChallenge=null,index=null,certificates=null
  try{const s=read();destinationPin=JSON.parse(s.destination_pin);pin=JSON.parse(s.guard_pin);need(createPublicKey(key).export({type:'spki',format:'pem'})===pin.publicKey,'guard signing key mismatch')
    if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='guard_membership'").get()){
      const m=db.prepare('SELECT * FROM guard_membership').get();group=JSON.parse(m.group_pin);genesis=m.genesis
@@ -122,8 +123,10 @@ export function openDestinationGuard(path,key){
      tx(()=>{
        db.exec('CREATE TABLE IF NOT EXISTS guard_repair_anchor(singleton INTEGER PRIMARY KEY CHECK(singleton=1),tip TEXT NOT NULL,ready INTEGER NOT NULL CHECK(ready IN (0,1)))')
        index=openGuardPrefixIndex(db,genesis,read)
+       certificates=openGuardRepairCertificates(db,{index,group,pin,genesis,destinationPin,signManifest:(kind,m)=>signed(key,kind,m),verifyManifest:(kind,proof)=>signedValid(pin,kind,proof),verifyPage})
      })
-   }}catch(e){db.close();throw e}
+   }else need(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('guard_repair_certificates','guard_prefix','guard_repair_anchor')").get(),'missing guard repair membership')
+ }catch(e){db.close();throw e}
  const snapshot=()=>{
    const s=read(),pending=s.pending?JSON.parse(s.pending):null,rows=db.prepare('SELECT prior,next,status FROM guard_journal ORDER BY seq LIMIT 50').all()
    const finished=rows.filter(r=>r.status==='finished').map(({prior,next})=>({prior,next}))
@@ -198,9 +201,30 @@ export function openDestinationGuard(path,key){
    }
    return {state:{tip,pending,anchor},page,end,reads}
  }
- const pageTargetPin=proof=>{
+ function pageTargetPin(proof){
    const c=proof?.value,p=group?.replicas.find(p=>p.id===c?.targetId)
    return p&&pageChallengeShape(c)&&c.groupHash===digest(group)&&c.genesis===genesis&&c.destinationId===destinationPin.id&&signedValid(p,'destination-guard-page-challenge',proof)?p:null
+ }
+ function verifyPage(challenge,votes){
+   if(pageTargetPin(challenge)?.id!==pin.id||!Array.isArray(votes)||votes.length!==3)return null
+   const c=challenge.value
+   const seen=new Set();let agreed=null
+   for(const vote of votes){
+     const v=vote?.value,p=group.replicas.find(x=>x.id===v?.voter)
+     if(!p||p.id===pin.id||seen.has(p.id)||!exact(v,['voter','challengeHash','tip','pageEnd','page'])||v.challengeHash!==digest(challenge)||!tipShape(v.tip)||!tipShape(v.pageEnd)||v.tip.count<c.prefix.count||c.anchor&&v.tip.count<c.anchor.count||!Array.isArray(v.page)||v.page.length!==Math.min(GUARD_REPAIR_PAGE_ROWS,v.tip.count-c.prefix.count)||!signedValid(p,'destination-guard-page-vote',vote))return null
+     let end=c.prefix
+     for(const r of v.page){
+       if(!exact(r,['prior','next'])||r.prior!==end.head||!hash(r.next)||r.next===genesis||r.next===r.prior)return null
+       end=nextTip(end,r)
+     }
+     if(!same(end,v.pageEnd)||end.count===v.tip.count&&!same(end,v.tip)||c.anchor&&c.anchor.count===v.tip.count&&!same(c.anchor,v.tip))return null
+     const current={tip:v.tip,pageEnd:v.pageEnd,page:v.page}
+     if(agreed&&!same(agreed,current))return null
+     agreed=current;seen.add(p.id)
+   }
+   let check=c.prefix
+   for(const r of agreed.page){check=nextTip(check,r);if(c.anchor&&check.count===c.anchor.count&&!same(check,c.anchor))return null}
+   return agreed
  }
  function repairPage(body){
    const q=body?.request
@@ -227,25 +251,9 @@ export function openDestinationGuard(path,key){
      activePageChallenge=null
      const scan=pageState()
      if(!scan||digest(scan.state)!==c.stateHash||!same(scan.state.tip,c.prefix)||!same(scan.state.anchor,c.anchor)||!Array.isArray(q.certificate)||q.certificate.length!==3)return refused
-     const state=scan.state,seen=new Set();let agreed=null
-     for(const vote of q.certificate){
-       const v=vote?.value,p=group.replicas.find(x=>x.id===v?.voter)
-       if(!p||p.id===pin.id||seen.has(p.id)||!exact(v,['voter','challengeHash','tip','pageEnd','page'])||v.challengeHash!==digest(q.challenge)||!tipShape(v.tip)||!tipShape(v.pageEnd)||v.tip.count<c.prefix.count||c.anchor&&v.tip.count<c.anchor.count||!Array.isArray(v.page)||v.page.length!==Math.min(GUARD_REPAIR_PAGE_ROWS,v.tip.count-c.prefix.count)||!signedValid(p,'destination-guard-page-vote',vote))return refused
-       let end=c.prefix
-       for(const r of v.page){
-         if(!exact(r,['prior','next'])||r.prior!==end.head||!hash(r.next)||r.next===genesis||r.next===r.prior)return refused
-         end=nextTip(end,r)
-       }
-       if(!same(end,v.pageEnd)||end.count===v.tip.count&&!same(end,v.tip)||c.anchor&&c.anchor.count===v.tip.count&&!same(c.anchor,v.tip))return refused
-       const current={tip:v.tip,pageEnd:v.pageEnd,page:v.page}
-       if(agreed&&!same(agreed,current))return refused
-       agreed=current;seen.add(p.id)
-     }
+     const state=scan.state,agreed=verifyPage(q.challenge,q.certificate)
+     if(!agreed)return refused
      if(state.pending&&(!agreed.page.length||!same(state.pending,agreed.page[0])))return refused
-     // Check checkpoint if this page reaches a previously certified tip,
-     // not just the new end; a later certificate may extend it but not fork.
-     let check=c.prefix
-     for(const r of agreed.page){check=nextTip(check,r);if(c.anchor&&check.count===c.anchor.count&&!same(check,c.anchor))return refused}
      for(let i=0;i<agreed.page.length;i++){
        const {prior,next}=agreed.page[i]
        if(i===0&&state.pending)need(db.prepare("UPDATE guard_journal SET status='finished' WHERE prior=? AND next=? AND status='reserved'").run(prior,next).changes===1,'missing pending journal')
@@ -254,6 +262,7 @@ export function openDestinationGuard(path,key){
      }
      db.prepare('UPDATE guard_state SET head=?,pending=NULL').run(agreed.pageEnd.head)
      db.prepare('INSERT INTO guard_repair_anchor VALUES(1,?,?) ON CONFLICT(singleton) DO UPDATE SET tip=excluded.tip,ready=excluded.ready').run(JSON.stringify(agreed.tip),Number(agreed.pageEnd.count===agreed.tip.count))
+     certificates.append(q.challenge,q.certificate,state.pending,agreed)
      return {status:'repaired',head:agreed.pageEnd.head,appended:agreed.page.length,remaining:agreed.tip.count-agreed.pageEnd.count,complete:agreed.tip.count===agreed.pageEnd.count,projectionReads:scan.reads}
    })
    return signed(key,'destination-guard-repair-response',{requestHash:digest(body),...result})
@@ -286,5 +295,5 @@ export function openDestinationGuard(path,key){
    return {...response,signature:sig(key,'destination-guard-response',response)}
  }
  const audit=()=>tx(()=>{const s=read();return {head:s.head,pending:s.pending?JSON.parse(s.pending):null,finished:db.prepare("SELECT count(*) AS n FROM guard_journal WHERE status='finished'").get().n,reserved:db.prepare("SELECT count(*) AS n FROM guard_journal WHERE status='reserved'").get().n}})
- return {execute,audit,close:()=>db.close()}
+ return {execute,audit,repairCertificateAudit:()=>certificates?.audit()??null,close:()=>db.close()}
 }

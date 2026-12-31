@@ -53,6 +53,9 @@ export async function effectFixture(opt=true,withDestination=false,withGuard=fal
  f.repairCollect=(m,i,c)=>collectGuardRepair(...repairArgs(m),i,c)
  f.guardManual=(m,i,op,prior=null,next=null)=>{const [urls,group,pin,key]=repairArgs(m);return destinationGuardCall(urls[i],group.replicas[i],pin,key,op,prior,next)}
  // V38 test-only projection inspection and injected SQLite faults.
+ // V39 fault injection is confined to disposable fixture guard files.
+ f.certificateDb=(m,i,fn)=>{const db=new DatabaseSync(replicaPaths.get(m)[i]);try{return fn(db)}finally{db.close()}}
+ f.certificateAudit=(m,i)=>{const g=openDestinationGuard(replicaPaths.get(m)[i],JSON.parse(replicaConfigs.get(m)[i]).privateKey);try{return g.repairCertificateAudit()}finally{g.close()}}
  f.prefixSnapshot=(m,i)=>{const db=new DatabaseSync(replicaPaths.get(m)[i]);try{return db.prepare('SELECT idx AS count,head,root FROM guard_prefix ORDER BY idx').all()}finally{db.close()}}
  f.prefixAbort=(m,i,enabled)=>{const db=new DatabaseSync(replicaPaths.get(m)[i]);try{db.exec(enabled?"CREATE TRIGGER prefix_abort BEFORE INSERT ON guard_prefix BEGIN SELECT RAISE(ABORT,'injected'); END":"DROP TRIGGER prefix_abort")}finally{db.close()}}
  f.prefixAlter=(m,i,kind)=>{
