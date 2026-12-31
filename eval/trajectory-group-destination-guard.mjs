@@ -11,7 +11,12 @@ import {remoteHttp} from './trajectory-remote-http.mjs'
 const bytes=(kind,x)=>Buffer.from(digest({kind,...x}))
 const sig=(key,kind,x)=>sign(null,bytes(kind,x),key).toString('hex')
 const valid=(pin,signature,kind,x)=>{try{return admissionPin(pin)&&/^[0-9a-f]{128}$/.test(signature)&&verify(null,bytes(kind,x),pin.publicKey,Buffer.from(signature,'hex'))}catch{return false}}
-export const destinationGenesis=(namespace,member,destinationPin,guardPin)=>digest({kind:'group-destination-genesis',namespace,member,destinationId:destinationPin.id,guardId:guardPin.id})
+// Fixed four distinct identities. A three-vote quorum intersects another
+// in at least two replicas, one of which retains history under the fault model.
+export const quorumGuardPin=p=>exact(p,['id','replicas'])&&str(p.id)&&Array.isArray(p.replicas)&&p.replicas.length===4&&p.replicas.every(admissionPin)&&new Set(p.replicas.map(x=>x.id)).size===4&&new Set(p.replicas.map(x=>x.publicKey)).size===4&&!p.replicas.some(x=>x.id===p.id)
+export const destinationGuardPin=p=>admissionPin(p)||quorumGuardPin(p)
+export const destinationGenesis=(namespace,member,destinationPin,guardPin)=>digest({kind:'group-destination-genesis',namespace,member,destinationId:destinationPin.id,guardId:guardPin.id,...(quorumGuardPin(guardPin)?{replicasHash:digest(guardPin.replicas)}:{})})
+
 const requestShape=q=>exact(q,['id','destinationId','nonce','op','prior','next'])&&str(q.id)&&str(q.destinationId)&&str(q.nonce)&&['inspect','reserve','finish'].includes(q.op)&&(q.op==='inspect'?q.prior===null&&q.next===null:hash(q.prior)&&hash(q.next)&&q.prior!==q.next)
 export async function destinationGuardCall(url,guardPin,destinationPin,key,op,prior=null,next=null){
  const request={id:guardPin.id,destinationId:destinationPin.id,nonce:randomUUID(),op,prior,next},body={request,signature:sig(key,'destination-guard-request',request)}
@@ -22,12 +27,27 @@ export async function destinationGuardCall(url,guardPin,destinationPin,key,op,pr
    return valid(guardPin,signature,'destination-guard-response',response)?response:null
  }catch{return null}
 }
-export function initializeDestinationGuard(path,{namespace,member,destinationPin,guardPin}){
+// Each response is authenticated against the corresponding pinned key and
+// its own fresh request nonce. Never count duplicates or mismatched states.
+export async function quorumDestinationGuardCall(urls,group,destinationPin,key,op,prior=null,next=null){
+ if(!quorumGuardPin(group)||!Array.isArray(urls)||urls.length!==4||new Set(urls.filter(Boolean)).size!==urls.filter(Boolean).length)return null
+ const results=await Promise.all(group.replicas.map((pin,i)=>destinationGuardCall(urls[i],pin,destinationPin,key,op,prior,next)))
+ const votes=new Map()
+ for(const r of results){
+   if(!r)continue
+   const v={status:r.status,head:r.head,pending:r.pending},k=digest(v),entry=votes.get(k)??{value:v,count:0}
+   entry.count++;votes.set(k,entry)
+ }
+ const agreed=[...votes.values()].filter(x=>x.count>=3)
+ return agreed.length===1?{...agreed[0].value,quorum:agreed[0].count}:null
+}
+export function initializeDestinationGuard(path,{namespace,member,destinationPin,guardPin,guardGroup=null}){
  need(str(namespace)&&identity(member)&&admissionPin(destinationPin)&&admissionPin(guardPin),'invalid guard identity')
+ need(guardGroup===null||quorumGuardPin(guardGroup)&&guardGroup.replicas.some(p=>digest(p)===digest(guardPin)),'guard not a member of fixed group')
  const db=new DatabaseSync(path)
  try{
    db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE guard_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1),destination_pin TEXT NOT NULL,guard_pin TEXT NOT NULL,head TEXT NOT NULL,pending TEXT); CREATE TABLE guard_journal(seq INTEGER PRIMARY KEY AUTOINCREMENT,prior TEXT NOT NULL UNIQUE,next TEXT NOT NULL UNIQUE,status TEXT NOT NULL CHECK(status IN (\'reserved\',\'finished\')))')
-   db.prepare('INSERT INTO guard_state VALUES(1,?,?,?,NULL)').run(JSON.stringify(destinationPin),JSON.stringify(guardPin),destinationGenesis(namespace,member,destinationPin,guardPin))
+   db.prepare('INSERT INTO guard_state VALUES(1,?,?,?,NULL)').run(JSON.stringify(destinationPin),JSON.stringify(guardPin),destinationGenesis(namespace,member,destinationPin,guardGroup??guardPin))
  }finally{db.close()}
 }
 export function openDestinationGuard(path,key){

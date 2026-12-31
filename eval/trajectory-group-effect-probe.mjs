@@ -25,10 +25,10 @@ const cases=['valid-dispatch','same-permit-idempotent','wrong-member','wrong-wit
 const is=(r,s)=>need(r?.status===s,'unexpected '+JSON.stringify(r))
 const wait=async fn=>{const end=Date.now()+5000;while(Date.now()<end){if(fn())return;await new Promise(ok=>setTimeout(ok,10))}throw Error('hold timeout')}
 export const freezeEffectPlan=()=>({schema:'dsh-hindsight-tuner/group-effect-admission-plan@1',cases,members,gross,net,scope:'fresh receiver effect admission; independent live witness outside stopped-worker restore; actual SQLite HTTP subprocess; no model'})
-export async function effectFixture(opt=true,withDestination=false,withGuard=false){
+export async function effectFixture(opt=true,withDestination=false,withGuard=false,withQuorum=false){
  const dir=mkdtempSync(join(tmpdir(),'group-admission-')),path=join(dir,'source.sqlite'),wp=join(dir,'witness.sqlite'),pin={id:randomUUID(),namespace:'fixture-v30'},pair=generateKeyPairSync('ed25519',{publicKeyEncoding:{type:'spki',format:'pem'},privateKeyEncoding:{type:'pkcs8',format:'pem'}}),keys=Object.fromEntries(members.map(m=>[m,randomUUID()+randomUUID()])),workers=[],sinks=new Map(),paths=new Map(),f={events:[],crashes:0,restores:0,weakAccepted:0,limitAccepted:0,checks:0}
- const destinations=new Map(),destPaths=new Map(),destConfig=new Map(),guards=new Map(),guardPaths=new Map(),guardConfigs=new Map()
- f.destinations=destinations;f.guards=guards
+ const destinations=new Map(),destPaths=new Map(),destConfig=new Map(),guards=new Map(),guardPaths=new Map(),guardConfigs=new Map(),replicas=new Map(),replicaPaths=new Map(),replicaConfigs=new Map()
+ f.destinations=destinations;f.guards=guards;f.replicas=replicas
  const start=async(role,p,k)=>{const w=await remoteWorker(role,p,k);workers.push(w);return w}
  const authority=()=>start('group-authority',path,JSON.stringify(keys)),dispatcher=()=>start('group-dispatcher',path,JSON.stringify(keys)),witness=()=>start('group-witness',wp,JSON.stringify({...pin,admissionPrivateKey:pair.privateKey}))
  f.abortEffect=()=>{const db=new DatabaseSync(paths.get(A));try{db.exec("CREATE TRIGGER reject_effect BEFORE INSERT ON effect_receipts BEGIN SELECT RAISE(ABORT,'injected'); END")}finally{db.close()}}
@@ -36,13 +36,26 @@ export async function effectFixture(opt=true,withDestination=false,withGuard=fal
  f.cleanup=async()=>{for(const w of workers)await w.close();rmSync(dir,{recursive:true,force:true})}
  f.kill=async w=>{const d=await w.kill();need(d.signal||d.code!==0,'not a hard death');f.crashes++}
  f.restartSource=async()=>{await f.kill(f.a);f.a=await authority()}
- const receiver=(m,p,url=f.w.url,destUrl=destinations.get(m)?.url)=>start('group-receiver',p,opt?JSON.stringify({memberKey:keys[m],witnessUrl:url,destinationUrl:destUrl}):keys[m])
+ const receiver=(m,p,url=f.w.url,destUrl=destinations.get(m)?.url)=>start('group-receiver',p,opt?JSON.stringify({memberKey:keys[m],witnessUrl:url,destinationUrl:destUrl,...(withQuorum?{destinationTimeout:8000}:{})}):keys[m])
  f.abortDestination=m=>{const db=new DatabaseSync(destPaths.get(m));try{db.exec("CREATE TRIGGER reject_outcome BEFORE INSERT ON outcomes BEGIN SELECT RAISE(ABORT,'injected'); END")}finally{db.close()}}
  f.clearDestinationAbort=m=>{const db=new DatabaseSync(destPaths.get(m));try{db.exec('DROP TRIGGER reject_outcome')}finally{db.close()}}
  f.destinationAudit=m=>remoteHttp(destinations.get(m).url,'audit')
  f.destinationFault=(m,fault)=>destinations.get(m).call('destinationFault',fault)
- const startDestination=m=>start('group-destination',destPaths.get(m),JSON.stringify({...destConfig.get(m),...(withGuard?{guardUrl:guards.get(m).url}:{})}))
+ const startDestination=m=>start('group-destination',destPaths.get(m),JSON.stringify({...destConfig.get(m),...(withGuard?{guardUrl:withQuorum?replicas.get(m).map(w=>w.url):guards.get(m).url}:{})}))
  f.reopenDestination=async m=>{const old=destinations.get(m);await old.close();destinations.set(m,await startDestination(m));await f.reopen(m)}
+ f.replicaAudit=async m=>Promise.all(replicas.get(m).map(async w=>{try{return await remoteHttp(w.url,'audit')}catch{return null}}))
+ f.replicaFault=(m,i,op,kind)=>replicas.get(m)[i].call('guardFault',{op,kind})
+ f.backupGuard=(m,i,label)=>{const p=withQuorum?replicaPaths.get(m)[i]:guardPaths.get(m),db=new DatabaseSync(p);try{db.exec("VACUUM INTO '"+(p+'.'+label).replaceAll("'","''")+"'")}finally{db.close()}}
+ f.restartReplica=async(m,i)=>{
+   const ws=replicas.get(m);await ws[i].close();ws[i]=await start('destination-guard',replicaPaths.get(m)[i],replicaConfigs.get(m)[i]);await f.reopenDestination(m)
+ }
+ f.restoreGuard=async(m,i,label)=>{
+   const ws=withQuorum?replicas.get(m):[guards.get(m)],p=withQuorum?replicaPaths.get(m)[i]:guardPaths.get(m)
+   await ws[i].close();for(const suffix of ['-wal','-shm'])rmSync(p+suffix,{force:true});copyFileSync(p+'.'+label,p)
+   ws[i]=await start('destination-guard',p,withQuorum?replicaConfigs.get(m)[i]:guardConfigs.get(m))
+   if(!withQuorum)guards.set(m,ws[i])
+   await f.reopenDestination(m);f.restores++
+ }
  f.guardAudit=m=>remoteHttp(guards.get(m).url,'audit')
  f.guardFault=(m,op,kind)=>guards.get(m).call('guardFault',{op,kind})
  f.guardRestart=async m=>{await guards.get(m).close();guards.set(m,await start('destination-guard',guardPaths.get(m),guardConfigs.get(m)));await f.reopenDestination(m)}
@@ -55,10 +68,10 @@ export async function effectFixture(opt=true,withDestination=false,withGuard=fal
  f.receiverUrl=m=>sinks.get(m).url
  f.reopen=async(m,url=f.w.url)=>{await sinks.get(m).close();sinks.set(m,await receiver(m,paths.get(m),url))}
  f.restartWitness=async()=>{f.w=await witness();for(const m of members)await f.reopen(m)}
- f.send=(m,op,msg,opts)=>remoteHttp(sinks.get(m).url,op,msg,opts)
+ f.send=(m,op,msg,opts)=>remoteHttp(sinks.get(m).url,op,msg,withQuorum?{timeout:9000,...opts}:opts)
  f.audit=m=>f.send(m,'audit')
  f.claim=async(m=A)=>{const r=await f.call('claimGroup',m,'effect');is(r,'claimed');return r}
- f.step=(m=A,faults={})=>f.d.call('dispatchGroupOnce',{member:m,url:sinks.get(m).url,owner:'delivery',faults})
+ f.step=(m=A,faults={})=>f.d.call('dispatchGroupOnce',{member:m,url:sinks.get(m).url,owner:'delivery',faults,...(withQuorum?{timeout:9000}:{})})
  f.fail=async(m,c)=>{const r=await f.call('failGroup',m,'effect',c.lease.id);is(r,'retry');const t=(await f.call('groupDispatchClock')).now;await f.call('advanceGroupClock',r.nextAt-t)}
  f.waitRetry=async r=>{is(r,'retry');const t=(await f.call('groupDispatchClock')).now;await f.call('advanceGroupClock',r.nextAt-t)}
  f.check=async(m,n)=>{const a=await f.audit(m);need(a.effects===n&&a.duplicateEffects===0&&(!opt||a.effectReceipts===n),'unexpected effect/receipt count');f.checks++}
@@ -73,7 +86,7 @@ export async function effectFixture(opt=true,withDestination=false,withGuard=fal
  f.head=async()=>(await f.anchor.head()).checkpoint
  f.status=()=>f.call('groupStatus')
  f.admit=async(intent,expected,anchor=f.anchor,identity=pin)=>{const r=await admitGroupEpoch(f.source,anchor,identity,intent);is(r,expected);f.events.push({kind:'admit',status:r.status,...(r.reason?{reason:r.reason}:{epoch:r.epoch})});return r}
- f.fence=async(i,m)=>is(await f.d.call('dispatchFenceOnce',{intent:i,member:m,url:sinks.get(m).url,owner:'fence'}),'acked')
+ f.fence=async(i,m)=>is(await f.d.call('dispatchFenceOnce',{intent:i,member:m,url:sinks.get(m).url,owner:'fence',...(withQuorum?{timeout:9000}:{})}),'acked')
  f.fences=async i=>{for(const m of (await f.call('resumeGroup')).missing)await f.fence(i,m)}
  f.prepare=async source=>{const {intent}=await f.call('prepareGroup',source);await f.fences(intent);return intent}
  f.activate=async i=>{await f.fences(i);await f.admit(i,i.epoch===1?'activated':'published')}
@@ -82,7 +95,7 @@ export async function effectFixture(opt=true,withDestination=false,withGuard=fal
  f.anchor.reserveCommit=(...args)=>f.w.call('reserveCommit',...args)
  f.commit=async(q,expected='committed',anchor=f.anchor)=>{const r=await admitGroupCommit(f.commitAuthority,anchor,pin,q);is(r,expected);if(['committed','idempotent'].includes(r.status)){const proof=await f.call('inspectGroupCommitAdmission',r.commitId);need(proof?.commitId===r.commitId&&proof.epoch===r.epoch,'missing durable admission receipt')}f.events.push({kind:'commit',status:r.status,...(r.reason?{reason:r.reason}:{epoch:r.epoch})});return r}
  f.deliver=async()=>{for(const m of members)is(await f.d.call('dispatchGroupOnce',{member:m,url:sinks.get(m).url,owner:'delivery'}),'delivered')}
- f.read=async expected=>{const r=await readWitnessedGroup(f.source,f.anchor,pin,{member:A,url:sinks.get(A).url});is(r,expected);if(expected==='blocked')need(!Object.hasOwn(r,'result'),'blocked result leaked');f.events.push({kind:'read',status:r.status,...(r.binding?{epoch:r.binding.epoch}:{reason:r.reason})});return r}
+ f.read=async expected=>{const r=await readWitnessedGroup(f.source,f.anchor,pin,{member:A,url:sinks.get(A).url,...(withQuorum?{timeout:9000}:{})});is(r,expected);if(expected==='blocked')need(!Object.hasOwn(r,'result'),'blocked result leaked');f.events.push({kind:'read',status:r.status,...(r.binding?{epoch:r.binding.epoch}:{reason:r.reason})});return r}
  const files=()=>[path,...paths.values()]
  f.backup=label=>{for(const p of files()){const db=new DatabaseSync(p);try{db.exec("VACUUM INTO '"+(p+'.'+label).replaceAll("'","''")+"'")}finally{db.close()}}}
  f.restore=async(label,{sourceOnly=false}={})=>{await f.a.close();await f.d.close();if(!sourceOnly)for(const w of sinks.values())await w.close();for(const p of sourceOnly?[path]:files()){for(const suffix of ['-wal','-shm'])rmSync(p+suffix,{force:true});copyFileSync(p+'.'+label,p)}f.a=await authority();f.d=await dispatcher();if(!sourceOnly)for(const [m,p] of paths)sinks.set(m,await receiver(m,p));f.restores++}
@@ -97,7 +110,14 @@ export async function effectFixture(opt=true,withDestination=false,withGuard=fal
        const dPair=generateKeyPairSync('ed25519',{publicKeyEncoding:{type:'spki',format:'pem'},privateKeyEncoding:{type:'pkcs8',format:'pem'}}),dp=p+'.destination'
        destinationPin={id:randomUUID(),publicKey:dPair.publicKey};destPaths.set(m,dp);destConfig.set(m,{memberKey:keys[m],privateKey:dPair.privateKey})
        let guardPin=null
-       if(withGuard){
+       if(withQuorum){
+         need(withGuard,'quorum requires guarded destination')
+         const ps=Array.from({length:4},()=>generateKeyPairSync('ed25519',{publicKeyEncoding:{type:'spki',format:'pem'},privateKeyEncoding:{type:'pkcs8',format:'pem'}}))
+         guardPin={id:randomUUID(),replicas:ps.map(p=>({id:randomUUID(),publicKey:p.publicKey}))}
+         const paths=ps.map((_,i)=>dp+'.guard-'+i),configs=ps.map(p=>JSON.stringify({privateKey:p.privateKey})),ws=[]
+         replicaPaths.set(m,paths);replicaConfigs.set(m,configs);replicas.set(m,ws)
+         for(let i=0;i<4;i++){initializeDestinationGuard(paths[i],{namespace:pin.namespace,member:m,destinationPin,guardPin:guardPin.replicas[i],guardGroup:guardPin});ws.push(await start('destination-guard',paths[i],configs[i]))}
+       }else if(withGuard){
          const gp=dp+'.guard',gPair=generateKeyPairSync('ed25519',{publicKeyEncoding:{type:'spki',format:'pem'},privateKeyEncoding:{type:'pkcs8',format:'pem'}})
          guardPin={id:randomUUID(),publicKey:gPair.publicKey};guardPaths.set(m,gp);guardConfigs.set(m,JSON.stringify({privateKey:gPair.privateKey}))
          initializeDestinationGuard(gp,{namespace:pin.namespace,member:m,destinationPin,guardPin});guards.set(m,await start('destination-guard',gp,guardConfigs.get(m)))
@@ -109,7 +129,8 @@ export async function effectFixture(opt=true,withDestination=false,withGuard=fal
    }
    need(new Set([f.a.pid,f.d.pid,f.w.pid,...[...sinks.values()].map(x=>x.pid)]).size===5,'independent processes required')
    if(withDestination)need(new Set([f.a.pid,f.d.pid,f.w.pid,...[...sinks.values(),...destinations.values()].map(x=>x.pid)]).size===7,'independent destination processes required')
-   if(withGuard)need(withDestination&&new Set([f.a.pid,f.d.pid,f.w.pid,...[...sinks.values(),...destinations.values(),...guards.values()].map(x=>x.pid)]).size===9,'independent guard processes required')
+   if(withQuorum)need(withDestination&&new Set([f.a.pid,f.d.pid,f.w.pid,...[...sinks.values(),...destinations.values(),...[...replicas.values()].flat()].map(x=>x.pid)]).size===15,'independent quorum guard processes required')
+   else if(withGuard)need(withDestination&&new Set([f.a.pid,f.d.pid,f.w.pid,...[...sinks.values(),...destinations.values(),...guards.values()].map(x=>x.pid)]).size===9,'independent guard processes required')
    f.initial=(await f.call('bootstrapGroup')).intent;return f
  }catch(e){await f.cleanup();throw e}
 }
