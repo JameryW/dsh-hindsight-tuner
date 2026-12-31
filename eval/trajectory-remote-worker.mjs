@@ -2,6 +2,7 @@
  * only here, not through a production endpoint. */
 import {createServer} from 'node:http'
 import {openGroupWitness} from './trajectory-group-witness.mjs'
+import {openGuardRepairWitness} from './trajectory-guard-repair-witness.mjs'
 import {openDestinationGuard} from './trajectory-group-destination-guard.mjs'
 import {openGroupDestination} from './trajectory-group-destination.mjs'
 import {openGroupReceiver} from './trajectory-group-receiver.mjs'
@@ -12,7 +13,7 @@ import {dispatchGroupOnce,runGroupDispatch} from './trajectory-group-dispatcher.
 import {dispatchRemoteOnce,runRemoteDispatch} from './trajectory-remote-dispatcher.mjs'
 const [role,path,key]=process.argv.slice(2)
 if(role==='destination-guard'){
- const cfg=JSON.parse(key),guard=openDestinationGuard(path,cfg.privateKey)
+ const cfg=JSON.parse(key),guard=openDestinationGuard(path,cfg.privateKey,{repairWitness:cfg.repairWitness??null})
  let fault=null,last=null
  const server=createServer(async(req,res)=>{
    try{
@@ -21,7 +22,7 @@ if(role==='destination-guard'){
      let raw='';for await(const b of req){raw+=b;if(raw.length>32768){res.writeHead(413).end();return}}
      const q=JSON.parse(raw),f=fault?.op===q.request?.op?fault.kind:null;if(f)fault=null
      if(f==='drop-before'){req.socket.destroy();return}
-     const r=guard.execute(q)
+     const r=await guard.execute(q)
      if(f==='drop-after'){req.socket.destroy();return}
      if(f==='replay'&&last){res.end(JSON.stringify(last));return}
      if(f==='corrupt'&&r.signature)r.signature='00'.repeat(64)
@@ -32,6 +33,31 @@ if(role==='destination-guard'){
  process.on('message',m=>{
    if(m.op==='close'){server.closeAllConnections?.();server.close(()=>{guard.close();process.exit(0)});return}
    if(m.op==='guardFault'){fault=m.args[0];process.send({id:m.id,value:true});return}
+ })
+}else if(role==='guard-repair-witness'){
+ const witness=openGuardRepairWitness(path,key)
+ let fault=null,last=null
+ const server=createServer(async(req,res)=>{
+   try{
+     if(req.method==='GET'&&req.url==='/audit'){res.end(JSON.stringify(witness.audit()));return}
+     if(req.method!=='POST'||req.url!=='/repairWitness'){res.writeHead(404).end();return}
+     let raw='';for await(const b of req){raw+=b;if(raw.length>32768){res.writeHead(413).end();return}}
+     const q=JSON.parse(raw),kind=fault?.op===q.value?.op&&(!fault.targetId||fault.targetId===q.value?.targetId)?fault.kind:null
+     if(kind)fault=null
+     if(kind==='drop-before'){req.socket.destroy();return}
+     if(kind==='hold-before'){process.send({held:'repair-witness-before'});return}
+     const result=witness.execute(q)
+     if(kind==='drop-after'){req.socket.destroy();return}
+     if(kind==='hold-after'){process.send({held:'repair-witness-after'});return}
+     if(kind==='replay'&&last){res.end(JSON.stringify(last));return}
+     if(kind==='corrupt'&&result.signature)result.signature='00'.repeat(64)
+     last=result;res.end(JSON.stringify(result))
+   }catch{res.writeHead(400).end()}
+ })
+ server.listen(0,'127.0.0.1',()=>process.send({ready:true,pid:process.pid,url:'http://127.0.0.1:'+server.address().port}))
+ process.on('message',m=>{
+   if(m.op==='close'){server.closeAllConnections?.();server.close(()=>{witness.close();process.exit(0)});return}
+   if(m.op==='repairWitnessFault'){fault=m.args[0];process.send({id:m.id,value:true});return}
  })
 }else if(role==='group-destination'){
  const cfg=JSON.parse(key)

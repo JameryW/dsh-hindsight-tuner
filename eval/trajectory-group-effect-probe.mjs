@@ -6,7 +6,8 @@ import {mkdtempSync,rmSync,copyFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {initializeAuthority} from './trajectory-publication-cas.mjs'
-import {initializeDestinationGuard,openDestinationGuard,repairGuardCall,collectGuardRepair,repairDestinationGuard,destinationGuardCall,collectGuardRepairPage,repairDestinationGuardPage} from './trajectory-group-destination-guard.mjs'
+import {initializeDestinationGuard,openDestinationGuard,bindGuardRepairWitness,repairGuardCall,collectGuardRepair,repairDestinationGuard,destinationGuardCall,collectGuardRepairPage,repairDestinationGuardPage} from './trajectory-group-destination-guard.mjs'
+import {initializeGuardRepairWitness,repairWitnessCall} from './trajectory-guard-repair-witness.mjs'
 import {initializeGroupDestination} from './trajectory-group-destination.mjs'
 import {initializeGroupReceiver} from './trajectory-group-receiver.mjs'
 import {initializeGroupWitness} from './trajectory-group-witness.mjs'
@@ -25,11 +26,13 @@ const cases=['valid-dispatch','same-permit-idempotent','wrong-member','wrong-wit
 const is=(r,s)=>need(r?.status===s,'unexpected '+JSON.stringify(r))
 const wait=async fn=>{const end=Date.now()+5000;while(Date.now()<end){if(fn())return;await new Promise(ok=>setTimeout(ok,10))}throw Error('hold timeout')}
 export const freezeEffectPlan=()=>({schema:'dsh-hindsight-tuner/group-effect-admission-plan@1',cases,members,gross,net,scope:'fresh receiver effect admission; independent live witness outside stopped-worker restore; actual SQLite HTTP subprocess; no model'})
-export async function effectFixture(opt=true,withDestination=false,withGuard=false,withQuorum=false){
+export async function effectFixture(opt=true,withDestination=false,withGuard=false,withQuorum=false,withRepairWitness=false,withPreparedRepair=false){
  const dir=mkdtempSync(join(tmpdir(),'group-admission-')),path=join(dir,'source.sqlite'),wp=join(dir,'witness.sqlite'),pin={id:randomUUID(),namespace:'fixture-v30'},pair=generateKeyPairSync('ed25519',{publicKeyEncoding:{type:'spki',format:'pem'},privateKeyEncoding:{type:'pkcs8',format:'pem'}}),keys=Object.fromEntries(members.map(m=>[m,randomUUID()+randomUUID()])),workers=[],sinks=new Map(),paths=new Map(),f={events:[],crashes:0,restores:0,weakAccepted:0,limitAccepted:0,checks:0}
  const destinations=new Map(),destPaths=new Map(),destConfig=new Map(),guards=new Map(),guardPaths=new Map(),guardConfigs=new Map(),replicas=new Map(),replicaPaths=new Map(),replicaConfigs=new Map()
- const repairPins=new Map()
- f.destinations=destinations;f.guards=guards;f.replicas=replicas
+ const repairPins=new Map(),repairWitnesses=new Map(),repairWitnessPaths=new Map(),repairWitnessConfigs=new Map()
+ need(!withRepairWitness||withQuorum,'repair witness requires a pinned quorum')
+ need(!withPreparedRepair||withRepairWitness,'prepared repair requires repair witness')
+ f.destinations=destinations;f.guards=guards;f.replicas=replicas;f.repairWitnesses=repairWitnesses
  const start=async(role,p,k)=>{const w=await remoteWorker(role,p,k);workers.push(w);return w}
  const authority=()=>start('group-authority',path,JSON.stringify(keys)),dispatcher=()=>start('group-dispatcher',path,JSON.stringify(keys)),witness=()=>start('group-witness',wp,JSON.stringify({...pin,admissionPrivateKey:pair.privateKey}))
  f.abortEffect=()=>{const db=new DatabaseSync(paths.get(A));try{db.exec("CREATE TRIGGER reject_effect BEFORE INSERT ON effect_receipts BEGIN SELECT RAISE(ABORT,'injected'); END")}finally{db.close()}}
@@ -55,7 +58,24 @@ export async function effectFixture(opt=true,withDestination=false,withGuard=fal
  // V38 test-only projection inspection and injected SQLite faults.
  // V39 fault injection is confined to disposable fixture guard files.
  f.certificateDb=(m,i,fn)=>{const db=new DatabaseSync(replicaPaths.get(m)[i]);try{return fn(db)}finally{db.close()}}
- f.certificateAudit=(m,i)=>{const g=openDestinationGuard(replicaPaths.get(m)[i],JSON.parse(replicaConfigs.get(m)[i]).privateKey);try{return g.repairCertificateAudit()}finally{g.close()}}
+ const openReplica=(m,i,override=undefined)=>{const cfg=JSON.parse(replicaConfigs.get(m)[i]);return openDestinationGuard(replicaPaths.get(m)[i],cfg.privateKey,{repairWitness:override===undefined?cfg.repairWitness??null:override})}
+ f.certificateAudit=(m,i)=>{const g=openReplica(m,i);try{return g.repairCertificateAudit()}finally{g.close()}}
+ f.certificateProof=(m,i)=>{const g=openReplica(m,i);try{return g.repairCertificateProof()}finally{g.close()}}
+ f.repairWitnessOpenError=(m,i,override)=>{try{const g=openReplica(m,i,override);g.close();return null}catch(e){return e.message}}
+ f.repairWitnessAudit=async(m,i)=>{const a=await remoteHttp(repairWitnesses.get(m).url,'audit');return a.find(x=>x.target===repairPins.get(m).group.replicas[i].id)}
+ f.repairWitnessFault=(m,i,op,kind)=>repairWitnesses.get(m).call('repairWitnessFault',{op,kind,targetId:repairPins.get(m).group.replicas[i].id})
+ f.repairWitnessManual=(m,i,op,manifest,record=null,overridePin=null)=>{const cfg=JSON.parse(replicaConfigs.get(m)[i]);return repairWitnessCall(cfg.repairWitness.url,overridePin??cfg.repairWitness.pin,repairPins.get(m).group.replicas[i],cfg.privateKey,op,manifest,record,Boolean(cfg.repairWitness.prepared))}
+ f.backupRepairWitness=(m,label)=>{const p=repairWitnessPaths.get(m),db=new DatabaseSync(p);try{db.exec("VACUUM INTO '"+(p+'.'+label).replaceAll("'","''")+"'")}finally{db.close()}}
+ f.restartRepairWitness=async(m,label=null)=>{
+   await repairWitnesses.get(m).close()
+   const p=repairWitnessPaths.get(m),cfg=repairWitnessConfigs.get(m)
+   if(label!==null){for(const suffix of ['-wal','-shm'])rmSync(p+suffix,{force:true});copyFileSync(p+'.'+label,p);f.restores++}
+   const w=await start('guard-repair-witness',p,cfg.privateKey);repairWitnesses.set(m,w)
+   const ws=replicas.get(m),configs=replicaConfigs.get(m),paths=replicaPaths.get(m)
+   for(let i=0;i<4;i++){await ws[i].close();const c=JSON.parse(configs[i]);c.repairWitness.url=w.url;configs[i]=JSON.stringify(c);ws[i]=await start('destination-guard',paths[i],configs[i])}
+   await f.reopenDestination(m)
+ }
+
  f.prefixSnapshot=(m,i)=>{const db=new DatabaseSync(replicaPaths.get(m)[i]);try{return db.prepare('SELECT idx AS count,head,root FROM guard_prefix ORDER BY idx').all()}finally{db.close()}}
  f.prefixAbort=(m,i,enabled)=>{const db=new DatabaseSync(replicaPaths.get(m)[i]);try{db.exec(enabled?"CREATE TRIGGER prefix_abort BEFORE INSERT ON guard_prefix BEGIN SELECT RAISE(ABORT,'injected'); END":"DROP TRIGGER prefix_abort")}finally{db.close()}}
  f.prefixAlter=(m,i,kind)=>{
@@ -68,7 +88,7 @@ export async function effectFixture(opt=true,withDestination=false,withGuard=fal
      else throw Error('unknown projection fault')
    }finally{db.close()}
  }
- f.prefixOpenError=(m,i)=>{try{const g=openDestinationGuard(replicaPaths.get(m)[i],JSON.parse(replicaConfigs.get(m)[i]).privateKey);g.close();return null}catch(e){return e.message}}
+ f.prefixOpenError=(m,i)=>{try{const g=openReplica(m,i);g.close();return null}catch(e){return e.message}}
  f.prefixQueryPlan=(m,i)=>{const db=new DatabaseSync(replicaPaths.get(m)[i]);try{return db.prepare('EXPLAIN QUERY PLAN SELECT idx AS count,head,root FROM guard_prefix WHERE idx>? ORDER BY idx LIMIT ?').all(1,32).map(x=>x.detail)}finally{db.close()}}
  f.repairAnchorAbort=(m,i,enabled)=>{const db=new DatabaseSync(replicaPaths.get(m)[i]);try{db.exec(enabled?"CREATE TRIGGER repair_anchor_abort BEFORE INSERT ON guard_repair_anchor BEGIN SELECT RAISE(ABORT,'injected'); END":"DROP TRIGGER repair_anchor_abort")}finally{db.close()}}
  f.repairAbort=(m,i,enabled)=>{const db=new DatabaseSync(replicaPaths.get(m)[i]);try{db.exec(enabled?"CREATE TRIGGER repair_abort BEFORE UPDATE OF head ON guard_state BEGIN SELECT RAISE(ABORT,'injected'); END":"DROP TRIGGER repair_abort")}finally{db.close()}}
@@ -144,7 +164,16 @@ export async function effectFixture(opt=true,withDestination=false,withGuard=fal
          guardPin={id:randomUUID(),replicas:ps.map(p=>({id:randomUUID(),publicKey:p.publicKey}))};repairPins.set(m,{group:guardPin,destinationPin})
          const paths=ps.map((_,i)=>dp+'.guard-'+i),configs=ps.map(p=>JSON.stringify({privateKey:p.privateKey})),ws=[]
          replicaPaths.set(m,paths);replicaConfigs.set(m,configs);replicas.set(m,ws)
-         for(let i=0;i<4;i++){initializeDestinationGuard(paths[i],{namespace:pin.namespace,member:m,destinationPin,guardPin:guardPin.replicas[i],guardGroup:guardPin});ws.push(await start('destination-guard',paths[i],configs[i]))}
+         for(let i=0;i<4;i++)initializeDestinationGuard(paths[i],{namespace:pin.namespace,member:m,destinationPin,guardPin:guardPin.replicas[i],guardGroup:guardPin})
+         if(withRepairWitness){
+           const pair=generateKeyPairSync('ed25519',{publicKeyEncoding:{type:'spki',format:'pem'},privateKeyEncoding:{type:'pkcs8',format:'pem'}}),witnessPin={id:randomUUID(),publicKey:pair.publicKey},wpath=dp+'.repair-witness'
+           const initial=paths.map((p,i)=>{const g=openDestinationGuard(p,ps[i].privateKey);try{return g.repairCertificateProof()}finally{g.close()}})
+           initializeGuardRepairWitness(wpath,{pin:witnessPin,group:guardPin,genesis:initial[0].manifest.value.genesis,destinationId:destinationPin.id,...(withPreparedRepair?{prepared:true}:{})},initial)
+           const w=await start('guard-repair-witness',wpath,pair.privateKey)
+           repairWitnesses.set(m,w);repairWitnessPaths.set(m,wpath);repairWitnessConfigs.set(m,pair)
+           for(let i=0;i<4;i++){bindGuardRepairWitness(paths[i],witnessPin,{prepared:withPreparedRepair});configs[i]=JSON.stringify({privateKey:ps[i].privateKey,repairWitness:{pin:witnessPin,url:w.url,...(withPreparedRepair?{prepared:true}:{})}})}
+         }
+         for(let i=0;i<4;i++)ws.push(await start('destination-guard',paths[i],configs[i]))
        }else if(withGuard){
          const gp=dp+'.guard',gPair=generateKeyPairSync('ed25519',{publicKeyEncoding:{type:'spki',format:'pem'},privateKeyEncoding:{type:'pkcs8',format:'pem'}})
          guardPin={id:randomUUID(),publicKey:gPair.publicKey};guardPaths.set(m,gp);guardConfigs.set(m,JSON.stringify({privateKey:gPair.privateKey}))
@@ -159,6 +188,7 @@ export async function effectFixture(opt=true,withDestination=false,withGuard=fal
    if(withDestination)need(new Set([f.a.pid,f.d.pid,f.w.pid,...[...sinks.values(),...destinations.values()].map(x=>x.pid)]).size===7,'independent destination processes required')
    if(withQuorum)need(withDestination&&new Set([f.a.pid,f.d.pid,f.w.pid,...[...sinks.values(),...destinations.values(),...[...replicas.values()].flat()].map(x=>x.pid)]).size===15,'independent quorum guard processes required')
    else if(withGuard)need(withDestination&&new Set([f.a.pid,f.d.pid,f.w.pid,...[...sinks.values(),...destinations.values(),...guards.values()].map(x=>x.pid)]).size===9,'independent guard processes required')
+   if(withRepairWitness)need(new Set([f.a.pid,f.d.pid,f.w.pid,...[...sinks.values(),...destinations.values(),...[...replicas.values()].flat(),...repairWitnesses.values()].map(x=>x.pid)]).size===17,'independent repair witness processes required')
    f.initial=(await f.call('bootstrapGroup')).intent;return f
  }catch(e){await f.cleanup();throw e}
 }

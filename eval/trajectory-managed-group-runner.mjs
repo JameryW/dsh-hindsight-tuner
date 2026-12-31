@@ -8,7 +8,8 @@ import {digest} from './trajectory.mjs'
 import {atomicJson,fileSha} from './trajectory-row-journal.mjs'
 import {episode} from './trajectory-prompt-diagnostic.mjs'
 import {freezeOutboxRunnerPlan,verifyEnqueued,checker} from './trajectory-outbox-runner.mjs'
-import {initializeDestinationGuard} from './trajectory-group-destination-guard.mjs'
+import {initializeGuardRepairWitness} from './trajectory-guard-repair-witness.mjs'
+import {initializeDestinationGuard,openDestinationGuard,bindGuardRepairWitness,repairDestinationGuardPage} from './trajectory-group-destination-guard.mjs'
 import {initializeGroupDestination} from './trajectory-group-destination.mjs'
 import {initializeGroupReceiver} from './trajectory-group-receiver.mjs'
 import {remoteWorker,remoteHttp} from './trajectory-remote-probe.mjs'
@@ -21,17 +22,19 @@ import {readWitnessedGroup,witnessGroupCheckpoint} from './trajectory-witnessed-
 import {admitGroupEpoch} from './trajectory-group-admission.mjs'
 const here=dirname(fileURLToPath(import.meta.url)),members=['a:1','b:1','c:1'],[A,B,C]=members
 const is=(r,...xs)=>need(xs.includes(r.status),'unexpected managed runner status '+JSON.stringify(r))
-export async function evaluateManagedGroupRunner({out,endpoint,identity,timeout=600000,requestTimeout=300000,decode=96,managedFence=false,managedBootstrap=false,verifiedReads=false,witnessedReads=false,witnessAdmission=false,commitAdmission=false,effectAdmission=false,destinationEffects=false,destinationGuarded=false,guardQuorum=false}){
+export async function evaluateManagedGroupRunner({out,endpoint,identity,timeout=600000,requestTimeout=300000,decode=96,managedFence=false,managedBootstrap=false,verifiedReads=false,witnessedReads=false,witnessAdmission=false,commitAdmission=false,effectAdmission=false,destinationEffects=false,destinationGuarded=false,guardQuorum=false,repairWitnessed=false,repairPrepared=false}){
  need(!managedBootstrap||managedFence,'managed bootstrap requires managed fence')
  need(!verifiedReads||managedBootstrap,'verified-read runner requires managed bootstrap')
  need(!witnessedReads||verifiedReads,'witnessed-read runner requires verified reads')
+ need(!repairWitnessed||guardQuorum&&managedBootstrap,'repair witness runner requires managed bootstrap and quorum')
+ need(!repairPrepared||repairWitnessed,'prepared repair requires repair witness')
  need(!guardQuorum||destinationGuarded,'quorum requires guarded destination')
  need(!destinationGuarded||destinationEffects,'guarded destination requires destination effects')
  need(!destinationEffects||effectAdmission,'destination effects require effect admission')
  need(!effectAdmission||commitAdmission,'effect admission requires commit admission')
  need(!commitAdmission||witnessAdmission,'commit admission requires epoch admission')
  need(!witnessAdmission||witnessedReads,'admission runner requires witnessed reads')
- const plan=freezeOutboxRunnerPlan(),spec={schema:'dsh-hindsight-tuner/managed-group-runner@1',planHash:digest(plan),members,identity,timeout,requestTimeout,decode,maxSteps:4,observationView:FIELD_ASSIST,executionGate:'outbox-delegate',groupPublication:true,managedGroup:true,...(managedFence?{managedFence:true}:{}),...(managedBootstrap?{managedBootstrap:true}:{}),...(verifiedReads?{verifiedReads:true}:{}),...(witnessedReads?{witnessedReads:true}:{}),...(witnessAdmission?{witnessAdmission:true}:{}),...(commitAdmission?{commitAdmission:true}:{}),...(effectAdmission?{effectAdmission:true}:{}),...(destinationEffects?{destinationEffects:true}:{}),...(destinationGuarded?{destinationGuarded:true}:{}),...(guardQuorum?{guardQuorum:true}:{}),actor:'harness',faults:{'stable-gross':'lost-ack-a','stable-net':'drop-before-c','stable-fresh-version':'three-failed-c-then-seal'},implementationHashes:Object.fromEntries(['trajectory-managed-group-runner.mjs',...(destinationEffects?['trajectory-group-destination.mjs']:[]),...(destinationGuarded?['trajectory-group-destination-guard.mjs']:[]),...(effectAdmission?['trajectory-group-effect-wire.mjs']:[]),...(commitAdmission?['trajectory-group-commit-admission.mjs']:[]),...(witnessAdmission?['trajectory-group-admission.mjs','trajectory-group-admission-wire.mjs']:[]),...(verifiedReads?['trajectory-group-reader.mjs']:[]),...(witnessedReads?['trajectory-group-witness.mjs','trajectory-group-witness-wire.mjs','trajectory-witnessed-reader.mjs']:[]),...(managedFence?['trajectory-group-fence-dispatcher.mjs','trajectory-group-fence-state.mjs']:[]),'trajectory-group-dispatcher.mjs','trajectory-group-dispatch-state.mjs','trajectory-group-state.mjs','trajectory-group-wire.mjs','trajectory-group-receiver.mjs','trajectory-remote-probe.mjs','trajectory-remote-worker.mjs','trajectory-remote-wire.mjs','trajectory-remote-http.mjs','trajectory-publication-cas.mjs','trajectory-outbox-runner.mjs','trajectory-execution-gate.mjs','trajectory-prompt-diagnostic.mjs','trajectory-row-journal.mjs','trajectory.mjs','agents/openai-compatible.mjs','trajectory-revenue-pack.mjs','trajectory-revenue-fixture.mjs'].map(f=>[f,fileSha(join(here,f))]))}
+ const plan=freezeOutboxRunnerPlan(),spec={schema:'dsh-hindsight-tuner/managed-group-runner@1',planHash:digest(plan),members,identity,timeout,requestTimeout,decode,maxSteps:4,observationView:FIELD_ASSIST,executionGate:'outbox-delegate',groupPublication:true,managedGroup:true,...(managedFence?{managedFence:true}:{}),...(managedBootstrap?{managedBootstrap:true}:{}),...(verifiedReads?{verifiedReads:true}:{}),...(witnessedReads?{witnessedReads:true}:{}),...(witnessAdmission?{witnessAdmission:true}:{}),...(commitAdmission?{commitAdmission:true}:{}),...(effectAdmission?{effectAdmission:true}:{}),...(destinationEffects?{destinationEffects:true}:{}),...(destinationGuarded?{destinationGuarded:true}:{}),...(guardQuorum?{guardQuorum:true}:{}),...(repairWitnessed?{repairWitnessed:true}:{}),...(repairPrepared?{repairPrepared:true}:{}),actor:'harness',faults:{'stable-gross':'lost-ack-a','stable-net':'drop-before-c','stable-fresh-version':'three-failed-c-then-seal'},implementationHashes:Object.fromEntries(['trajectory-managed-group-runner.mjs',...(destinationEffects?['trajectory-group-destination.mjs']:[]),...(destinationGuarded?['trajectory-group-destination-guard.mjs','trajectory-guard-repair-wire.mjs','trajectory-guard-prefix-index.mjs','trajectory-guard-repair-certificates.mjs']:[]),...(repairWitnessed?['trajectory-guard-repair-witness.mjs']:[]),...(effectAdmission?['trajectory-group-effect-wire.mjs']:[]),...(commitAdmission?['trajectory-group-commit-admission.mjs']:[]),...(witnessAdmission?['trajectory-group-admission.mjs','trajectory-group-admission-wire.mjs']:[]),...(verifiedReads?['trajectory-group-reader.mjs']:[]),...(witnessedReads?['trajectory-group-witness.mjs','trajectory-group-witness-wire.mjs','trajectory-witnessed-reader.mjs']:[]),...(managedFence?['trajectory-group-fence-dispatcher.mjs','trajectory-group-fence-state.mjs']:[]),'trajectory-group-dispatcher.mjs','trajectory-group-dispatch-state.mjs','trajectory-group-state.mjs','trajectory-group-wire.mjs','trajectory-group-receiver.mjs','trajectory-remote-probe.mjs','trajectory-remote-worker.mjs','trajectory-remote-wire.mjs','trajectory-remote-http.mjs','trajectory-publication-cas.mjs','trajectory-outbox-runner.mjs','trajectory-execution-gate.mjs','trajectory-prompt-diagnostic.mjs','trajectory-row-journal.mjs','trajectory.mjs','agents/openai-compatible.mjs','trajectory-revenue-pack.mjs','trajectory-revenue-fixture.mjs'].map(f=>[f,fileSha(join(here,f))]))}
  need(!existsSync(out),'choose fresh managed group run directory');mkdirSync(out,{mode:0o700});atomicJson(join(out,'run.json'),spec)
  const rows=[]
  for(const c of plan.cases){
@@ -52,14 +55,30 @@ export async function evaluateManagedGroupRunner({out,endpoint,identity,timeout=
        guardPaths.set(member,destPaths.get(member)+'.guard');guardPins.set(member,{id:randomUUID(),publicKey:gPair.publicKey});guardConfigs.set(member,JSON.stringify({privateKey:gPair.privateKey}))
      }
    }
+   const repairWitnessConfigs=new Map(),repairWitnessWorkers=new Map()
+   const closeRepairWitnesses=async()=>{for(const worker of repairWitnessWorkers.values())await worker.close();repairWitnessWorkers.clear()}
    const openGuard=async(member,initialize=false)=>{
      const path=guardPaths.get(member)
      if(guardQuorum){
        const ws=[],group=guardPins.get(member)
-       try{for(let i=0;i<4;i++){
-         if(initialize)initializeDestinationGuard(path[i],{namespace:c.id,member,destinationPin:destPins.get(member),guardPin:group.replicas[i],guardGroup:group})
-         ws.push(await remoteWorker('destination-guard',path[i],guardConfigs.get(member)[i]))
-       }return ws}catch(e){for(const w of ws)await w.close();throw e}
+       try{
+         if(initialize)for(let i=0;i<4;i++)initializeDestinationGuard(path[i],{namespace:c.id,member,destinationPin:destPins.get(member),guardPin:group.replicas[i],guardGroup:group})
+         if(repairWitnessed){
+           const configs=guardConfigs.get(member)
+           if(initialize){
+             const pair=generateKeyPairSync('ed25519',{publicKeyEncoding:{type:'spki',format:'pem'},privateKeyEncoding:{type:'pkcs8',format:'pem'}}),pin={id:randomUUID(),publicKey:pair.publicKey},wp=destPaths.get(member)+'.repair-witness'
+             const initial=path.map((p,i)=>{const g=openDestinationGuard(p,JSON.parse(configs[i]).privateKey);try{return g.repairCertificateProof()}finally{g.close()}})
+             initializeGuardRepairWitness(wp,{pin,group,genesis:initial[0].manifest.value.genesis,destinationId:destPins.get(member).id,...(repairPrepared?{prepared:true}:{})},initial)
+             for(const p of path)bindGuardRepairWitness(p,pin,{prepared:repairPrepared})
+             repairWitnessConfigs.set(member,{pin,path:wp,privateKey:pair.privateKey})
+           }
+           const cfg=repairWitnessConfigs.get(member),w=await remoteWorker('guard-repair-witness',cfg.path,cfg.privateKey)
+           repairWitnessWorkers.set(member,w)
+           for(let i=0;i<4;i++){const g=JSON.parse(configs[i]);g.repairWitness={pin:cfg.pin,url:w.url,...(repairPrepared?{prepared:true}:{})};configs[i]=JSON.stringify(g)}
+         }
+         for(let i=0;i<4;i++)ws.push(await remoteWorker('destination-guard',path[i],guardConfigs.get(member)[i]))
+         return ws
+       }catch(e){for(const w of ws)await w.close();const rw=repairWitnessWorkers.get(member);if(rw){await rw.close();repairWitnessWorkers.delete(member)}throw e}
      }
      if(initialize)initializeDestinationGuard(path,{namespace:c.id,member,destinationPin:destPins.get(member),guardPin:guardPins.get(member)})
      return remoteWorker('destination-guard',path,guardConfigs.get(member))
@@ -72,7 +91,7 @@ export async function evaluateManagedGroupRunner({out,endpoint,identity,timeout=
    let commitW=null
    const witnessConfig=JSON.stringify({...pin,...(pair?{admissionPrivateKey:pair.privateKey}:{})})
    const admit=async(a,w,intent)=>admitGroupEpoch({prepareGroupAdmission:(...args)=>a.call('prepareGroupAdmission',...args),finishGroup:(...args)=>a.call('finishGroup',...args)},{head:()=>w.call('head'),reserve:(...args)=>w.call('reserve',...args)},pin,intent)
-   let admissionCount=0,bootstrapClaims=0,bootstrapRecoveries=0
+   let admissionCount=0,bootstrapClaims=0,bootstrapRecoveries=0,repairPages=0
    const activateGroup=managedBootstrap?async db=>{
      let a,d,w;const sinks=new Map(),destinations=new Map(),guards=new Map()
      try{
@@ -94,13 +113,17 @@ export async function evaluateManagedGroupRunner({out,endpoint,identity,timeout=
        const v=await d.call('dispatchFenceOnce',opts(C));is(v,'acked');need(v.receiver===(fault==='drop-after'?'idempotent':'fenced'),'bootstrap replay mismatch')
        const done=await call('fenceStatus',1);need(done.rows.every(r=>r.acked&&!r.lease),'missing bootstrap ACK')
        bootstrapClaims=done.rows.reduce((n,r)=>n+r.claims,0);bootstrapRecoveries++
+       if(repairWitnessed)for(const member of members){
+         const r=await repairDestinationGuardPage(guards.get(member).map(w=>w.url),guardPins.get(member),destPins.get(member),destConfigs.get(member).privateKey,3)
+         need(r?.status==='repaired'&&r.appended===0&&r.complete,'bootstrap repair checkpoint not witnessed');repairPages++
+       }
        if(witnessAdmission){
          initializeGroupWitness(wp,pin,{admissionPublicKey:pair.publicKey,commitAdmission});w=await remoteWorker('group-witness',wp,witnessConfig)
          is(await call('finishGroup',pending.intent),'rejected')
          is(await admit(a,w,pending.intent),'activated');admissionCount++;if(commitAdmission){commitW=w;w=null}
        }else is(await call('finishGroup',pending.intent),'activated')
        need((await call('groupStatus')).activeEpoch===1,'missing activation')
-     }finally{if(a)await a.close();if(d)await d.close();if(w)await w.close();for(const w of sinks.values())await w.close();for(const w of destinations.values())await w.close();for(const w of [...guards.values()].flat())await w.close()}
+     }finally{if(a)await a.close();if(d)await d.close();if(w)await w.close();for(const w of sinks.values())await w.close();for(const w of destinations.values())await w.close();for(const w of [...guards.values()].flat())await w.close();await closeRepairWitnesses()}
    }:null
    try{await episode({p,c,spec,endpoint:localEndpoint(endpoint),groupAuthority,activateGroup,...(commitAdmission?{commitWitness:{head:()=>commitW.call('head'),reserveCommit:(...args)=>commitW.call('reserveCommit',...args)}}:{})})}
    finally{if(commitW)await commitW.close()}
@@ -198,7 +221,7 @@ export async function evaluateManagedGroupRunner({out,endpoint,identity,timeout=
      if(effectAdmission)need(audits.every(r=>r.effectReceipts===r.effects),'receiver admission receipt mismatch')
      const historical=audits.reduce((n,r)=>n+r.effects,0),seals=audits.reduce((n,r)=>n+r.seals,0)
      need(historical===(c.mode==='stable'?expected:c.mode==='before-ack'?1:0)&&seals===exhausted,'effect/seal mismatch')
-     let lifetimeApplications=0,guardTransitions=0,guardAligned=0,guardReplicaTransitions=0,guardReplicaAligned=0
+     let lifetimeApplications=0,guardTransitions=0,guardAligned=0,guardReplicaTransitions=0,guardReplicaAligned=0,repairWitnessAligned=0
      if(destinationEffects){
        need(new Set([a.pid,d.pid,w.pid,...[...sinks.values(),...destinations.values()].map(x=>x.pid)]).size===9,'destination process separation')
        const dst=await Promise.all(members.map(id=>remoteHttp(destinations.get(id).url,'audit')))
@@ -208,17 +231,30 @@ export async function evaluateManagedGroupRunner({out,endpoint,identity,timeout=
          need(gs.every((rs,i)=>rs.every(g=>!g.pending&&g.reserved===0&&g.head===dst[i].guardHead&&g.finished===rs[0].finished)),'guard/destination history mismatch')
          guardTransitions=gs.reduce((n,rs)=>n+rs[0].finished,0);guardAligned=gs.length
          guardReplicaTransitions=gs.flat().reduce((n,g)=>n+g.finished,0);guardReplicaAligned=gs.flat().length
+         if(repairWitnessed){
+           need(new Set([a.pid,d.pid,w.pid,...[...sinks.values(),...destinations.values(),...[...guards.values()].flat(),...repairWitnessWorkers.values()].map(x=>x.pid)]).size===24,'repair witness process separation')
+           for(const id of members){
+             const witnessed=await remoteHttp(repairWitnessWorkers.get(id).url,'audit')
+             for(let i=0;i<4;i++){
+               const cfg=JSON.parse(guardConfigs.get(id)[i]),g=openDestinationGuard(guardPaths.get(id)[i],cfg.privateKey,{repairWitness:cfg.repairWitness})
+               try{
+                 const local=g.repairCertificateAudit(),r=witnessed.find(x=>x.target===guardPins.get(id).replicas[i].id)
+                 need(r?.count===local.count&&r.root===local.root&&local.count===(i===3?1:0)&&(!repairPrepared||r.prepared===null),'repair witness terminal checkpoint mismatch');repairWitnessAligned++
+               }finally{g.close()}
+             }
+           }
+         }
        }
        lifetimeApplications=dst.reduce((n,r)=>n+r.applications,0)
        need(lifetimeApplications===historical&&dst.every((r,i)=>r.applications===r.distinctEffects&&r.applications===audits[i].destinationReceipts&&r.seals===audits[i].seals),'destination lifetime or seal mismatch')
      }
      const again=verifyEnqueued(p,c,spec,null,keys);need(again.x.commitHash===x.commitHash,'sealed runner row changed')
-     rows.push({id:c.id,...(guardQuorum?{guardReplicaTransitions,guardReplicaAligned}:{}),...(destinationGuarded?{guardTransitions,guardAligned}:{}),...(destinationEffects?{lifetimeApplications}:{}),...(effectAdmission?{effectReceipts:audits.reduce((n,r)=>n+r.effectReceipts,0)}:{}),...(commitAdmission?{commitAdmissions:1}:{}),...(witnessAdmission?{admissionCount}:{}),...(witnessedReads?{witnessCounts}:{}),...(verifiedReads?{readCounts}:{}),...(managedBootstrap?{bootstrapClaims,bootstrapRecoveries}:{}),...(managedFence?{fenceClaims,fenceRecoveries}:{}),mode:c.mode,epoch:last.epoch,activeEpoch:last.activeEpoch,delivered,exhausted,revoked,historical,seals,partial,recovery,claims:states.map(s=>({member:s.member,delivery:s.deliveries,reconcile:s.reconciles})),rawModelResult:false,rowCommitHash:x.commitHash,commitIdHash:digest(m.commitId)})
-   }finally{if(a)await a.close();if(d)await d.close();if(w)await w.close();for(const r of sinks.values())await r.close();for(const r of destinations.values())await r.close();for(const r of [...guards.values()].flat())await r.close()}
+     rows.push({id:c.id,...(repairWitnessed?{repairPages,repairWitnessAligned}:{}),...(guardQuorum?{guardReplicaTransitions,guardReplicaAligned}:{}),...(destinationGuarded?{guardTransitions,guardAligned}:{}),...(destinationEffects?{lifetimeApplications}:{}),...(effectAdmission?{effectReceipts:audits.reduce((n,r)=>n+r.effectReceipts,0)}:{}),...(commitAdmission?{commitAdmissions:1}:{}),...(witnessAdmission?{admissionCount}:{}),...(witnessedReads?{witnessCounts}:{}),...(verifiedReads?{readCounts}:{}),...(managedBootstrap?{bootstrapClaims,bootstrapRecoveries}:{}),...(managedFence?{fenceClaims,fenceRecoveries}:{}),mode:c.mode,epoch:last.epoch,activeEpoch:last.activeEpoch,delivered,exhausted,revoked,historical,seals,partial,recovery,claims:states.map(s=>({member:s.member,delivery:s.deliveries,reconcile:s.reconciles})),rawModelResult:false,rowCommitHash:x.commitHash,commitIdHash:digest(m.commitId)})
+   }finally{if(a)await a.close();if(d)await d.close();if(w)await w.close();for(const r of sinks.values())await r.close();for(const r of destinations.values())await r.close();for(const r of [...guards.values()].flat())await r.close();await closeRepairWitnesses()}
  }
  const sum=k=>rows.reduce((n,r)=>n+r[k],0)
  const readTotals=verifiedReads?Object.fromEntries(['beforeDispatchBlocked','pendingBlocked','finalVerified','finalBlocked'].map(k=>[k,rows.reduce((n,r)=>n+r.readCounts[k],0)])):{}
  const witnessTotals=witnessedReads?Object.fromEntries(['checkpoints','pendingCheckpointBlocked'].map(k=>[k,rows.reduce((n,r)=>n+r.witnessCounts[k],0)])):{}
- const s={schema:'dsh-hindsight-tuner/managed-group-runner-summary@1',runHash:digest(spec),planHash:digest(plan),rows,summary:{...(guardQuorum?{guardReplicaTransitions:sum('guardReplicaTransitions'),guardReplicaAligned:sum('guardReplicaAligned')}:{}),...(destinationGuarded?{guardTransitions:sum('guardTransitions'),guardAligned:sum('guardAligned')}:{}),...(destinationEffects?{lifetimeApplications:sum('lifetimeApplications')}:{}),...(effectAdmission?{effectReceipts:sum('effectReceipts')}:{}),...(commitAdmission?{commitAdmissions:sum('commitAdmissions')}:{}),...(witnessAdmission?{admissionCount:sum('admissionCount')}:{}),...witnessTotals,...readTotals,enqueued:rows.length,destinations:rows.length*3,fullyDelivered:rows.filter(r=>r.delivered===3).length,mixedTerminal:rows.filter(r=>r.delivered>0&&r.exhausted>0).length,revokedEpisodes:rows.filter(r=>r.revoked===3).length,delivered:sum('delivered'),exhausted:sum('exhausted'),revoked:sum('revoked'),partialEpisodes:rows.filter(r=>r.partial).length,recoveries:rows.filter(r=>r.recovery).length,rawModelResults:0,staleCurrent:0,...(managedBootstrap?{bootstrapClaims:sum('bootstrapClaims'),bootstrapRecoveries:sum('bootstrapRecoveries')}:{}),...(managedFence?{fenceClaims:sum('fenceClaims'),fenceRecoveries:sum('fenceRecoveries')}: {})}}
+ const s={schema:'dsh-hindsight-tuner/managed-group-runner-summary@1',runHash:digest(spec),planHash:digest(plan),rows,summary:{...(repairWitnessed?{repairPages:sum('repairPages'),repairWitnessAligned:sum('repairWitnessAligned')}:{}),...(guardQuorum?{guardReplicaTransitions:sum('guardReplicaTransitions'),guardReplicaAligned:sum('guardReplicaAligned')}:{}),...(destinationGuarded?{guardTransitions:sum('guardTransitions'),guardAligned:sum('guardAligned')}:{}),...(destinationEffects?{lifetimeApplications:sum('lifetimeApplications')}:{}),...(effectAdmission?{effectReceipts:sum('effectReceipts')}:{}),...(commitAdmission?{commitAdmissions:sum('commitAdmissions')}:{}),...(witnessAdmission?{admissionCount:sum('admissionCount')}:{}),...witnessTotals,...readTotals,enqueued:rows.length,destinations:rows.length*3,fullyDelivered:rows.filter(r=>r.delivered===3).length,mixedTerminal:rows.filter(r=>r.delivered>0&&r.exhausted>0).length,revokedEpisodes:rows.filter(r=>r.revoked===3).length,delivered:sum('delivered'),exhausted:sum('exhausted'),revoked:sum('revoked'),partialEpisodes:rows.filter(r=>r.partial).length,recoveries:rows.filter(r=>r.recovery).length,rawModelResults:0,staleCurrent:0,...(managedBootstrap?{bootstrapClaims:sum('bootstrapClaims'),bootstrapRecoveries:sum('bootstrapRecoveries')}:{}),...(managedFence?{fenceClaims:sum('fenceClaims'),fenceRecoveries:sum('fenceRecoveries')}: {})}}
  atomicJson(join(out,'summary.json'),s);return s
 }
