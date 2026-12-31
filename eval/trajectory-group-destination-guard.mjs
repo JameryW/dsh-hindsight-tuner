@@ -11,7 +11,7 @@ import {remoteHttp} from './trajectory-remote-http.mjs'
 import {openGuardPrefixIndex,tipShape,nextTip} from './trajectory-guard-prefix-index.mjs'
 import {openGuardRepairCertificates} from './trajectory-guard-repair-certificates.mjs'
 import {sig,valid,signed,signedValid,quorumGuardPin,GUARD_REPAIR_PAGE_ROWS,pageTargetPin as pinnedPageTarget,verifyGuardPage} from './trajectory-guard-repair-wire.mjs'
-import {syncGuardRepairWitness,prepareGuardRepairWitness} from './trajectory-guard-repair-witness.mjs'
+import {syncGuardRepairWitness,prepareGuardRepairWitness,retrieveGuardRepairIntent} from './trajectory-guard-repair-witness.mjs'
 export {GUARD_REPAIR_PAGE_ROWS,quorumGuardPin}
 // Fixed four distinct identities. A three-vote quorum intersects another
 // in at least two replicas, one of which retains history under the fault model.
@@ -54,7 +54,7 @@ function chainValid(genesis,head,rows){
  return h===head
 }
 const challengeShape=c=>exact(c,['groupHash','genesis','destinationId','targetId','nonce','stateHash'])&&hash(c.groupHash)&&hash(c.genesis)&&str(c.destinationId)&&str(c.targetId)&&str(c.nonce)&&hash(c.stateHash)
-const repairRequestShape=q=>exact(q,['id','destinationId','nonce','op','challenge','certificate'])&&str(q.id)&&str(q.destinationId)&&str(q.nonce)&&['repair-challenge','repair-vote','repair-apply','repair-page-challenge','repair-page-vote','repair-page-apply'].includes(q.op)
+const repairRequestShape=q=>exact(q,['id','destinationId','nonce','op','challenge','certificate'])&&str(q.id)&&str(q.destinationId)&&str(q.nonce)&&['repair-challenge','repair-vote','repair-apply','repair-page-challenge','repair-page-vote','repair-page-apply','repair-page-recover'].includes(q.op)
 export async function repairGuardCall(url,pin,destinationPin,key,op,challenge=null,certificate=null){
  const request={id:pin.id,destinationId:destinationPin.id,nonce:randomUUID(),op,challenge,certificate},body={request,signature:sig(key,'destination-guard-repair-request',request)}
  try{
@@ -90,6 +90,10 @@ export async function repairDestinationGuardPage(urls,group,destinationPin,key,t
  const certificate=await collectGuardRepairPage(urls,group,destinationPin,key,target,r.challenge)
  if(certificate.length!==3)return null
  return repairGuardCall(urls[target],group.replicas[target],destinationPin,key,'repair-page-apply',r.challenge,certificate)
+}
+export async function recoverDestinationGuardPage(url,group,destinationPin,key,target){
+ if(!quorumGuardPin(group)||!Number.isInteger(target)||target<0||target>=4)return null
+ return repairGuardCall(url,group.replicas[target],destinationPin,key,'repair-page-recover')
 }
 export function initializeDestinationGuard(path,{namespace,member,destinationPin,guardPin,guardGroup=null}){
  need(str(namespace)&&identity(member)&&admissionPin(destinationPin)&&admissionPin(guardPin),'invalid guard identity')
@@ -230,6 +234,24 @@ export function openDestinationGuard(path,key,{repairWitness=null}={}){
    if(!agreed||state.pending&&(!agreed.page.length||!same(state.pending,agreed.page[0])))return null
    return {scan,state,agreed,proof:certificates.preview(q.challenge,q.certificate,state.pending,agreed)}
  }
+ function applyCandidate(q,preparedProof=null){
+   const refused={status:'refused'}
+   if(!preparedProof&&(!activePageChallenge||pageTargetPin(q.challenge)?.id!==pin.id||!same(activePageChallenge,q.challenge)))return refused
+   activePageChallenge=null
+   const candidate=pageCandidate(q)
+   if(!candidate||preparedProof&&!same(candidate.proof,preparedProof))return refused
+   const {scan,state,agreed}=candidate
+   for(let i=0;i<agreed.page.length;i++){
+     const {prior,next}=agreed.page[i]
+     if(i===0&&state.pending)need(db.prepare("UPDATE guard_journal SET status='finished' WHERE prior=? AND next=? AND status='reserved'").run(prior,next).changes===1,'missing pending journal')
+     else db.prepare("INSERT INTO guard_journal(prior,next,status) VALUES(?,?,'finished')").run(prior,next)
+     index.append(prior,next,scan.reads)
+   }
+   db.prepare('UPDATE guard_state SET head=?,pending=NULL').run(agreed.pageEnd.head)
+   db.prepare('INSERT INTO guard_repair_anchor VALUES(1,?,?) ON CONFLICT(singleton) DO UPDATE SET tip=excluded.tip,ready=excluded.ready').run(JSON.stringify(agreed.tip),Number(agreed.pageEnd.count===agreed.tip.count))
+   certificates.append(q.challenge,q.certificate,state.pending,agreed)
+   return {status:'repaired',head:agreed.pageEnd.head,appended:agreed.page.length,remaining:agreed.tip.count-agreed.pageEnd.count,complete:agreed.tip.count===agreed.pageEnd.count,projectionReads:scan.reads}
+ }
  function repairPage(body,preparedProof=null){
    const q=body?.request
    if(!group||!exact(body,['request','signature'])||!repairRequestShape(q)||q.id!==pin.id||q.destinationId!==destinationPin.id||!valid(destinationPin,body.signature,'destination-guard-repair-request',q))return {status:'invalid'}
@@ -251,21 +273,8 @@ export function openDestinationGuard(path,key,{repairWitness=null}={}){
        if(!scan||scan.state.pending||scan.state.anchor&&scan.state.tip.count<scan.state.anchor.count)return refused
        return {status:'voted',vote:signed(key,'destination-guard-page-vote',{voter:pin.id,challengeHash:digest(q.challenge),tip:scan.state.tip,pageEnd:scan.end,page:scan.page}),projectionReads:scan.reads}
      }
-     if(!preparedProof&&(!activePageChallenge||target.id!==pin.id||!same(activePageChallenge,q.challenge)))return refused
-     activePageChallenge=null
-     const candidate=pageCandidate(q)
-     if(!candidate||preparedProof&&!same(candidate.proof,preparedProof))return refused
-     const {scan,state,agreed}=candidate
-     for(let i=0;i<agreed.page.length;i++){
-       const {prior,next}=agreed.page[i]
-       if(i===0&&state.pending)need(db.prepare("UPDATE guard_journal SET status='finished' WHERE prior=? AND next=? AND status='reserved'").run(prior,next).changes===1,'missing pending journal')
-       else db.prepare("INSERT INTO guard_journal(prior,next,status) VALUES(?,?,'finished')").run(prior,next)
-       index.append(prior,next,scan.reads)
-     }
-     db.prepare('UPDATE guard_state SET head=?,pending=NULL').run(agreed.pageEnd.head)
-     db.prepare('INSERT INTO guard_repair_anchor VALUES(1,?,?) ON CONFLICT(singleton) DO UPDATE SET tip=excluded.tip,ready=excluded.ready').run(JSON.stringify(agreed.tip),Number(agreed.pageEnd.count===agreed.tip.count))
-     certificates.append(q.challenge,q.certificate,state.pending,agreed)
-     return {status:'repaired',head:agreed.pageEnd.head,appended:agreed.page.length,remaining:agreed.tip.count-agreed.pageEnd.count,complete:agreed.tip.count===agreed.pageEnd.count,projectionReads:scan.reads}
+     if(q.op!=='repair-page-apply')return refused
+     return applyCandidate(q,preparedProof)
    })
    return signed(key,'destination-guard-repair-response',{requestHash:digest(body),...result})
  }
@@ -307,6 +316,24 @@ export function openDestinationGuard(path,key,{repairWitness=null}={}){
      // It is deliberately not available once this mode is configured.
      if(!exact(body,['request','signature'])||!(isPage?repairRequestShape(q):requestShape(q))||q.id!==pin.id||q.destinationId!==destinationPin.id||
        !valid(destinationPin,body.signature,isPage?'destination-guard-repair-request':'destination-guard-request',q))return {status:'invalid'}
+     if(q.op==='repair-page-recover'){
+       if(!repairWitness.prepared||q.challenge!==null||q.certificate!==null)return {status:'invalid'}
+       const reply=result=>signed(key,'destination-guard-repair-response',{requestHash:digest(body),...result})
+       // A previously durable successor needs only finalization. No claim
+       // of a new repair is made if the manifest is already settled.
+       if(await syncGuardRepairWitness(repairWitness,pin,key,certificates))return reply({status:'settled'})
+       const proof=await retrieveGuardRepairIntent(repairWitness,pin,key,certificates.proof())
+       if(!proof)return {status:'invalid'}
+       const stored={challenge:proof.record.challenge,certificate:proof.record.votes}
+       const candidate=pageCandidate(stored)
+       if(!candidate||!same(candidate.proof,proof))return {status:'invalid'}
+       // Retrieval is not a permit: request fresh exact resume (never
+       // prepare) and recheck the same pre-state in the local transaction.
+       if(!await prepareGuardRepairWitness(repairWitness,pin,key,proof,false))return {status:'invalid'}
+       const result=tx(()=>applyCandidate(stored,proof))
+       if(result.status==='repaired'&&!await syncGuardRepairWitness(repairWitness,pin,key,certificates))return {status:'invalid'}
+       return reply(result)
+     }
      if(repairWitness.prepared&&q.op==='repair-page-apply'){
        const candidate=pageCandidate(q)
        if(!candidate)return {status:'invalid'}
