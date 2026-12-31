@@ -4931,3 +4931,52 @@ guarantee; no model training or inference result.
 node test/trajectory-group-destination-rollback.mjs
 node test/trajectory-group-destination-rollback.mjs --audit /tmp/destination-rollback-audit
 ```
+
+### V35: fixed four-replica destination guard quorum
+
+V34 assumes an independently retained single guard. V35 optionally provisions
+four distinct Ed25519 guard identities with a common group genesis binding
+the exact replica set. The destination persists the full pinned group,
+rather than trusting address/response counts. Every inspect, reserve, and
+finish requires **three matching authenticated responses** from distinct
+replicas; status, head, and pending successor must match exactly. Each
+response is independently request/nonce-bound. There is no two-vote
+fallback, dynamic membership, or automatic repair.
+
+Any two three-of-four quorums overlap in at least two replicas. Under the
+stated fault budget of at most one replica losing history, at least one
+overlap replica retains its monotonic predecessor/reservation journal.
+A stale reservation cannot produce a second legitimate quorum. A mere
+two-of-four split is not evidence of absence. The V34 destination still
+performs its local mutation and checkpoint in one transaction, and returns
+success only after a matching finalize quorum. Guarded reads also require
+a matching live inspect quorum. Correctness depends on honest destination
+and guard operation and retained witness, not a Byzantine protocol.
+
+This is a conservative quorum admission protocol, **not a consensus
+implementation**: split reservations/finalizations can remain unresolved,
+even if all processes return, and a stale replica is not automatically
+caught up. A single unavailable replica can allow progress when the other
+three share the same state; if it is lagging and another replica is lost,
+progress may stop. No wall-clock availability claim.
+
+The real stopped-worker restore controls include: V34's single guard and
+destination restored together (two observed mutations), V35 with one guard
+restored together with the destination, and a three-member prior write
+quorum with one restored guard plus the untouched lagging fourth replica
+(two old vs two new votes, no authorization). A separate **out-of-scope**
+two-guard rollback control restores two members of that previous quorum,
+leaving three old votes able to reapply. These count actual fixture
+mutation transactions across backups, not real-world physical effects.
+
+Other scenarios exercise one/two unavailable or invalid responses, lost
+reserve/finish responses, partial commits, reads, sealing, fencing, and
+independent destinations. The fault model is a fixed set with at most one
+guard history lost in the relevant quorum history, not arbitrary rotating
+rollback of replicas, majority loss, or compromised keys. This iteration
+adds no model training or capability results.
+
+```sh
+node test/trajectory-group-guard-quorum.mjs
+node test/trajectory-group-guard-quorum.mjs --audit /tmp/guard-quorum-audit
+```

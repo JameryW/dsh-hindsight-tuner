@@ -9,7 +9,7 @@ import {identity,keyHash,groupFence,groupBinding,groupDelivery,binding} from './
 import {admissionPin} from './trajectory-group-admission-wire.mjs'
 import {fromGroupBinding} from './trajectory-group-witness-wire.mjs'
 import {MAX_REMOTE_ATTEMPTS} from './trajectory-remote-dispatch-state.mjs'
-import {destinationGenesis,destinationGuardCall} from './trajectory-group-destination-guard.mjs'
+import {destinationGenesis,destinationGuardCall,quorumGuardPin,destinationGuardPin,quorumDestinationGuardCall} from './trajectory-group-destination-guard.mjs'
 import {verifyEffect} from './trajectory-group-effect-wire.mjs'
 export const destinationId=b=>digest({kind:'group-destination-effect',binding:b})
 const rejected=reason=>({status:'rejected',reason})
@@ -37,7 +37,7 @@ export function validDestinationApplied(pin,key,witnessPin,response,b){
 }
 export function initializeGroupDestination(path,{namespace,member,key,witnessPin,destinationPin,guardPin=null}){
  need(str(namespace)&&identity(member)&&admissionPin(witnessPin)&&admissionPin(destinationPin),'invalid destination configuration')
- need(guardPin===null||admissionPin(guardPin),'invalid destination guard pin')
+ need(guardPin===null||destinationGuardPin(guardPin),'invalid destination guard pin')
  const db=new DatabaseSync(path)
  try{
    db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
@@ -55,7 +55,10 @@ export function openGroupDestination(path,key,privateKey,{guardUrl=null,onTransi
  try{const s=state();need(s?.key_hash===keyHash(key),'destination key mismatch');witnessPin=JSON.parse(s.witness_pin);pin=JSON.parse(s.destination_pin);need(createPublicKey(privateKey).export({type:'spki',format:'pem'})===pin.publicKey,'destination signing key mismatch')}catch(e){db.close();throw e}
  const guarded=!!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='destination_guard'").get()
  const guard=()=>db.prepare('SELECT * FROM destination_guard').get()
- const guardCall=(op,prior=null,next=null)=>destinationGuardCall(guardUrl,JSON.parse(guard().pin),pin,privateKey,op,prior,next)
+ const guardCall=(op,prior=null,next=null)=>{
+   const gp=JSON.parse(guard().pin)
+   return quorumGuardPin(gp)?quorumDestinationGuardCall(guardUrl,gp,pin,privateKey,op,prior,next):destinationGuardCall(guardUrl,gp,pin,privateKey,op,prior,next)
+ }
  const tx=fn=>{db.exec('BEGIN IMMEDIATE');try{const x=fn();db.exec('COMMIT');return x}catch(e){db.exec('ROLLBACK');throw e}}
  // The same pure inspection drives the proposed transition and its
  // eventual local transaction. A changed predecessor refuses the write.

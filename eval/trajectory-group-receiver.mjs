@@ -29,7 +29,7 @@ export function initializeGroupReceiver(path,{namespace,member,key,managed=false
    db.prepare("INSERT INTO state VALUES(1,?,?,?,0,'fresh',NULL,NULL)").run(namespace,member,kh)
  }finally{db.close()}
 }
-export function openGroupReceiver(path,key,{witnessUrl=null,witnessAdapter=null,destinationUrl=null}={}){
+export function openGroupReceiver(path,key,{witnessUrl=null,witnessAdapter=null,destinationUrl=null,destinationTimeout=5000}={}){
  const db=new DatabaseSync(path);db.exec('PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;')
  const state=()=>db.prepare('SELECT * FROM state').get()
  try{need(state()?.key_hash===keyHash(key),'receiver key mismatch')}catch(e){db.close();throw e}
@@ -40,7 +40,7 @@ export function openGroupReceiver(path,key,{witnessUrl=null,witnessAdapter=null,
  const destinationGuarded=!!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='destination_guarded'").get()
  const destPin=()=>db.prepare('SELECT id,publicKey FROM destination_pin WHERE singleton=1').get()
  const destinationCall=async q=>{
-   let r;try{r=await remoteHttp(destinationUrl,'destinationExecute',q)}catch{return null}
+   let r;try{r=await remoteHttp(destinationUrl,'destinationExecute',q,{timeout:destinationTimeout})}catch{return null}
    return verifyDestination(destPin(),r,digest(q))?r:null
  }
  const pin=()=>db.prepare('SELECT id,publicKey FROM effect_admission WHERE singleton=1').get()

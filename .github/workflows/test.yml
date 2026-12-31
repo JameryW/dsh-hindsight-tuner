@@ -106,6 +106,7 @@ jobs:
           node test/trajectory-group-effect-admission.mjs
           node test/trajectory-group-destination.mjs
           node test/trajectory-group-destination-rollback.mjs
+          node test/trajectory-group-guard-quorum.mjs
           node test/trace-audit.mjs
           node test/outcomes.mjs
       - name: Strict memory snapshot and durable retain outbox
