@@ -5083,3 +5083,52 @@ and read verification. No physical effects or model results are claimed.
 node test/trajectory-group-guard-repair-page.mjs
 node test/trajectory-group-guard-repair-page.mjs --audit /tmp/guard-repair-page-audit
 ```
+
+### V38: durable rolling-prefix projection
+
+V37 wire challenge/vote, rolling hash domain, pinned membership and durable
+tip quarantine stay unchanged. V38 adds a derived `guard_prefix` SQLite
+table (ordinal primary key, unique head, rolling root) for guards with
+durable membership. A missing table is reconstructed from the authoritative
+ordered journal in a single startup transaction, including genesis, pending
+and existing V37 anchor consistency. If an existing projection has a missing,
+changed or extra entry, or disagrees with the journal/head, startup refuses
+instead of silently overwriting. The index has no independent authority.
+
+Every successful normal finish, V36 full repair and V37 page apply appends
+the matching prefix root in the same transaction as journal/state/anchor;
+a reservation has no finished index entry, and an idempotent finish does
+not duplicate one. Startup still performs a full validation (O(history)
+rows, indexed comparisons/insertions); ordinary voting and page checking
+use tip and ancestor point lookups plus a primary-key range query of at
+most 32 entries. Each returned page row is checked against the authoritative
+finished journal row and its recomputed root. No full-journal scan occurs
+on this new page path after startup. V36's legacy bounded scan is unchanged.
+
+Signed outer page responses include `projectionReads` reporting fetched
+prefix and journal result rows during page validation (and prefix tip
+lookups during append); this does **not** count internal SQLite B-tree
+pages, unrelated metadata rows, startup validation, or wall time. The
+scaling control compares identical full-length page requests against
+short and long journal tips and checks the actual SQLite range-query plan.
+Extra storage is O(history) indexed entries. No history is pruned or
+compacted, and no new authenticated Merkle proof is introduced.
+
+The startup and append guarantees assume one cooperative owning process
+per guard file and consistent whole-database SQLite restores. In-place
+tampering, partial-table corruption or mixed-version concurrent writes
+are not a supported fault model. Existing projection/journal inconsistency
+is detected on open; ordinary operations also check head/pending versus
+the indexed tail. A retained full old snapshot remains an old snapshot,
+not magically rollback-resistant; V35–V37 witness/retained-history/anchor
+assumptions remain necessary. Missing projection on a membership-bearing
+V36/V37 schema is safe to derive; membership-less older files still do not
+accept repair. No deployment timing or availability claim follows from
+bounded returned-row counts. Tests use real SQLite/HTTP processes, direct
+signed synthetic transitions for scaling, and actual fixture delivery for
+continued operation after repair; no model training results.
+
+```sh
+node test/trajectory-group-guard-prefix-index.mjs
+node test/trajectory-group-guard-prefix-index.mjs --audit /tmp/guard-prefix-audit
+```
