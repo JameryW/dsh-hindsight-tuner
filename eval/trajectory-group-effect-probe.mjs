@@ -6,7 +6,7 @@ import {mkdtempSync,rmSync,copyFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {initializeAuthority} from './trajectory-publication-cas.mjs'
-import {initializeDestinationGuard,openDestinationGuard,bindGuardRepairWitness,repairGuardCall,collectGuardRepair,repairDestinationGuard,destinationGuardCall,collectGuardRepairPage,repairDestinationGuardPage} from './trajectory-group-destination-guard.mjs'
+import {initializeDestinationGuard,openDestinationGuard,bindGuardRepairWitness,repairGuardCall,collectGuardRepair,repairDestinationGuard,destinationGuardCall,collectGuardRepairPage,repairDestinationGuardPage,guardRepairStatus,checkGuardRepairReadiness} from './trajectory-group-destination-guard.mjs'
 import {initializeGuardRepairWitness,repairWitnessCall,retrieveGuardRepairIntent} from './trajectory-guard-repair-witness.mjs'
 import {initializeGroupDestination} from './trajectory-group-destination.mjs'
 import {initializeGroupReceiver} from './trajectory-group-receiver.mjs'
@@ -66,6 +66,11 @@ export async function effectFixture(opt=true,withDestination=false,withGuard=fal
  f.repairWitnessFault=(m,i,op,kind)=>repairWitnesses.get(m).call('repairWitnessFault',{op,kind,targetId:repairPins.get(m).group.replicas[i].id})
  f.retrieveRepairIntent=(m,i,manifest,overrideTarget=null)=>{const cfg=JSON.parse(replicaConfigs.get(m)[i]);return retrieveGuardRepairIntent(cfg.repairWitness,overrideTarget??repairPins.get(m).group.replicas[i],cfg.privateKey,manifest)}
  f.recoverRepair=(m,i)=>f.repairCall(m,i,'repair-page-recover')
+ f.repairStatus=(m,i,urlOverride=null,groupOverride=null)=>{const [urls,group,pin,key]=repairArgs(m);return guardRepairStatus(urlOverride??urls[i],groupOverride??group,pin,key,i)}
+ f.repairReadiness=(m,i)=>checkGuardRepairReadiness(...repairArgs(m),i)
+ f.destinationRepairReadiness=(m,i)=>destinations.get(m).call('destinationRepairReadiness',i)
+ f.repairStatusWrongGroup=(m,i)=>{const [urls,group,pin,key]=repairArgs(m);return guardRepairStatus(urls[i],{...group,id:randomUUID()},pin,key,i)}
+ f.repairReadinessDuplicate=(m,i)=>{const [urls,group,pin,key]=repairArgs(m);return checkGuardRepairReadiness([urls[0],urls[0],urls[2],urls[3]],group,pin,key,i)}
  f.repairWitnessManual=(m,i,op,manifest,record=null,overridePin=null)=>{const cfg=JSON.parse(replicaConfigs.get(m)[i]);return repairWitnessCall(cfg.repairWitness.url,overridePin??cfg.repairWitness.pin,repairPins.get(m).group.replicas[i],cfg.privateKey,op,manifest,record,Boolean(cfg.repairWitness.prepared))}
  f.backupRepairWitness=(m,label)=>{const p=repairWitnessPaths.get(m),db=new DatabaseSync(p);try{db.exec("VACUUM INTO '"+(p+'.'+label).replaceAll("'","''")+"'")}finally{db.close()}}
  f.restartRepairWitness=async(m,label=null)=>{

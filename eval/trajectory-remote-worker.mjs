@@ -86,6 +86,7 @@ if(role==='destination-guard'){
    if(m.op==='close'){server.closeAllConnections?.();server.close(()=>{destination.close();process.exit(0)});return}
    if(m.op==='transitionFault'){transitionFault=m.args[0];process.send({id:m.id,value:true});return}
    if(m.op==='releaseTransition'){transitionRelease?.();transitionRelease=null;process.send({id:m.id,value:true});return}
+   if(m.op==='destinationRepairReadiness'){destination.repairReadiness(m.args[0]).then(value=>process.send({id:m.id,value}),e=>process.send({id:m.id,error:e.message}));return}
    if(m.op==='destinationFault'){fault=m.args[0];process.send({id:m.id,value:true});return}
    if(m.op==='releaseDestination'){release?.();release=null;process.send({id:m.id,value:true});return}
  })
