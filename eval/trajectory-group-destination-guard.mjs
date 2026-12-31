@@ -8,6 +8,7 @@ import {exact,hash,need,str} from './trajectory-remote-wire.mjs'
 import {identity} from './trajectory-group-wire.mjs'
 import {admissionPin} from './trajectory-group-admission-wire.mjs'
 import {remoteHttp} from './trajectory-remote-http.mjs'
+import {openGuardPrefixIndex,tipShape,nextTip} from './trajectory-guard-prefix-index.mjs'
 const bytes=(kind,x)=>Buffer.from(digest({kind,...x}))
 const sig=(key,kind,x)=>sign(null,bytes(kind,x),key).toString('hex')
 const valid=(pin,signature,kind,x)=>{try{return admissionPin(pin)&&/^[0-9a-f]{128}$/.test(signature)&&verify(null,bytes(kind,x),pin.publicKey,Buffer.from(signature,'hex'))}catch{return false}}
@@ -80,9 +81,6 @@ export async function repairDestinationGuard(urls,group,destinationPin,key,targe
 // challenged page is certified by all three other pins. A durable tip anchor
 // prevents the next page silently switching to a shorter or divergent lineage.
 export const GUARD_REPAIR_PAGE_ROWS=32
-const zeroTip=genesis=>({count:0,head:genesis,root:digest({kind:'guard-page-genesis',genesis})})
-const tipShape=t=>exact(t,['count','head','root'])&&Number.isSafeInteger(t.count)&&t.count>=0&&hash(t.head)&&hash(t.root)
-const nextTip=(t,r)=>({count:t.count+1,head:r.next,root:digest({kind:'guard-page-step',count:t.count+1,root:t.root,prior:r.prior,next:r.next})})
 const pageChallengeShape=c=>exact(c,['groupHash','genesis','destinationId','targetId','nonce','stateHash','prefix','anchor'])&&hash(c.groupHash)&&hash(c.genesis)&&str(c.destinationId)&&str(c.targetId)&&str(c.nonce)&&hash(c.stateHash)&&tipShape(c.prefix)&&(c.anchor===null||tipShape(c.anchor))
 export async function collectGuardRepairPage(urls,group,destinationPin,key,target,challenge){
  if(!quorumGuardPin(group)||!Array.isArray(urls)||urls.length!==4||!Number.isInteger(target)||target<0||target>=4||new Set(urls.filter(Boolean)).size!==urls.filter(Boolean).length)return []
@@ -114,15 +112,18 @@ export function initializeDestinationGuard(path,{namespace,member,destinationPin
 export function openDestinationGuard(path,key){
  const db=new DatabaseSync(path);db.exec('PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL')
  const read=()=>db.prepare('SELECT * FROM guard_state').get()
- let destinationPin,pin,group=null,genesis=null,activeChallenge=null,activePageChallenge=null
+ const tx=fn=>{db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec('COMMIT');return r}catch(e){db.exec('ROLLBACK');throw e}}
+ let destinationPin,pin,group=null,genesis=null,activeChallenge=null,activePageChallenge=null,index=null
  try{const s=read();destinationPin=JSON.parse(s.destination_pin);pin=JSON.parse(s.guard_pin);need(createPublicKey(key).export({type:'spki',format:'pem'})===pin.publicKey,'guard signing key mismatch')
    if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='guard_membership'").get()){
      const m=db.prepare('SELECT * FROM guard_membership').get();group=JSON.parse(m.group_pin);genesis=m.genesis
      need(quorumGuardPin(group)&&group.replicas.some(p=>same(p,pin))&&hash(genesis),'invalid repair membership')
      // Additive schema for an existing V36 membership-bearing database.
-     db.exec('CREATE TABLE IF NOT EXISTS guard_repair_anchor(singleton INTEGER PRIMARY KEY CHECK(singleton=1),tip TEXT NOT NULL,ready INTEGER NOT NULL CHECK(ready IN (0,1)))')
+     tx(()=>{
+       db.exec('CREATE TABLE IF NOT EXISTS guard_repair_anchor(singleton INTEGER PRIMARY KEY CHECK(singleton=1),tip TEXT NOT NULL,ready INTEGER NOT NULL CHECK(ready IN (0,1)))')
+       index=openGuardPrefixIndex(db,genesis,read)
+     })
    }}catch(e){db.close();throw e}
- const tx=fn=>{db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec('COMMIT');return r}catch(e){db.exec('ROLLBACK');throw e}}
  const snapshot=()=>{
    const s=read(),pending=s.pending?JSON.parse(s.pending):null,rows=db.prepare('SELECT prior,next,status FROM guard_journal ORDER BY seq LIMIT 50').all()
    const finished=rows.filter(r=>r.status==='finished').map(({prior,next})=>({prior,next}))
@@ -172,36 +173,30 @@ export function openDestinationGuard(path,key){
        const {prior,next}=suffix[i]
        if(i===0&&state.pending)need(db.prepare("UPDATE guard_journal SET status='finished' WHERE prior=? AND next=? AND status='reserved'").run(prior,next).changes===1,'missing pending journal')
        else db.prepare("INSERT INTO guard_journal(prior,next,status) VALUES(?,?,'finished')").run(prior,next)
+       index.append(prior,next)
      }
      db.prepare('UPDATE guard_state SET head=?,pending=NULL').run(agreed.head)
      return {status:'repaired',head:agreed.head,appended:suffix.length}
    })
    return signed(key,'destination-guard-repair-response',{requestHash:digest(body),...result})
  }
- // Scan in journal sequence using a bounded page buffer, not a materialized
- // full history. Existing UNIQUE prior/next and checked genesis prevent cycles.
- // The scan remains O(history length) under the local SQLite transaction.
+ // V38: indexed point/range reads; preserve V37 challenge and vote wire
+ // bodies and rolling root. The projection is checked on startup and updated
+ // atomically on every finished transition, including both repair paths.
  const anchorRow=()=>db.prepare('SELECT tip,ready FROM guard_repair_anchor WHERE singleton=1').get()
  function pageState(requested=null){
-   const s=read(),pending=s.pending?JSON.parse(s.pending):null,stored=anchorRow(),anchor=stored?JSON.parse(stored.tip):null
-   if(anchor!==null&&!tipShape(anchor))return null
-   let tip=zeroTip(genesis),prefix=requested?.prefix.count===0?tip:null,priorAnchor=requested?.anchor?.count===0?tip:null,ownAnchor=anchor?.count===0?tip:null,end=prefix,page=[],reserved=false
-   for(const {prior,next,status} of db.prepare('SELECT prior,next,status FROM guard_journal ORDER BY seq').iterate()){
-     if(reserved||prior!==tip.head||!hash(next)||next===genesis||next===prior)return null
-     if(status==='reserved'){
-       if(!pending||!same(pending,{prior,next}))return null
-       reserved=true;continue
-     }
-     if(status!=='finished'||!Number.isSafeInteger(tip.count+1))return null
-     tip=nextTip(tip,{prior,next})
-     if(requested&&tip.count===requested.prefix.count){prefix=tip;end=tip}
-     if(requested&&tip.count>requested.prefix.count&&page.length<GUARD_REPAIR_PAGE_ROWS){page.push({prior,next});end=tip}
-     if(requested?.anchor&&tip.count===requested.anchor.count)priorAnchor=tip
-     if(anchor&&tip.count===anchor.count)ownAnchor=tip
+   const reads={prefixRows:0,journalRows:0},s=read(),pending=s.pending?JSON.parse(s.pending):null,stored=anchorRow(),anchor=stored?JSON.parse(stored.tip):null
+   const tip=index.tip(reads)
+   if(!index.tailMatches(s,pending,tip,reads)||anchor!==null&&(!tipShape(anchor)||Boolean(stored.ready)!==(tip.count>=anchor.count)||tip.count>=anchor.count&&!same(index.at(anchor.count,reads),anchor)))return null
+   let page=[],end=null
+   if(requested){
+     const prefix=index.at(requested.prefix.count,reads)
+     if(!prefix||!same(prefix,requested.prefix)||requested.anchor&&!same(index.at(requested.anchor.count,reads),requested.anchor))return null
+     const result=index.page(prefix,GUARD_REPAIR_PAGE_ROWS,reads)
+     if(!result||result.page.length!==Math.min(GUARD_REPAIR_PAGE_ROWS,tip.count-prefix.count))return null
+     ;({page,end}=result)
    }
-   if(s.head!==tip.head||Boolean(pending)!==reserved||anchor&&(Boolean(stored.ready)!==(tip.count>=anchor.count)||tip.count>=anchor.count&&!same(ownAnchor,anchor)))return null
-   if(requested&&(!prefix||!same(prefix,requested.prefix)||requested.anchor&&(!priorAnchor||!same(priorAnchor,requested.anchor))))return null
-   return {state:{tip,pending,anchor},page,end}
+   return {state:{tip,pending,anchor},page,end,reads}
  }
  const pageTargetPin=proof=>{
    const c=proof?.value,p=group?.replicas.find(p=>p.id===c?.targetId)
@@ -217,7 +212,7 @@ export function openDestinationGuard(path,key){
        if(!scan||q.challenge!==null||q.certificate!==null)return refused
        const state=scan.state,c={groupHash:digest(group),genesis,destinationId:destinationPin.id,targetId:pin.id,nonce:randomUUID(),stateHash:digest(state),prefix:state.tip,anchor:state.anchor}
        activePageChallenge=signed(key,'destination-guard-page-challenge',c)
-       return {status:'challenged',challenge:activePageChallenge}
+       return {status:'challenged',challenge:activePageChallenge,projectionReads:scan.reads}
      }
      const target=pageTargetPin(q.challenge)
      if(!target)return refused
@@ -226,7 +221,7 @@ export function openDestinationGuard(path,key){
        if(target.id===pin.id||q.certificate!==null)return refused
        const scan=pageState(c)
        if(!scan||scan.state.pending||scan.state.anchor&&scan.state.tip.count<scan.state.anchor.count)return refused
-       return {status:'voted',vote:signed(key,'destination-guard-page-vote',{voter:pin.id,challengeHash:digest(q.challenge),tip:scan.state.tip,pageEnd:scan.end,page:scan.page})}
+       return {status:'voted',vote:signed(key,'destination-guard-page-vote',{voter:pin.id,challengeHash:digest(q.challenge),tip:scan.state.tip,pageEnd:scan.end,page:scan.page}),projectionReads:scan.reads}
      }
      if(!activePageChallenge||target.id!==pin.id||!same(activePageChallenge,q.challenge))return refused
      activePageChallenge=null
@@ -255,10 +250,11 @@ export function openDestinationGuard(path,key){
        const {prior,next}=agreed.page[i]
        if(i===0&&state.pending)need(db.prepare("UPDATE guard_journal SET status='finished' WHERE prior=? AND next=? AND status='reserved'").run(prior,next).changes===1,'missing pending journal')
        else db.prepare("INSERT INTO guard_journal(prior,next,status) VALUES(?,?,'finished')").run(prior,next)
+       index.append(prior,next,scan.reads)
      }
      db.prepare('UPDATE guard_state SET head=?,pending=NULL').run(agreed.pageEnd.head)
      db.prepare('INSERT INTO guard_repair_anchor VALUES(1,?,?) ON CONFLICT(singleton) DO UPDATE SET tip=excluded.tip,ready=excluded.ready').run(JSON.stringify(agreed.tip),Number(agreed.pageEnd.count===agreed.tip.count))
-     return {status:'repaired',head:agreed.pageEnd.head,appended:agreed.page.length,remaining:agreed.tip.count-agreed.pageEnd.count,complete:agreed.tip.count===agreed.pageEnd.count}
+     return {status:'repaired',head:agreed.pageEnd.head,appended:agreed.page.length,remaining:agreed.tip.count-agreed.pageEnd.count,complete:agreed.tip.count===agreed.pageEnd.count,projectionReads:scan.reads}
    })
    return signed(key,'destination-guard-repair-response',{requestHash:digest(body),...result})
  }
@@ -271,7 +267,7 @@ export function openDestinationGuard(path,key){
      const s=read(),p=s.pending?JSON.parse(s.pending):null
      let status='refused'
      // A partially repaired guard must not vote at the intermediate head.
-     if(group&&anchorRow()?.ready===0)return {requestHash:digest(body),status,head:s.head,pending:p}
+     if(group&&(!index.tailMatches(s,p)||anchorRow()?.ready===0))return {requestHash:digest(body),status,head:s.head,pending:p}
      if(q.op==='inspect')status='current'
      if(q.op==='reserve'&&!p&&s.head===q.prior&&!db.prepare('SELECT 1 FROM guard_journal WHERE next=? OR prior=?').get(q.next,q.next)){
        db.prepare("INSERT INTO guard_journal(prior,next,status) VALUES(?,?,'reserved')").run(q.prior,q.next)
@@ -280,6 +276,7 @@ export function openDestinationGuard(path,key){
      if(q.op==='finish'){
        if(p&&p.prior===q.prior&&p.next===q.next&&s.head===q.prior){
          need(db.prepare("UPDATE guard_journal SET status='finished' WHERE prior=? AND next=? AND status='reserved'").run(q.prior,q.next).changes===1,'missing pending journal')
+         if(group)index.append(q.prior,q.next)
          db.prepare('UPDATE guard_state SET head=?,pending=NULL').run(q.next);status='finished'
        }else if(!p&&s.head===q.next&&db.prepare("SELECT 1 FROM guard_journal WHERE prior=? AND next=? AND status='finished'").get(q.prior,q.next))status='finished'
      }

@@ -6,7 +6,7 @@ import {mkdtempSync,rmSync,copyFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {initializeAuthority} from './trajectory-publication-cas.mjs'
-import {initializeDestinationGuard,repairGuardCall,collectGuardRepair,repairDestinationGuard,destinationGuardCall,collectGuardRepairPage,repairDestinationGuardPage} from './trajectory-group-destination-guard.mjs'
+import {initializeDestinationGuard,openDestinationGuard,repairGuardCall,collectGuardRepair,repairDestinationGuard,destinationGuardCall,collectGuardRepairPage,repairDestinationGuardPage} from './trajectory-group-destination-guard.mjs'
 import {initializeGroupDestination} from './trajectory-group-destination.mjs'
 import {initializeGroupReceiver} from './trajectory-group-receiver.mjs'
 import {initializeGroupWitness} from './trajectory-group-witness.mjs'
@@ -52,6 +52,21 @@ export async function effectFixture(opt=true,withDestination=false,withGuard=fal
  f.repairCall=(m,i,op,challenge=null,certificate=null)=>{const [urls,group,pin,key]=repairArgs(m);return repairGuardCall(urls[i],group.replicas[i],pin,key,op,challenge,certificate)}
  f.repairCollect=(m,i,c)=>collectGuardRepair(...repairArgs(m),i,c)
  f.guardManual=(m,i,op,prior=null,next=null)=>{const [urls,group,pin,key]=repairArgs(m);return destinationGuardCall(urls[i],group.replicas[i],pin,key,op,prior,next)}
+ // V38 test-only projection inspection and injected SQLite faults.
+ f.prefixSnapshot=(m,i)=>{const db=new DatabaseSync(replicaPaths.get(m)[i]);try{return db.prepare('SELECT idx AS count,head,root FROM guard_prefix ORDER BY idx').all()}finally{db.close()}}
+ f.prefixAbort=(m,i,enabled)=>{const db=new DatabaseSync(replicaPaths.get(m)[i]);try{db.exec(enabled?"CREATE TRIGGER prefix_abort BEFORE INSERT ON guard_prefix BEGIN SELECT RAISE(ABORT,'injected'); END":"DROP TRIGGER prefix_abort")}finally{db.close()}}
+ f.prefixAlter=(m,i,kind)=>{
+   const db=new DatabaseSync(replicaPaths.get(m)[i]);try{
+     if(kind==='drop')db.exec('DROP TABLE guard_prefix')
+     else if(kind==='corrupt')db.prepare('UPDATE guard_prefix SET root=? WHERE idx=1').run(digest('wrong-root'))
+     else if(kind==='missing')db.exec('DELETE FROM guard_prefix WHERE idx=1')
+     else if(kind==='extra'){const t=db.prepare('SELECT idx FROM guard_prefix ORDER BY idx DESC LIMIT 1').get();db.prepare('INSERT INTO guard_prefix VALUES(?,?,?)').run(t.idx+1,digest('extra-head'),digest('extra-root'))}
+     else if(kind==='old-write'){const s=db.prepare('SELECT head FROM guard_state').get(),next=digest('legacy-write');db.exec('BEGIN IMMEDIATE');db.prepare("INSERT INTO guard_journal(prior,next,status) VALUES(?,?,'finished')").run(s.head,next);db.prepare('UPDATE guard_state SET head=?').run(next);db.exec('COMMIT')}
+     else throw Error('unknown projection fault')
+   }finally{db.close()}
+ }
+ f.prefixOpenError=(m,i)=>{try{const g=openDestinationGuard(replicaPaths.get(m)[i],JSON.parse(replicaConfigs.get(m)[i]).privateKey);g.close();return null}catch(e){return e.message}}
+ f.prefixQueryPlan=(m,i)=>{const db=new DatabaseSync(replicaPaths.get(m)[i]);try{return db.prepare('EXPLAIN QUERY PLAN SELECT idx AS count,head,root FROM guard_prefix WHERE idx>? ORDER BY idx LIMIT ?').all(1,32).map(x=>x.detail)}finally{db.close()}}
  f.repairAnchorAbort=(m,i,enabled)=>{const db=new DatabaseSync(replicaPaths.get(m)[i]);try{db.exec(enabled?"CREATE TRIGGER repair_anchor_abort BEFORE INSERT ON guard_repair_anchor BEGIN SELECT RAISE(ABORT,'injected'); END":"DROP TRIGGER repair_anchor_abort")}finally{db.close()}}
  f.repairAbort=(m,i,enabled)=>{const db=new DatabaseSync(replicaPaths.get(m)[i]);try{db.exec(enabled?"CREATE TRIGGER repair_abort BEFORE UPDATE OF head ON guard_state BEGIN SELECT RAISE(ABORT,'injected'); END":"DROP TRIGGER repair_abort")}finally{db.close()}}
  f.replicaFault=(m,i,op,kind)=>replicas.get(m)[i].call('guardFault',{op,kind})
