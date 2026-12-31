@@ -5367,3 +5367,48 @@ for the managed Gate entry point (`repairRecovered:true` requires
 `repairPrepared:true, repairWitnessed:true`). The latter deliberately
 loses the prepare ACK, kills/reopens each target Guard, and invokes recovery
 without retaining the challenge or votes.
+
+### V43: witnessed recovery readiness (diagnostic; not an effect permit)
+
+V42's `settled` acknowledges only the current repair certificate manifest
+(or finalization of a previously durable successor). It can occur before a
+repair ever started, with a partially repaired/quarantined replica, with
+an ordinary pending transition, or with a replica behind its three peers.
+Ordinary journal transitions do not change the repair manifest.
+
+Prepared mode adds an explicitly authenticated `repair-page-status`
+operation. The Guard serializes a **read-only** fresh Witness confirm
+(no advance, resume, retrieve, or prepare) with one local transaction
+checking the indexed journal tail, pending transition and durable anchor.
+Only exact confirmed manifests expose the bounded, signed tip, anchor,
+pending bit and manifest hash. Unconfirmed replies expose none of these
+fields. The distinct response domain, request hash/fresh nonce, target pin,
+group hash and Destination identity are checked by the client. A legacy
+Guard cannot return a valid V43 status.
+
+`checkGuardRepairReadiness` queries the target and all three other pinned
+replicas, each with a fresh nonce. It requires all four individually eligible
+(no pending transition and no partial anchor) and identical full indexed
+tips (count, head and rolling root), refuses unavailable/uncertain targets
+or peers and distinguishes local partial/pending state from disagreement.
+`aligned` is a conservative diagnostic snapshot, not a linearizable
+distributed read, a lease, knowledge of the Destination's physical effect,
+or permission to execute. The actual Destination also exposes a local operator
+diagnostic that compares its durable head before/after the probes and requires
+the same head as the aligned replicas before returning `ready`. Four restored
+old Guard snapshots can agree while the retained Destination differs; this
+operator diagnostic refuses that case. Matching rollback of all of those
+databases can still evade detection for ordinary transitions. Existing live
+quorum/witness/effect checks remain
+mandatory. A group can make progress with three eligible replicas despite
+this four-member diagnostic refusing alignment. Coherent rollback of the
+retained witness and local history, compromised keys and concurrent external
+writers remain outside the fault model. No new database schema, automatic
+repair, retry, cancellation, or re-enrollment is introduced.
+
+Run `node test/trajectory-group-guard-repair-readiness.mjs --audit /tmp/readiness`
+for actual HTTP/SQLite fault scenes and paired `settled` controls.
+`node test/trajectory-group-guard-repair-readiness-runner.mjs` extends
+the V42 scripted gate with a refused diagnostic before exact recovery and
+an aligned diagnostic afterward, before activating the group. This is
+harness behavior, not model inference or training performance.
