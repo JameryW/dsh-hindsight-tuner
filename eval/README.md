@@ -5322,3 +5322,48 @@ HTTP/SQLite process deaths, backups, exact recovery and matched V40 control.
 `node test/trajectory-group-guard-repair-prepared-runner.mjs` runs eight
 scripted Gate episodes across three destinations, reopens Guards and
 witnesses, and checks all terminal manifests and absence of pending intent.
+
+### V42: caller-stateless prepared page recovery
+
+V41 requires the original challenge and three votes to resume an unresolved
+prepared page. V42 uses the already durable exact certificate stored at the
+independent prepared witness. The Destination can send an authenticated,
+certificate-free `repair-page-recover` request. This is available only in
+prepared witness mode and does **not** authorize new repairs or business
+effects.
+
+- If the local manifest is already settled (including reconciliation of a
+  durable successor), the response is `settled`, not a new repair ACK.
+- Otherwise, the Guard signs a fresh retrieval request binding its identity,
+  witness pin, nonce, and exact predecessor manifest. Only that target's
+  still-pending successor and record may be returned, in a dedicated signed
+  response domain. Retrieval is read-only and bounded to 32 KiB.
+- The Guard recomputes the next certificate using its actual local prefix,
+  pending state, anchor and the original three peer signatures. The
+  recomputed signed successor and record must equal the retrieved proof.
+  Retrieval alone is not a permit: request a fresh exact `resume`, then
+  recheck and atomically apply using the existing page transaction. ACK only
+  after witness finalization. The Destination never receives the retrieved
+  certificate in the recovery response.
+- A restored, different pre-state with the same predecessor manifest stays
+  blocked. If the Witness has already finalized and the local predecessor
+  was restored, retrieval refuses; no replacement record can be created.
+  Lost/replayed/corrupted responses, foreign targets, partition and local
+  abort fail closed. Concurrent calls serialize; repeated recovery with no
+  pending reservation returns `settled` without claiming another repair.
+
+The V41 witness database/configuration is reused without a schema migration.
+No automatic enrollment, background recovery, cancellation, or witness
+quorum is added. An authorized explicit recovery request is required.
+The independent witness must retain the intent or finalized checkpoint.
+Coherent rollback, incompatible writers, ordinary journal rollback with
+identical manifest and unrestricted external exactly-once remain outside
+the guarantee. A witness partition still blocks. Loopback fixture protocol
+only; no production or model-quality claim.
+
+Run `node test/trajectory-group-guard-repair-recovered.mjs` for fault
+coverage and `node test/trajectory-group-guard-repair-recovered-runner.mjs`
+for the managed Gate entry point (`repairRecovered:true` requires
+`repairPrepared:true, repairWitnessed:true`). The latter deliberately
+loses the prepare ACK, kills/reopens each target Guard, and invokes recovery
+without retaining the challenge or votes.

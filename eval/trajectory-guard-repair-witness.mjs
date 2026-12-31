@@ -72,7 +72,7 @@ export function openGuardRepairWitness(path,key){
  const tx=fn=>{db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec('COMMIT');return r}catch(e){db.exec('ROLLBACK');throw e}}
  function execute(body){
    const q=body?.value,p=config.group.replicas.find(x=>x.id===q?.targetId)
-   if(!p||!exact(q,['witnessId','targetId','nonce','op','manifest','record'])||q.witnessId!==config.pin.id||!str(q.nonce)||!(config.prepared?['confirm','prepare','resume','advance']:['confirm','advance']).includes(q.op)||q.op==='confirm'&&q.record!==null||!signedValid(p,REQUEST,body))return {status:'invalid'}
+   if(!p||!exact(q,['witnessId','targetId','nonce','op','manifest','record'])||q.witnessId!==config.pin.id||!str(q.nonce)||!(config.prepared?['confirm','prepare','resume','advance','retrieve']:['confirm','advance']).includes(q.op)||['confirm','retrieve'].includes(q.op)&&q.record!==null||!signedValid(p,REQUEST,body))return {status:'invalid'}
    const m=manifestFor(config,p.id,q.manifest)
    if(!m)return {status:'invalid'}
    const result=tx(()=>{
@@ -80,6 +80,16 @@ export function openGuardRepairWitness(path,key){
      need(prior&&tipShape(end),'invalid stored repair witness checkpoint')
      let status='refused',stored=priorProof
      const pending=config.prepared?db.prepare('SELECT * FROM repair_witness_pending WHERE target=?').get(p.id):null
+     // V42: read-only, authenticated exact-predecessor retrieval. Never reveal
+     // another target's certificate, and never synthesize a reservation.
+     if(q.op==='retrieve'){
+       let proof=null
+       if(pending&&same(q.manifest,priorProof)){
+         const candidate={manifest:JSON.parse(pending.manifest),record:JSON.parse(pending.record)}
+         if(successor(config,p.id,prior,end,candidate.manifest,candidate.record))proof=candidate
+       }
+       return {requestHash:digest(body),status:proof?'retrieved':'refused',proof}
+     }
      const matches=pending&&same(JSON.parse(pending.manifest),q.manifest)&&same(JSON.parse(pending.record),q.record)
      const r=successor(config,p.id,prior,end,q.manifest,q.record)
      if(q.op==='confirm'){
@@ -101,7 +111,7 @@ export function openGuardRepairWitness(path,key){
      }
      return {requestHash:digest(body),status,count:stored.value.count,root:stored.value.root,manifestHash:digest(stored)}
    })
-   return signed(key,config.prepared?RESPONSE+'-prepared':RESPONSE,result)
+   return signed(key,q.op==='retrieve'?RESPONSE+'-retrieve':config.prepared?RESPONSE+'-prepared':RESPONSE,result)
  }
  const audit=()=>db.prepare('SELECT target,manifest,page_end FROM repair_witness_heads ORDER BY target').all().map(r=>{
    const m=JSON.parse(r.manifest).value,p=config.prepared?db.prepare('SELECT manifest FROM repair_witness_pending WHERE target=?').get(r.target):null
@@ -134,4 +144,18 @@ export async function prepareGuardRepairWitness(config,pin,key,proof,live){
  const {manifest,record}=proof
  const r=await repairWitnessCall(config.url,config.pin,pin,key,live?'prepare':'resume',manifest,record,true)
  return r?.status==='prepared'&&r.count===manifest.value.count&&r.root===manifest.value.root&&r.manifestHash===digest(manifest)
+}
+
+/** Recovery of a caller-lost certificate does not authorize mutation.
+ * Only the matching target, proving its exact prior manifest, receives
+ * a fresh signed, bounded response. The caller must still verify the
+ * original page and independently resume the exact stored intent. */
+export async function retrieveGuardRepairIntent(config,pin,key,manifest){
+ if(!config.prepared)return null
+ const body=signed(key,REQUEST,{witnessId:config.pin.id,targetId:pin.id,nonce:randomUUID(),op:'retrieve',manifest,record:null})
+ try{
+   const r=await remoteHttp(config.url,'repairWitness',body,{timeout:2000,maxResponseBytes:32768}),v=r?.value
+   if(!exact(v,['requestHash','status','proof'])||v.requestHash!==digest(body)||v.status!=='retrieved'||!signedValid(config.pin,RESPONSE+'-retrieve',r)||!exact(v.proof,['manifest','record'])||!exact(v.proof.record,['challenge','votes','pending']))return null
+   return v.proof
+ }catch{return null}
 }
