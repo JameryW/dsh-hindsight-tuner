@@ -5412,3 +5412,57 @@ for actual HTTP/SQLite fault scenes and paired `settled` controls.
 the V42 scripted gate with a refused diagnostic before exact recovery and
 an aligned diagnostic afterward, before activating the group. This is
 harness behavior, not model inference or training performance.
+
+### V44: bounded durable exact prepared-page recovery jobs
+
+An operator explicitly enrolls a single prepared repair intent with
+`enqueueRepairJob(target)` on a Destination whose separate job DB has
+been explicitly initialized with the fixed group and Destination pins.
+Enrollment performs fresh read-only Witness retrieval through the target,
+revalidates the exact live prefix/anchor and three-peer certificate, and
+returns a target-signed ticket containing the predecessor and successor
+manifest hashes (no raw certificate). No pending exact intent means no
+ticket; the method never prepares a page. Newly enrolling a ticket after
+the local successor has already been committed is not supported: use the
+existing V42 reconciliation in that case. The retained job ID hashes the
+signed ticket and duplicate enrollment while the exact intent is pending
+is idempotent.
+
+`repair-page-recover-exact` requires the original signed ticket and a
+fresh Destination-signed request. The current local manifest must be its
+exact predecessor (retrieve, validate, resume and apply the same prepared
+proof) or its exact successor (confirm or finalize only that successor).
+A later pending page or another manifest is not repairable by the old
+ticket. This is stricter than V42's generic operator recovery, which
+intentionally recovers whichever exact pending intent matches the current
+predecessor. The ticket is not a mutation permit, lease, or certificate.
+
+The separate SQLite job DB durably claims attempts before network I/O;
+three claims maximum per ticket, expired lease recovery with persisted
+backoff, owner/lease/expiry checked transactionally on settlement. No
+transaction covers network I/O. The only settlement path is the trusted
+local Destination operator: independently verifies the exact signed
+recovery reply, then uses V43 readiness with the expected successor hash
+bound to the target's fresh observation. A new successor cannot satisfy a
+previous job. `ready-at-check` is a historical observation, not a promise
+of current readiness. `partial-at-check` records one witnessed page but
+not readiness, and never initiates the next page. An unknown outcome at
+the retry limit is `budget-unknown` (possibly already applied), not a
+proof of failure, rollback, no mutation, or cancellation. Terminal rows
+are retained and not automatically retried. A lease expiry only fences
+job settlement; an in-flight network request may still finish the exact
+prepared page. No new reservations or automatic subsequent page repairs.
+No external HTTP job settlement API is added. The job DB is trusted
+retained local coordination state, not a new independent replicated
+witness; its rollback/corruption, coherent witness/Guard rollback,
+compromised keys, and external physical exactly-once remain outside scope.
+The existing live effect authorization is unchanged.
+
+Run `node test/trajectory-group-guard-recovery-jobs.mjs --audit /tmp/recovery-jobs`
+for actual crash/restart, lost reply, stale owner, bounded partition,
+partial page, old-ticket/new-intent, replay and real delivery cases.
+`node test/trajectory-group-guard-recovery-jobs-runner.mjs` enrolls each
+already-prepared page in a retained job DB, restarts the target and
+Destination, loses the first exact reply after confirmation, and retries
+to an authenticated current readiness observation before activation.
+The scripted policy and gate are not model training or quality evidence.

@@ -9,7 +9,8 @@ import {identity,keyHash,groupFence,groupBinding,groupDelivery,binding} from './
 import {admissionPin} from './trajectory-group-admission-wire.mjs'
 import {fromGroupBinding} from './trajectory-group-witness-wire.mjs'
 import {MAX_REMOTE_ATTEMPTS} from './trajectory-remote-dispatch-state.mjs'
-import {destinationGenesis,destinationGuardCall,quorumGuardPin,destinationGuardPin,quorumDestinationGuardCall,checkGuardRepairReadiness} from './trajectory-group-destination-guard.mjs'
+import {destinationGenesis,destinationGuardCall,quorumGuardPin,destinationGuardPin,quorumDestinationGuardCall,checkGuardRepairReadiness,requestGuardRecoveryTicket,recoverExactGuardTicket} from './trajectory-group-destination-guard.mjs'
+import {openGuardRecoveryJobs} from './trajectory-guard-recovery-jobs.mjs'
 import {verifyEffect} from './trajectory-group-effect-wire.mjs'
 export const destinationId=b=>digest({kind:'group-destination-effect',binding:b})
 const rejected=reason=>({status:'rejected',reason})
@@ -48,13 +49,17 @@ export function initializeGroupDestination(path,{namespace,member,key,witnessPin
    db.prepare('INSERT INTO destination_state VALUES(1,?,?,?,?,?,0,NULL,0)').run(namespace,member,keyHash(key),JSON.stringify(witnessPin),JSON.stringify(destinationPin))
  }finally{db.close()}
 }
-export function openGroupDestination(path,key,privateKey,{guardUrl=null,onTransition=()=>{}}={}){
+export function openGroupDestination(path,key,privateKey,{guardUrl=null,onTransition=()=>{},recoveryJobPath=null,onRecoveryJob=()=>{}}={}){
  const db=new DatabaseSync(path);db.exec('PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;')
  const state=()=>db.prepare('SELECT * FROM destination_state').get()
  let witnessPin,pin
  try{const s=state();need(s?.key_hash===keyHash(key),'destination key mismatch');witnessPin=JSON.parse(s.witness_pin);pin=JSON.parse(s.destination_pin);need(createPublicKey(privateKey).export({type:'spki',format:'pem'})===pin.publicKey,'destination signing key mismatch')}catch(e){db.close();throw e}
  const guarded=!!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='destination_guard'").get()
  const guard=()=>db.prepare('SELECT * FROM destination_guard').get()
+ let jobs=null
+ if(recoveryJobPath!==null){
+   try{need(guarded&&quorumGuardPin(JSON.parse(guard().pin)),'recovery jobs require quorum guard');jobs=openGuardRecoveryJobs(recoveryJobPath,JSON.parse(guard().pin),pin)}catch(e){db.close();throw e}
+ }
  const guardCall=(op,prior=null,next=null)=>{
    const gp=JSON.parse(guard().pin)
    return quorumGuardPin(gp)?quorumDestinationGuardCall(guardUrl,gp,pin,privateKey,op,prior,next):destinationGuardCall(guardUrl,gp,pin,privateKey,op,prior,next)
@@ -122,17 +127,41 @@ export function openGroupDestination(path,key,privateKey,{guardUrl=null,onTransi
  // Local operator diagnostic. Read the retained Destination head before
  // and after peer probes; old matching Guard tips alone are not sufficient.
  // This result never enters execute(), and grants no mutation capability.
- async function repairReadiness(target){
+ async function repairReadiness(target,expectedManifest=null){
    if(!guarded)return {status:'invalid'}
    const before=tx(()=>guard()),group=JSON.parse(before.pin)
    if(!quorumGuardPin(group))return {status:'invalid'}
-   const result=await checkGuardRepairReadiness(guardUrl,group,pin,privateKey,target)
+   const result=await checkGuardRepairReadiness(guardUrl,group,pin,privateKey,target,expectedManifest)
    if(result.status!=='aligned')return result
    const after=tx(()=>guard())
    if(after.head!==before.head||after.pin!==before.pin)return {status:'destination-changed'}
    if(result.tip.head!==after.head)return {status:'destination-diverged'}
    return {...result,status:'ready'}
  }
+ // Only this trusted local operator can turn freshly authenticated evidence
+ // into a durable outcome. No external HTTP endpoint accepts settlement.
+ async function enqueueRepairJob(target){
+   if(!jobs)return {status:'disabled'}
+   const group=JSON.parse(guard().pin),ticket=await requestGuardRecoveryTicket(guardUrl?.[target],group,pin,privateKey,target)
+   return ticket?jobs.enqueue(ticket):{status:'no-ticket'}
+ }
+ async function runRepairJobOnce(id,owner){
+   if(!jobs)return {status:'disabled'}
+   const c=jobs.claim(id,owner)
+   if(c.status!=='claimed')return c
+   await onRecoveryJob('claimed')
+   const group=JSON.parse(guard().pin),target=group.replicas.findIndex(p=>p.id===c.ticket.value.targetId)
+   let evidence=null
+   const r=await recoverExactGuardTicket(guardUrl?.[target],group,pin,privateKey,c.ticket)
+   if(r){
+     await onRecoveryJob('confirmed')
+     const ready=await repairReadiness(target,c.ticket.value.successor)
+     if(['ready','target-partial'].includes(ready.status))
+       evidence={manifestHash:r.manifestHash,readiness:ready.status,...(ready.status==='ready'?{tip:ready.tip}: {})}
+     await onRecoveryJob('observed')
+   }
+   return jobs.finish(id,owner,c.lease.id,evidence)
+ }
  function audit(){return tx(()=>({member:state().member,epoch:state().epoch,applications:db.prepare('SELECT count(*) AS n FROM mutations').get().n,distinctEffects:db.prepare('SELECT count(DISTINCT effect_id) AS n FROM mutations').get().n,...(guarded?{guardHead:guard().head}:{}),seals:db.prepare("SELECT count(*) AS n FROM outcomes WHERE json_extract(outcome,'$.status')='sealed'").get().n}))}
- return {execute,audit,repairReadiness,close:()=>db.close()}
+ return {execute,audit,repairReadiness,enqueueRepairJob,runRepairJobOnce,recoveryJobAudit:id=>jobs?.audit(id)??null,advanceRecoveryClock:ms=>jobs?.advance(ms)??null,close:()=>{jobs?.close();db.close()}}
 }
