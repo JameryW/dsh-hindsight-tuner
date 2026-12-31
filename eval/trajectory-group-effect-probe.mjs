@@ -6,7 +6,7 @@ import {mkdtempSync,rmSync,copyFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {initializeAuthority} from './trajectory-publication-cas.mjs'
-import {initializeDestinationGuard} from './trajectory-group-destination-guard.mjs'
+import {initializeDestinationGuard,repairGuardCall,collectGuardRepair,repairDestinationGuard,destinationGuardCall} from './trajectory-group-destination-guard.mjs'
 import {initializeGroupDestination} from './trajectory-group-destination.mjs'
 import {initializeGroupReceiver} from './trajectory-group-receiver.mjs'
 import {initializeGroupWitness} from './trajectory-group-witness.mjs'
@@ -28,6 +28,7 @@ export const freezeEffectPlan=()=>({schema:'dsh-hindsight-tuner/group-effect-adm
 export async function effectFixture(opt=true,withDestination=false,withGuard=false,withQuorum=false){
  const dir=mkdtempSync(join(tmpdir(),'group-admission-')),path=join(dir,'source.sqlite'),wp=join(dir,'witness.sqlite'),pin={id:randomUUID(),namespace:'fixture-v30'},pair=generateKeyPairSync('ed25519',{publicKeyEncoding:{type:'spki',format:'pem'},privateKeyEncoding:{type:'pkcs8',format:'pem'}}),keys=Object.fromEntries(members.map(m=>[m,randomUUID()+randomUUID()])),workers=[],sinks=new Map(),paths=new Map(),f={events:[],crashes:0,restores:0,weakAccepted:0,limitAccepted:0,checks:0}
  const destinations=new Map(),destPaths=new Map(),destConfig=new Map(),guards=new Map(),guardPaths=new Map(),guardConfigs=new Map(),replicas=new Map(),replicaPaths=new Map(),replicaConfigs=new Map()
+ const repairPins=new Map()
  f.destinations=destinations;f.guards=guards;f.replicas=replicas
  const start=async(role,p,k)=>{const w=await remoteWorker(role,p,k);workers.push(w);return w}
  const authority=()=>start('group-authority',path,JSON.stringify(keys)),dispatcher=()=>start('group-dispatcher',path,JSON.stringify(keys)),witness=()=>start('group-witness',wp,JSON.stringify({...pin,admissionPrivateKey:pair.privateKey}))
@@ -44,6 +45,12 @@ export async function effectFixture(opt=true,withDestination=false,withGuard=fal
  const startDestination=m=>start('group-destination',destPaths.get(m),JSON.stringify({...destConfig.get(m),...(withGuard?{guardUrl:withQuorum?replicas.get(m).map(w=>w.url):guards.get(m).url}:{})}))
  f.reopenDestination=async m=>{const old=destinations.get(m);await old.close();destinations.set(m,await startDestination(m));await f.reopen(m)}
  f.replicaAudit=async m=>Promise.all(replicas.get(m).map(async w=>{try{return await remoteHttp(w.url,'audit')}catch{return null}}))
+ const repairArgs=m=>[replicas.get(m).map(w=>w.url),repairPins.get(m).group,repairPins.get(m).destinationPin,destConfig.get(m).privateKey]
+ f.repair=(m,i)=>repairDestinationGuard(...repairArgs(m),i)
+ f.repairCall=(m,i,op,challenge=null,certificate=null)=>{const [urls,group,pin,key]=repairArgs(m);return repairGuardCall(urls[i],group.replicas[i],pin,key,op,challenge,certificate)}
+ f.repairCollect=(m,i,c)=>collectGuardRepair(...repairArgs(m),i,c)
+ f.guardManual=(m,i,op,prior=null,next=null)=>{const [urls,group,pin,key]=repairArgs(m);return destinationGuardCall(urls[i],group.replicas[i],pin,key,op,prior,next)}
+ f.repairAbort=(m,i,enabled)=>{const db=new DatabaseSync(replicaPaths.get(m)[i]);try{db.exec(enabled?"CREATE TRIGGER repair_abort BEFORE UPDATE OF head ON guard_state BEGIN SELECT RAISE(ABORT,'injected'); END":"DROP TRIGGER repair_abort")}finally{db.close()}}
  f.replicaFault=(m,i,op,kind)=>replicas.get(m)[i].call('guardFault',{op,kind})
  f.backupGuard=(m,i,label)=>{const p=withQuorum?replicaPaths.get(m)[i]:guardPaths.get(m),db=new DatabaseSync(p);try{db.exec("VACUUM INTO '"+(p+'.'+label).replaceAll("'","''")+"'")}finally{db.close()}}
  f.restartReplica=async(m,i)=>{
@@ -113,7 +120,7 @@ export async function effectFixture(opt=true,withDestination=false,withGuard=fal
        if(withQuorum){
          need(withGuard,'quorum requires guarded destination')
          const ps=Array.from({length:4},()=>generateKeyPairSync('ed25519',{publicKeyEncoding:{type:'spki',format:'pem'},privateKeyEncoding:{type:'pkcs8',format:'pem'}}))
-         guardPin={id:randomUUID(),replicas:ps.map(p=>({id:randomUUID(),publicKey:p.publicKey}))}
+         guardPin={id:randomUUID(),replicas:ps.map(p=>({id:randomUUID(),publicKey:p.publicKey}))};repairPins.set(m,{group:guardPin,destinationPin})
          const paths=ps.map((_,i)=>dp+'.guard-'+i),configs=ps.map(p=>JSON.stringify({privateKey:p.privateKey})),ws=[]
          replicaPaths.set(m,paths);replicaConfigs.set(m,configs);replicas.set(m,ws)
          for(let i=0;i<4;i++){initializeDestinationGuard(paths[i],{namespace:pin.namespace,member:m,destinationPin,guardPin:guardPin.replicas[i],guardGroup:guardPin});ws.push(await start('destination-guard',paths[i],configs[i]))}

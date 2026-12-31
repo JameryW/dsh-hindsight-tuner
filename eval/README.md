@@ -4980,3 +4980,52 @@ adds no model training or capability results.
 node test/trajectory-group-guard-quorum.mjs
 node test/trajectory-group-guard-quorum.mjs --audit /tmp/guard-quorum-audit
 ```
+
+### V36: explicit fixed-membership Guard repair
+
+V35 deliberately did not repair a lagging replica. V36 adds an explicit
+`repairDestinationGuard(urls, group, destinationPin, destinationKey, targetIndex)`
+operation on newly initialized quorum guards. The guard records its fixed
+ordered membership and genesis in a separate SQLite table; legacy V34 and
+existing V35 databases still open for ordinary operations but cannot accept
+repair without that original durable membership. There is no opportunistic
+membership inference, arbitrary overwrite, or automatic repair on dispatch.
+
+The target creates a signed single-use in-memory challenge bound to its
+complete local head, pending reservation, and finished history. Each of
+the **three other pinned identities** independently signs its full finalized
+chain for that challenge, only when its own journal has no pending transition.
+The target verifies distinct signatures, challenge/group/genesis/destination
+binding, identical chains, and its own exact prefix inside one SQLite write
+transaction. It appends only the missing suffix, completing a local pending
+reservation only if it exactly matches the first certified successor. A
+contradictory reservation, conflicting history, shorter snapshot, incomplete
+or split votes, replayed or forged response, or changed target state refuses.
+The target does not count itself. A restart invalidates open challenges; a
+lost apply reply can be reconciled by a fresh challenge without appending
+again. Repair changes guard metadata only, never applies a destination effect.
+Normal destination/witness authorization and quorum calls remain necessary.
+
+The certificate is intentionally limited to 48 finished transitions per
+guard (bounded full-chain fixture transport), not a compaction/checkpoint
+protocol. Larger histories refuse repair, not ordinary guard requests.
+No automatic recovery of an unresolved 2/2 split, Byzantine membership
+changes, rolling rollback fault tolerance, consensus, election, or bounded
+availability is claimed. V35's retained-history and independent Witness
+assumptions still apply. Three snapshots are independently request-bound,
+not an atomic distributed snapshot; the repaired target may be a historic
+prefix if the quorum advances concurrently. Future operations must obtain
+a fresh quorum, and monotonic prefix repair never rewinds the target.
+The cooperative fixture signs requests with the existing destination key;
+no network-facing production authentication/control plane is provided.
+
+Run:
+```sh
+node test/trajectory-group-guard-repair.mjs
+node test/trajectory-group-guard-repair.mjs --audit /tmp/guard-repair-audit
+```
+The matched lag/second outage test blocks before repair and reads verified
+after explicit repair. Tests include actual HTTP/SQLite subprocess faults,
+stopped-worker backup restores, replay, split and malformed certificates,
+pending conflicts, transaction abort, a lost response and history bounds.
+They do not measure model training, inference quality or physical effects.
