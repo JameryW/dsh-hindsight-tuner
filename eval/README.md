@@ -5132,3 +5132,59 @@ continued operation after repair; no model training results.
 node test/trajectory-group-guard-prefix-index.mjs
 node test/trajectory-group-guard-prefix-index.mjs --audit /tmp/guard-prefix-audit
 ```
+
+### V39: retain and audit paginated repair certificates
+
+V38 retains a derived index and the latest tip anchor, but not the signed
+evidence that justified that anchor. V39 stores the exact signed target
+challenge, three distinct pinned peer votes, and the target's pre-apply
+pending state for every successful V37 page apply (including an empty
+page). A domain-separated hash chain and a target-signed manifest bind
+the identity, migrated baseline, exact record count, chain root and
+latest anchor. The log insert and manifest update share the existing
+SQLite write transaction with journal, prefix, head, pending and anchor.
+An aborted write or rejected challenge cannot advance the certificate log;
+a lost response after commit does not erase it.
+
+On opening a membership-bearing database, the original V38 full prefix
+validation still runs. V39 additionally verifies the manifest, the
+ordered certificate chain, each target and peer signature, challenge
+state hash (including pending), exact page/end/tip and prior anchor
+continuity, and all recorded page transitions against indexed history.
+It also checks the final committed anchor and the partial-repair
+quarantine. The signed record preserves evidence of the original repair,
+not authority for another repair or a destination mutation. Live repair
+still requires a fresh challenge with all three other votes. The internal
+`repairCertificateAudit()` reports the certified-page count and log root,
+baseline and latest anchor; it does not expose credentials.
+
+The additive migration of a V38 (or earlier membership-bearing) schema
+creates both the certificate table and the manifest column together.
+Existing anchors are explicitly marked as **legacy**: their historical
+votes cannot be reconstructed. Migration does not clear an unfinished
+anchor or permit earlier repairs to masquerade as certified ones. A
+missing table with a retained manifest column (or vice versa), missing
+membership with retained group tables, a modified/missing record,
+a valid but stale manifest, or a locally consistent journal/anchor fork
+contradicting retained votes is rejected on startup. V36 full-chain
+repair remains unchanged and is not part of the new certificate log.
+
+This adds O(number of accepted pages) records, each containing at most
+three bounded page payloads, and startup signature verification plus
+indexed checks for those records. There is no bounded-startup or
+compaction claim. The V38 returned-row metric still excludes unrelated
+metadata, signatures and storage writes. The log and signature manifest
+are in the **same** rollback domain as the guard DB. Whole-database
+backup restore, removal of both migration markers (indistinguishable
+from a legacy schema), compromised signing keys, concurrent incompatible
+writers, or live partial corruption are not prevented by this local
+audit. Retained quorum history and the independent witness remain
+necessary. The test controls distinguish actual file corruption from
+a coherent old backup (which may reopen) and exercise real fixture
+delivery after restart; no physical effect or model improvement is
+claimed.
+
+```sh
+node test/trajectory-group-guard-repair-certificates.mjs
+node test/trajectory-group-guard-repair-certificates.mjs --audit /tmp/guard-cert-audit
+```
