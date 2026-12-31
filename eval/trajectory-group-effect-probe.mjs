@@ -59,6 +59,8 @@ export async function effectFixture(opt=true,withDestination=false,withGuard=fal
  f.guardManual=(m,i,op,prior=null,next=null)=>{const [urls,group,pin,key]=repairArgs(m);return destinationGuardCall(urls[i],group.replicas[i],pin,key,op,prior,next)}
  // V38 test-only projection inspection and injected SQLite faults.
  // V39 fault injection is confined to disposable fixture guard files.
+ // Test-only access to the disposable local recovery ledger for schema migration.
+ f.recoveryJobDb=(m,fn)=>{const db=new DatabaseSync(destConfig.get(m).recoveryJobPath);try{return fn(db)}finally{db.close()}}
  f.certificateDb=(m,i,fn)=>{const db=new DatabaseSync(replicaPaths.get(m)[i]);try{return fn(db)}finally{db.close()}}
  const openReplica=(m,i,override=undefined)=>{const cfg=JSON.parse(replicaConfigs.get(m)[i]);return openDestinationGuard(replicaPaths.get(m)[i],cfg.privateKey,{repairWitness:override===undefined?cfg.repairWitness??null:override})}
  f.certificateAudit=(m,i)=>{const g=openReplica(m,i);try{return g.repairCertificateAudit()}finally{g.close()}}
