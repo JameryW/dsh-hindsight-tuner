@@ -5029,3 +5029,57 @@ after explicit repair. Tests include actual HTTP/SQLite subprocess faults,
 stopped-worker backup restores, replay, split and malformed certificates,
 pending conflicts, transaction abort, a lost response and history bounds.
 They do not measure model training, inference quality or physical effects.
+
+### V37: paged repair with a durable certified tip
+
+`repairDestinationGuardPage(urls, group, destinationPin, destinationKey,
+targetIndex)` repairs at most 32 missing transitions per explicit call;
+repeat with a fresh challenge until the signed result reports
+`complete: true`. `remaining` is the difference from that page's certified
+tip, not a guarantee about a later live head. A fully aligned zero-row
+repair is idempotent. The helper does not automatically retry or loop.
+
+Instead of sending three complete histories, every guard scans its ordered
+local journal in a SQLite transaction and computes a domain-separated
+rolling prefix root, starting at the bound group genesis. It buffers only
+the next page. The live target challenge commits to local prefix count,
+head and root, pending state, and the previously certified tip if present.
+The three other pinned guards independently verify both the target prefix
+and the old tip as exact ancestors of their own finalized histories. They
+sign the same challenge, page, page-end root and full tip count/head/root.
+The target independently verifies the three matching votes, recomputes the
+page root, checks any crossed prior tip, and appends only the contiguous
+suffix. In one transaction it persists journal, head, pending clearance,
+and the latest certified tip plus a readiness bit.
+
+A partial target is quarantined from ordinary inspect/reserve/finish voting
+and from voting on another repair until its certified tip is reached.
+Another page must preserve or extend the durable tip; a prefix-compatible
+but shorter quorum, or a fork after the partial prefix, refuses even if
+all three peers agree. Restart or lost response requires a fresh challenge
+from the actual durable prefix. A failed anchor write rolls back the page
+and head together. Old V36 full-history repair is refused on any replica
+that has a V37 anchor, to prevent bypassing the certified-tip contract.
+Ordinary V34/V35/V36 operations without a V37 anchor are otherwise unchanged.
+The additive anchor table opens V36 databases with durable membership;
+older membership-less databases retain no repair path.
+
+This removes V36's 48-total-row repair bound on the new path, not the
+cost of history scanning: O(total local history) per vote/challenge,
+bounded 32-row wire page, no checkpoint compression or pruning. Each
+page needs three other matching peer signatures; a lagging target cannot
+count itself, and an unresolved 2/2 split cannot be repaired. Matching
+tip signatures are authenticated cooperative guard attestations, not
+independent Merkle inclusion proofs or atomic distributed snapshots.
+Liveness is not assured under continuing advancement, partition, or
+loss of the anchor's storage; the existing independent witness and
+retained-history assumptions still apply. The explicit multi-rollback
+control tests the retained anchor's refusal, not a general multi-fault
+safety guarantee. History-only tests use signed synthetic guard
+transitions; the matched recovery test uses actual fixture delivery
+and read verification. No physical effects or model results are claimed.
+
+```sh
+node test/trajectory-group-guard-repair-page.mjs
+node test/trajectory-group-guard-repair-page.mjs --audit /tmp/guard-repair-page-audit
+```
