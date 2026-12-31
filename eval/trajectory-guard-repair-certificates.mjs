@@ -4,15 +4,12 @@
  * The manifest and journal live in the same SQLite transaction/domain;
  * this detects inconsistent storage, not a coherent rollback of the DB. */
 import {digest} from './trajectory.mjs'
-import {exact,hash,need} from './trajectory-remote-wire.mjs'
+import {exact,need} from './trajectory-remote-wire.mjs'
 import {same,tipShape,nextTip} from './trajectory-guard-prefix-index.mjs'
 
-const kind='destination-guard-repair-manifest'
-const rootOf=baseline=>digest({kind:'guard-repair-certificate-genesis',baseline})
-const recordHash=(previous,record)=>digest({kind:'guard-repair-certificate-step',previous,record})
+import {MANIFEST_KIND as kind,rootOf,recordHash,pendingShape,manifestShape} from './trajectory-guard-repair-wire.mjs'
 const checkpoint=(prefix,anchor)=>({prefix,anchor})
 const tableExists=(db,name)=>Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name))
-const pendingShape=p=>p===null||exact(p,['prior','next'])&&hash(p.prior)&&hash(p.next)&&p.prior!==p.next
 export function openGuardRepairCertificates(db,{index,group,pin,genesis,destinationPin,signManifest,verifyManifest,verifyPage}){
  const binding={groupHash:digest(group),genesis,targetId:pin.id,destinationId:destinationPin.id}
  const hasColumn=db.prepare('PRAGMA table_info(guard_membership)').all().some(c=>c.name==='repair_certificate_manifest')
@@ -31,10 +28,7 @@ export function openGuardRepairCertificates(db,{index,group,pin,genesis,destinat
  }
  const manifest=()=>{
    const proof=readManifest(),m=proof?.value
-   need(exact(m,['groupHash','genesis','targetId','destinationId','baseline','count','root','anchor'])&&
-     Object.keys(binding).every(k=>m[k]===binding[k])&&verifyManifest(kind,proof)&&Number.isSafeInteger(m.count)&&m.count>=0&&hash(m.root)&&
-     exact(m.baseline,['prefix','anchor'])&&tipShape(m.baseline.prefix)&&(m.baseline.anchor===null||tipShape(m.baseline.anchor))&&
-     (m.anchor===null||tipShape(m.anchor)),'invalid guard repair certificate manifest')
+   need(manifestShape(m)&&Object.keys(binding).every(k=>m[k]===binding[k])&&verifyManifest(kind,proof),'invalid guard repair certificate manifest')
    return m
  }
  const indexed=t=>same(index.at(t.count),t)
@@ -61,15 +55,21 @@ export function openGuardRepairCertificates(db,{index,group,pin,genesis,destinat
  }
  need(count===m.count&&root===m.root&&same(anchor,m.anchor)&&same(anchor,currentAnchor())&&
    (!anchor||previous.count>=anchor.count||same(previous,tip)),'guard repair certificate log mismatch')
- const append=(challenge,votes,pending,agreed)=>{
+ const preview=(challenge,votes,pending,agreed)=>{
    // Call only within the same transaction as page journal/index/anchor
    // updates. SQL is authoritative: an aborted tx leaves no in-memory tail.
    const m=manifest()
    need(same(m.anchor,challenge.value.anchor)&&Number.isSafeInteger(m.count+1),'guard repair certificate append mismatch')
    const record={challenge,votes,pending},count=m.count+1,root=recordHash(m.root,record)
-   db.prepare('INSERT INTO guard_repair_certificates VALUES(?,?)').run(count,JSON.stringify(record))
-   writeManifest({...m,count,root,anchor:agreed.tip})
+   return {record,manifest:signManifest(kind,{...m,count,root,anchor:agreed.tip})}
+ }
+ const append=(challenge,votes,pending,agreed)=>{
+   const {record,manifest:proof}=preview(challenge,votes,pending,agreed)
+   db.prepare('INSERT INTO guard_repair_certificates VALUES(?,?)').run(proof.value.count,JSON.stringify(record))
+   writeManifest(proof.value)
  }
  const audit=()=>{const m=manifest();return {count:m.count,root:m.root,legacyAnchor:m.baseline.anchor,baseline:m.baseline.prefix,anchor:m.anchor}}
- return {append,audit}
+ const proof=()=>{manifest();return readManifest()}
+ const lastRecord=()=>{const row=db.prepare('SELECT record FROM guard_repair_certificates ORDER BY idx DESC LIMIT 1').get();return row?JSON.parse(row.record):null}
+ return {append,preview,audit,proof,lastRecord}
 }

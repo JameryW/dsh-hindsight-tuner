@@ -5188,3 +5188,137 @@ claimed.
 node test/trajectory-group-guard-repair-certificates.mjs
 node test/trajectory-group-guard-repair-certificates.mjs --audit /tmp/guard-cert-audit
 ```
+
+### V40: independent repair-log checkpoint witness
+
+V39's signed manifest, certificates and prefix index all roll back with
+the same guard SQLite database. V40 adds an **opt-in** independent
+repair-checkpoint witness for each pinned four-Guard group. Explicit
+trusted offline enrollment seeds the witness with the four audited V39
+manifests (and final page evidence for nonempty logs), then binds each
+guard file to the witness public key. Prior history at enrollment is
+not retroactively witnessed. No request auto-enrolls, resets, repairs or
+replaces the witness; missing local binding or external configuration
+and a different pin fail closed. Unconfigured existing protocols remain
+unchanged. V36 full-chain repair is disabled in witnessed mode because
+it has no V39 page certificate.
+
+A separate SQLite WAL database and process keep the last signed
+manifest and page-end checkpoint per guard identity. Before any
+authenticated Guard inspect/reserve/finish or page challenge/vote/apply,
+the configured guard confirms its exact manifest with the pinned
+witness, using fresh nonce-bound signed requests/responses. A locally
+committed page is not acknowledged as repaired until its new manifest
+has been witnessed. The witness validates the target and all three
+peer signatures, challenge state hash including pending, group,
+destination, genesis, prior anchor, page-end continuity, and exact
+next certificate count/root; it advances the per-target checkpoint
+atomically with compare-and-set. A local durable manifest exactly one
+page ahead can reconcile using the retained original record. Old,
+same-count forked, or multi-page-ahead manifests cannot be used to
+obtain a vote. Calls on each configured guard serialize across the
+network/local/network phases; no SQLite transaction is held across
+network I/O.
+
+There is no distributed atomic transaction: local page commit happens
+before witness advance, and only then may the response be returned.
+A lost witness reply is recovered with a fresh confirmation, and a crash
+before witness persistence can reconcile the single durable page on
+restart. If both the unacknowledged local page and its not-yet-written
+witness checkpoint are lost, the old manifest can still be current; no
+successful repair acknowledgement or subsequent authorized vote was
+issued for that page. If both independently stored histories revert
+coherently, an old witnessed state can also be accepted. These are
+explicit negative controls, not guarantees. The witness records the
+repair-log lineage, not every ordinary journal transition; rollback of
+ordinary history with an identical manifest remains subject to V35–V39
+quorum and original destination witness assumptions. A stale guard
+whose independent checkpoint survives requires restoration of matching
+durable history; there is no automatic rewind, skip or re-enrollment.
+
+The new witness is per-destination/group, independent of the existing
+Source/Destination epoch/effect witness. An unavailable repair witness
+blocks all configured guards using it; no majority bypass. Rollback
+and outage controls use real SQLite files, actual separate loopback
+HTTP processes, and fixture delivery/read checks. A retained witness
+and pinned configuration/key, one cooperative owner per guard, and
+valid original peer history are required. The test-only raw audit
+endpoints and fault injections are not current-read authority. This
+is not arbitrary distributed exactly-once, an independent full-log
+archive, authenticated physical effects, or proof of safety after
+compromise of keys or witness storage. Ordinary operations add a
+witness confirmation RPC, and page apply adds confirmation and bounded
+single-page advance (plus recovery confirmation after loss); no latency,
+throughput, or bounded-startup improvement is claimed. No model is run.
+
+```sh
+node test/trajectory-group-guard-repair-witness.mjs
+node test/trajectory-group-guard-repair-witness.mjs --audit /tmp/guard-repair-witness-audit
+```
+
+The opt-in managed Group Runner mode (`repairWitnessed:true`) also
+provisions three independent repair witnesses per episode. After the
+bootstrap fences complete, it confirms one real signed **empty** repair
+page on replica 3 per destination, before activation. It reopens both
+guards and witnesses for the actual gate/dispatch path, and at terminal
+state checks every replica's local certificate count/root against the
+independent witness. Empty pages intentionally avoid changing the
+ordinary guard transition counts or business effects. Use the separate
+fault suite for nonempty page/recovery tests. The scripted runner
+does not evaluate a trained model.
+
+```sh
+node test/trajectory-group-guard-repair-witness-runner.mjs
+node test/trajectory-group-guard-repair-witness-runner.mjs --audit /tmp/guard-repair-witness-runner-audit
+```
+
+### V41: repair witness pre-admission (opt-in)
+
+V40's independent checkpoint closes rollback of acknowledged repair pages.
+It still permits the old manifest after a locally committed page is lost
+*before* the witness sees its successor. V41 adds an explicit prepared
+witness mode, provisioned with `prepared:true` at trusted enrollment and
+bound to the Guard's durable configuration. The managed Group Runner uses
+`repairWitnessed:true, repairPrepared:true`. Existing V40 fixtures remain
+in V40 mode; there is no automatic upgrade/reset or mixed-mode fallback.
+
+1. A live authenticated challenge and all three pinned other-Guard votes
+   establish the exact next page, pre-state (prefix, pending and anchor),
+   and deterministic target-signed successor manifest.
+2. The independent witness atomically persists that exact manifest and
+   record in its per-target pending table **before** any local mutation.
+   The signed prepare receipt binds the request nonce and successor.
+   Once prepared, confirmation of the predecessor cannot authorize
+   inspection, ordinary reservation/finish, or another repair vote.
+3. The Guard rechecks the exact candidate inside the local transaction,
+   then atomically writes journal, prefix, anchor and certificate. Only
+   the prepared successor can finalize; witness advancement and deletion
+   of its pending record share a transaction. Only then is a repair ACK
+   observable.
+4. A lost prepare response, process death, or local transaction abort
+   leaves an unresolved intent. With the original signed challenge and
+   votes, an explicit retry may resume the *same* prepared page if its
+   exact local pre-state still exists. Resume cannot create a new intent.
+   If its exact successor is locally durable, ordinary confirmation
+   reconciles it without replaying the repair. No ordinary vote at a
+   restored predecessor or automatic cancellation/timeout is permitted.
+   A finalized successor cannot be reapplied at a restored predecessor.
+
+The safety assumption remains one serialized compatible Guard writer per
+identity and an independently retained witness; the prepared repair is
+bookkeeping, not authority to repeat a destination mutation. If the
+original certificate is unavailable and the successor is not durable,
+the target stays blocked (no automatic certificate retrieval). Restore
+the matching successor or retain and explicitly retry the exact original
+certificate. Independent witness rollback can erase the reservation;
+coherent rollback of both domains remains outside the guarantee. Loss
+of ordinary non-repair history sharing the same manifest, key compromise,
+arbitrary physical effects and incompatible writers remain outside scope.
+A partition blocks the affected Guard rather than producing an ACK.
+No throughput, production deployment, or model-quality claim is made.
+
+Tests: `node test/trajectory-group-guard-repair-prepared.mjs` runs actual
+HTTP/SQLite process deaths, backups, exact recovery and matched V40 control.
+`node test/trajectory-group-guard-repair-prepared-runner.mjs` runs eight
+scripted Gate episodes across three destinations, reopens Guards and
+witnesses, and checks all terminal manifests and absence of pending intent.
