@@ -28,7 +28,8 @@ for(const id of cases){
    }else await advance(['two-pages-reopen','extended-goal-between-pages','budget-and-binding'].includes(id)?65:35)
    assert.equal((await f.repairPage(A,3)).appended,32)
    const initial=await f.repairStatus(A,3),g={manifestHash:initial.manifestHash,anchor:initial.anchor},before=await state()
-   let c=await f.fixedClient(A)
+   const client=()=>f.fixedClient(A,'intent',id==='real-delivery'?undefined:{clock:'manual',leaseMs:10000})
+   let c=await client()
    const enroll=(target=3,goal=g,limit=2)=>c.call('enrollCampaign',target,goal,limit)
    if(id==='budget-and-binding'){
      for(const limit of [0,1,9]){assert.equal((await enroll(3,g,limit)).status,'rejected');rejections++}
@@ -36,18 +37,18 @@ for(const id of cases){
      assert.equal((await enroll(2)).status,'rejected');rejections++
      const foreign=await f.fixedClient(B,'foreign');assert.equal((await foreign.call('enrollCampaign',3,g,2)).status,'rejected');rejections++
      // Simulate an older V47 ledger: remove only the new empty tables.
-     await c.close();f.fixedClientDb('intent',db=>db.exec('DROP TABLE fixed_campaign_page; DROP TABLE fixed_campaign'));c=await f.fixedClient(A)
+     await c.close();f.fixedClientDb('intent',db=>db.exec('DROP TABLE fixed_campaign_attempt; DROP TABLE fixed_campaign_scheduler; DROP TABLE fixed_campaign_clock; DROP TABLE fixed_campaign_page; DROP TABLE fixed_campaign'));c=await client()
    }
    const job=await enroll();assert.equal(job.status,'enrolled');await stable(before)
-   const audit=()=>c.call('auditCampaign',job.id),run=()=>c.call('runCampaign',job.id)
-   const reopen=async()=>{await c.close();c=await f.fixedClient(A)}
+   const audit=()=>c.call('auditCampaign',job.id),run=async()=>{if(id!=='real-delivery')await c.call('advanceClock',11000);return c.call('runCampaign',job.id)}
+   const reopen=async()=>{await c.close();c=await client()}
    const step=async status=>assert.equal((await run()).status,status)
    const preview=async()=>{const old=await state();await step('page-enrolled');await stable(old);assert.equal((await audit()).active,true)}
    const finish=async status=>{for(let n=0;n<10&&(await audit()).status==='pending';n++)await run();const a=await audit();assert.equal(a.status,status);return a}
    if(id==='two-pages-reopen'||id==='budget-and-binding'){
      assert.equal((await enroll()).status,'existing')
      assert.equal((await enroll(3,g,3)).status,'conflict');conflicts++
-     await preview();await f.kill(c);c=await f.fixedClient(A)
+     await preview();await f.kill(c);c=await client()
      await step('pending');let mid=await audit();assert.equal(mid.pages,1);assert.equal(mid.expectedTip.count,initial.tip.count+32);assert.equal(mid.expectedManifest,digest(proof().manifest))
      assert.deepEqual(mid.anchor,g.anchor);await reopen()
      const current=await f.repairStatus(A,3)
@@ -58,7 +59,7 @@ for(const id of cases){
      const r=run().then(()=>false,()=>true);await until(()=>w.held.includes('repair-witness-before'))
      assert.equal((await audit()).previewClaims,1)
      await f.kill(c);assert.ok(await r);await f.kill(f.replicas.get(A)[3]);await f.kill(w);await f.restartRepairWitness(A)
-     c=await f.fixedClient(A);await stable(before);await preview();await step('goal-confirmed')
+     c=await client();await stable(before);await preview();await step('goal-confirmed')
    }else if(id.startsWith('prepare-')||id==='settlement-lost'){
      await preview()
      const after=id!=='prepare-before-death',w=f.repairWitnesses.get(A),op=id==='settlement-lost'?'advance':'prepare'
@@ -68,7 +69,7 @@ for(const id of cases){
      if(id==='settlement-lost'){assert.equal(Boolean((await remote()).prepared),false);assert.notEqual(digest(proof().manifest),g.manifestHash)}
      else assert.equal(Boolean((await remote()).prepared),after)
      await f.kill(c);assert.ok(await r);await f.kill(f.replicas.get(A)[3]);await f.kill(w);await f.restartRepairWitness(A)
-     c=await f.fixedClient(A);a=await audit();assert.equal(a.pages,0);assert.equal(a.records[0].claims,1)
+     c=await client();a=await audit();assert.equal(a.pages,0);assert.equal(a.records[0].claims,1)
      if(after)await step('goal-confirmed')
      else{await finish('budget-unknown');await stable(before)}
    }else if(id==='extended-goal-between-pages'){

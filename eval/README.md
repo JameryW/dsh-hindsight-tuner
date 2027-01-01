@@ -5657,9 +5657,9 @@ uses an ordinal/attempt CAS; stale claims cannot overwrite a newer
 cursor. A crash after remote confirmation but before local settlement
 recovers only the exact retained intent. It may conservatively fail
 if a preview challenge became stale or history superseded an observation.
-There is no automatic scheduling, worker lease, group readiness proof
-or business effect permit. Serialize calls for availability; concurrent
-calls can consume the bounded budget. Coherent rollback of the retained
+V48 itself has no automatic scheduling, worker lease, group readiness proof
+or business effect permit. V49 below adds durable caller leases for
+concurrent campaign calls (not standalone V47 jobs). Coherent rollback of the retained
 caller DB, signer compromise, or independently authorized repair
 outside this ledger remain outside the guarantee.
 
@@ -5671,3 +5671,59 @@ job, competing successor, unchanged manifest with later journal tip,
 binding/budget/empty V47 schema migration, and real independently
 admitted 17-epoch business delivery with no duplicate on repeat.
 All tests exercise deterministic harness protocol, not model training.
+
+### V49: durable fenced campaign-step leases
+
+The same explicit campaign interface now serializes claims across cooperating
+processes that open the **same retained SQLite database**. Additive tables
+retain the clock configuration and high-water mark, each campaign's active
+lease/backoff, and immutable attempt identity (phase, page ordinal, claim,
+owner, expiry) with a terminal outcome. Stop all older V47/V48 clients
+before opening a V49 ledger; a mixed-version client is not fenced by this
+local protocol. Pending V48 preview/page claims remain consumed and their
+exact tickets are retained; old claims have no retroactive attempt record.
+
+`openFixedGuardIntents(path, group, destinationPin)` uses wall time with a
+persisted nondecreasing high-water mark and 30-second leases. Optional
+`{clock:'manual',leaseMs:10000}` is for deterministic fixture testing and
+must be identical on every open of that database. Manual clock only moves
+forward via `advanceClock(ms)`; wall mode cannot be advanced by that API.
+A wall-clock regression can delay expiry until the clock catches up.
+
+- Claim and lease registration share one caller SQLite transaction before
+  RPC. A live lease returns `busy` with `nextAt`; expired attempts are
+  marked expired and do not refund any preview/apply/recovery claim.
+- Unknown or expired attempts retain a bounded 100ms × attempt ordinal
+  backoff (`backoff`, `nextAt`). Successful previews and page confirmations
+  release immediately. An expired last claim becomes `budget-unknown`,
+  never evidence of absence. No autonomous scheduling or renewals.
+- Both preview registration and exact page/goal settlement must hold the
+  same live lease; check owner, phase, ordinal, claim and expiry against
+  the durable attempt. Late results are `stale-lease`, not a cursor update.
+  Job/campaign state and attempt settlement are atomic in SQLite.
+- Standalone `run(id,urls,key)` rejects campaign-linked page jobs as
+  `campaign-owned` (even if independently re-enqueued). The V47 standalone
+  API remains unchanged for unlinked jobs.
+- `auditLease(id)` exposes the persisted clock/next time, live claim and
+  outcomes without issuing remote requests; original campaign audit is
+  unchanged. The V48 maximum 2 preview + 3 apply/recovery claims per page
+  and at most 8 pages still apply.
+
+This is caller-side fencing, not cancellation of an in-flight remote RPC.
+An old worker may still complete the exact signed remote intent after lease
+expiry, or a delayed preview can invalidate a live challenge; an exact
+recovery can observe only the registered successor and signed page-end,
+and an expired worker cannot settle or authorize another local page.
+Availability can be lost conservatively on the final claim or on a stale
+challenge. Independent ledgers, coherent rollback, untrusted/manual clock
+control, mixed-version clients, or other separately authorized protocol
+callers are outside the guarantee. Goal confirmation is historical
+evidence and not current group readiness or an effect permit.
+
+`node test/trajectory-group-guard-campaign-leases.mjs --audit /tmp/leases`
+uses two independent caller subprocesses with the same SQLite ledger,
+controlled delayed signed replies, an independent Witness and hard kills.
+It tests live contention without claim consumption, persisted backoff,
+expired valid preview/status replies, direct page-run bypass, death after
+prepare, final claim and preview expiry, and migration with a retained
+pending V48 ticket. These are protocol fixture results, not model gains.
