@@ -5778,3 +5778,67 @@ final read expiry, hard caller death, preview ineligibility, additive
 migration and corrupted retained evidence/original ledger. Original
 claim records and remote state are compared before and after every
 reconciliation; there is no model capability claim.
+
+### V51: independent, signed fixed-goal readiness observation
+
+V50 `goal-observed` is a historical exact receipt, not readiness.
+`campaignGoalProof(id)` exports the **intact** V50 goal confirmation
+(including the exact target ticket and three signed page votes,
+original campaign and ledger fingerprint, nonce-bound signed status
+request and response). Partial, unknown, altered and unreconciled
+records cannot export a goal proof. The local ledger is rechecked
+before and after a V51 request; no row, original budget, or cursor is
+promoted or re-opened.
+
+`checkCampaignReadiness(id,destinationUrl,key)` issues a fresh,
+authenticated diagnostic request to the independently retained
+Destination, not to the caller's cached head. The Destination
+verifies the fixed target ticket, challenge, votes, and historical
+Guard status (exact successor, anchor and page-end); it then reads
+its actual retained head and group binding before **two rounds** of
+parallel signed read-only status checks from all four distinct
+Guard identities. Each of the eight fresh nonce values is bound to
+the exact Destination request hash, round and replica index.
+
+Success requires all four Guards eligible without pending transition,
+every full tip (count, head, root) equal to the original goal,
+the target's exact manifest and anchor still matching the V50
+receipt, both rounds agreeing on every signed state and Destination
+head/group unchanged and equal to that goal. The independent
+Destination signs the complete response with eight authenticated
+Guard receipts, actual before/after observations, and request hash.
+The caller validates the signature, each Guard signature and nonce,
+and all alignment conditions independently. A successful response
+can be verified offline as historical evidence; a replay against
+a new request is not fresh. A signed refusal is a diagnostic, not
+proof of absence; malformed/missing replies are unconfirmed.
+The bounded explicit request does not schedule attempts or persist
+a new readiness permit. It never changes V50 claims and never
+calls preview, prepare, recover, apply or finalize.
+
+The fixture caller already holds the Destination identity key for
+Guard status requests. V51 separates the Destination process and DB,
+not its signing authority from a malicious privileged caller; such a
+caller could forge the outer before/after attestation but not the
+four independently pinned Guard signatures. A separate independently
+provisioned readiness signer would be needed for that stronger boundary.
+The caller's original ledger fingerprint is a local binding, not a
+separate remotely witnessed log; the Destination independently verifies
+the signed remote evidence rather than claiming to know its local
+claim history. Two sampled rounds and matching endpoints do not
+establish a linearizable snapshot, lease or future permission: changes
+between observations, coherent rollback and signer compromise are
+outside this diagnostic. `ready-at-check` is not accepted by the
+mutation/effect path. A historically valid old proof can remain valid
+offline while the fresh check correctly refuses readiness.
+
+`node test/trajectory-group-guard-campaign-readiness.mjs --audit /tmp/readiness`
+exercises a real 17-epoch admitted delivery fixture with a V50 lost
+status goal confirmation, plus a separate partial-history fixture.
+Tests include independently verified two-round signed evidence,
+re-signed invalid Guard round/identity data, request replay,
+foreign and corrupt proof, peer partition/corruption/replay,
+peer change between rounds, actual Destination rollback and
+mid-probe retained-head change, later exact-target tip, original
+ledger change during a delayed reply, reopen and idempotent repeat
+delivery. No model gain or production availability is claimed.

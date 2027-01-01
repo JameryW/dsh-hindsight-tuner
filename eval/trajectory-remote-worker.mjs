@@ -20,7 +20,7 @@ if(role==='fixed-intent-client'){
  process.on('message',async m=>{
    if(m.op==='close'){ledger.close();process.exit(0)}
    try{
-     const value=m.op==='run'?await ledger.run(m.args[0],urls,privateKey):m.op==='enqueue'?ledger.enqueue(m.args[0]):m.op==='audit'?ledger.audit(m.args[0]):m.op==='enrollCampaign'?await ledger.enrollCampaign(urls,privateKey,...m.args):m.op==='runCampaign'?await ledger.runCampaign(m.args[0],urls,privateKey):m.op==='auditCampaign'?ledger.auditCampaign(m.args[0]):m.op==='auditLease'?ledger.auditLease(m.args[0]):m.op==='advanceClock'?ledger.advanceClock(m.args[0]):m.op==='enrollCampaignReconcile'?ledger.enrollCampaignReconcile(m.args[0]):m.op==='runCampaignReconcile'?await ledger.runCampaignReconcile(m.args[0],urls,privateKey):m.op==='auditCampaignReconcile'?ledger.auditCampaignReconcile(m.args[0]):null
+     const value=m.op==='run'?await ledger.run(m.args[0],urls,privateKey):m.op==='enqueue'?ledger.enqueue(m.args[0]):m.op==='audit'?ledger.audit(m.args[0]):m.op==='enrollCampaign'?await ledger.enrollCampaign(urls,privateKey,...m.args):m.op==='runCampaign'?await ledger.runCampaign(m.args[0],urls,privateKey):m.op==='auditCampaign'?ledger.auditCampaign(m.args[0]):m.op==='auditLease'?ledger.auditLease(m.args[0]):m.op==='advanceClock'?ledger.advanceClock(m.args[0]):m.op==='enrollCampaignReconcile'?ledger.enrollCampaignReconcile(m.args[0]):m.op==='runCampaignReconcile'?await ledger.runCampaignReconcile(m.args[0],urls,privateKey):m.op==='auditCampaignReconcile'?ledger.auditCampaignReconcile(m.args[0]):m.op==='campaignGoalProof'?ledger.campaignGoalProof(m.args[0]):m.op==='checkCampaignReadiness'?await ledger.checkCampaignReadiness(m.args[0],m.args[1],privateKey):null
      process.send({id:m.id,value})
    }catch(e){process.send({id:m.id,error:e.message})}
  })
@@ -82,16 +82,16 @@ if(role==='fixed-intent-client'){
  const server=createServer(async(req,res)=>{
    try{
      if(req.method==='GET'&&req.url==='/audit'){res.end(JSON.stringify(destination.audit()));return}
-     if(req.method!=='POST'||req.url!=='/destinationExecute'){res.writeHead(404).end();return}
+     if(req.method!=='POST'||!['/destinationExecute','/destinationCampaignReadiness'].includes(req.url)){res.writeHead(404).end();return}
      let raw='';for await(const b of req){raw+=b;if(raw.length>65536){res.writeHead(413).end();return}}
      const f=fault;fault=null
      if(f==='drop-before'){req.socket.destroy();return}
      if(f==='hold-before'){process.send({held:'destination-before'});await new Promise(ok=>{release=ok})}
-     const result=await destination.execute(JSON.parse(raw))
+     const result=await (req.url==='/destinationCampaignReadiness'?destination.campaignReadiness(JSON.parse(raw)):destination.execute(JSON.parse(raw)))
      if(f==='drop-after'){req.socket.destroy();return}
      if(f==='hold-after'){process.send({held:'destination-after'});await new Promise(ok=>{release=ok})}
      if(f==='replay'&&last){res.end(JSON.stringify(last));return}
-     if(f==='corrupt'&&result.signature)result.signature='00'.repeat(64)
+     if(f==='corrupt'&&result?.signature)result.signature='00'.repeat(64)
      last=result;res.end(JSON.stringify(result))
    }catch{res.writeHead(400).end()}
  })
