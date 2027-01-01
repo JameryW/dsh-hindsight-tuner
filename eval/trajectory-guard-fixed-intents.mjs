@@ -8,6 +8,7 @@ import {quorumGuardPin,GUARD_REPAIR_PAGE_ROWS} from './trajectory-guard-repair-w
 import {admissionPin} from './trajectory-group-admission-wire.mjs'
 import {fixedIntentTarget,applyFixedGuardIntent,recoverExactGuardTicket,guardRepairStatus,previewFixedGuardIntent,guardRepairStatusReceipt,verifiedGuardRepairStatusReceipt} from './trajectory-group-destination-guard.mjs'
 
+import {campaignReadinessCall} from './trajectory-campaign-readiness.mjs'
 import {tipShape} from './trajectory-guard-prefix-index.mjs'
 export const MAX_FIXED_CAMPAIGN_PAGES=8
 const MAX_PREVIEW_CLAIMS=2
@@ -341,5 +342,21 @@ export function openFixedGuardIntents(path,group,pin,{clock='wall',leaseMs=30000
    const t=now(),l=q.lease_id?reconcileAttempt(q.lease_id):null,evidence=retainedReconcileEvidence(q,e)
    return {status:q.status,originalHash:q.original_hash,intent:q.intent,claims:q.claims,now:t,nextAt:q.next_at,lease:l?{ordinal:l.ordinal,expires:l.expires}:null,evidence,attempts:db.prepare('SELECT ordinal,outcome FROM fixed_campaign_reconcile_attempt WHERE campaign=? ORDER BY ordinal').all(id)}
  })}
- return {enqueue,run,audit,enrollCampaign,runCampaign,auditCampaign,auditLease,advanceClock,enrollCampaignReconcile,runCampaignReconcile,auditCampaignReconcile,close:()=>db.close()}
+ // Only an intact V50 goal-observed row may request V51 readiness.
+ // Neither export nor check modifies original or reconciliation claims.
+ function campaignGoalProof(id){return tx(()=>{
+   const q=reconcileRow(id),e=reconcileBinding(id,q)
+   if(!e||q.status!=='goal-observed')return null
+   return {campaign:id,originalHash:q.original_hash,intent:e.intent,evidence:retainedReconcileEvidence(q,e)}
+ })}
+ async function checkCampaignReadiness(id,url,key){
+   const proof=campaignGoalProof(id)
+   if(!proof)return {status:'ineligible'}
+   const r=await campaignReadinessCall(url,group,pin,key,proof)
+   // Recheck original immutable binding and the same verified historical
+   // receipt after the remote diagnostic, without promoting any local row.
+   const after=campaignGoalProof(id)
+   return after&&same(proof,after)?r:{status:'ineligible'}
+ }
+ return {enqueue,run,audit,enrollCampaign,runCampaign,auditCampaign,auditLease,advanceClock,enrollCampaignReconcile,runCampaignReconcile,auditCampaignReconcile,campaignGoalProof,checkCampaignReadiness,close:()=>db.close()}
 }
