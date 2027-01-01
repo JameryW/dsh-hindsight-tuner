@@ -6,12 +6,13 @@ import {mkdtempSync,rmSync,copyFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {initializeAuthority} from './trajectory-publication-cas.mjs'
-import {initializeDestinationGuard,openDestinationGuard,bindGuardRepairWitness,repairGuardCall,collectGuardRepair,repairDestinationGuard,destinationGuardCall,collectGuardRepairPage,repairDestinationGuardPage,guardRepairStatus,checkGuardRepairReadiness,requestGuardRecoveryTicket,recoverExactGuardTicket,continueDestinationGuardPageFixed,previewFixedGuardIntent,applyFixedGuardIntent} from './trajectory-group-destination-guard.mjs'
+import {initializeDestinationGuard,openDestinationGuard,bindGuardRepairWitness,repairGuardCall,collectGuardRepair,repairDestinationGuard,destinationGuardCall,collectGuardRepairPage,repairDestinationGuardPage,guardRepairStatus,checkGuardRepairReadiness,requestGuardRecoveryTicket,recoverExactGuardTicket,continueDestinationGuardPageFixed,previewFixedGuardIntent,applyFixedGuardIntent,guardRepairStatusReceipt} from './trajectory-group-destination-guard.mjs'
 import {initializeGuardRepairWitness,repairWitnessCall,retrieveGuardRepairIntent} from './trajectory-guard-repair-witness.mjs'
 import {signed,MANIFEST_KIND,recordHash} from './trajectory-guard-repair-wire.mjs'
-import {campaignReadinessCall,campaignReadinessRequest,verifiedCampaignReadiness} from './trajectory-campaign-readiness.mjs'
+import {campaignReadinessCall,campaignReadinessRequest,verifiedCampaignReadiness,READINESS_RESPONSE} from './trajectory-campaign-readiness.mjs'
 import {initializeGuardRecoveryJobs} from './trajectory-guard-recovery-jobs.mjs'
-import {initializeGroupDestination} from './trajectory-group-destination.mjs'
+import {initializeGroupDestination,openGroupDestination,enrollDestinationReadiness} from './trajectory-group-destination.mjs'
+import {openFixedGuardIntents,enrollFixedReadinessPin} from './trajectory-guard-fixed-intents.mjs'
 import {initializeGroupReceiver} from './trajectory-group-receiver.mjs'
 import {initializeGroupWitness} from './trajectory-group-witness.mjs'
 import {remoteWorker,remoteHttp} from './trajectory-remote-probe.mjs'
@@ -29,13 +30,14 @@ const cases=['valid-dispatch','same-permit-idempotent','wrong-member','wrong-wit
 const is=(r,s)=>need(r?.status===s,'unexpected '+JSON.stringify(r))
 const wait=async fn=>{const end=Date.now()+5000;while(Date.now()<end){if(fn())return;await new Promise(ok=>setTimeout(ok,10))}throw Error('hold timeout')}
 export const freezeEffectPlan=()=>({schema:'dsh-hindsight-tuner/group-effect-admission-plan@1',cases,members,gross,net,scope:'fresh receiver effect admission; independent live witness outside stopped-worker restore; actual SQLite HTTP subprocess; no model'})
-export async function effectFixture(opt=true,withDestination=false,withGuard=false,withQuorum=false,withRepairWitness=false,withPreparedRepair=false,withRecoveryJobs=false){
+export async function effectFixture(opt=true,withDestination=false,withGuard=false,withQuorum=false,withRepairWitness=false,withPreparedRepair=false,withRecoveryJobs=false,withCampaignReadiness=false){
  const dir=mkdtempSync(join(tmpdir(),'group-admission-')),path=join(dir,'source.sqlite'),wp=join(dir,'witness.sqlite'),pin={id:randomUUID(),namespace:'fixture-v30'},pair=generateKeyPairSync('ed25519',{publicKeyEncoding:{type:'spki',format:'pem'},privateKeyEncoding:{type:'pkcs8',format:'pem'}}),keys=Object.fromEntries(members.map(m=>[m,randomUUID()+randomUUID()])),workers=[],sinks=new Map(),paths=new Map(),f={events:[],crashes:0,restores:0,weakAccepted:0,limitAccepted:0,checks:0}
  const destinations=new Map(),destPaths=new Map(),destConfig=new Map(),guards=new Map(),guardPaths=new Map(),guardConfigs=new Map(),replicas=new Map(),replicaPaths=new Map(),replicaConfigs=new Map()
  const repairPins=new Map(),repairWitnesses=new Map(),repairWitnessPaths=new Map(),repairWitnessConfigs=new Map()
  need(!withRepairWitness||withQuorum,'repair witness requires a pinned quorum')
  need(!withPreparedRepair||withRepairWitness,'prepared repair requires repair witness')
  need(!withRecoveryJobs||withPreparedRepair,'recovery jobs require prepared repair')
+ need(!withCampaignReadiness||withPreparedRepair,'readiness requires prepared repair')
  f.destinations=destinations;f.guards=guards;f.replicas=replicas;f.repairWitnesses=repairWitnesses
  const start=async(role,p,k)=>{const w=await remoteWorker(role,p,k);workers.push(w);return w}
  const authority=()=>start('group-authority',path,JSON.stringify(keys)),dispatcher=()=>start('group-dispatcher',path,JSON.stringify(keys)),witness=()=>start('group-witness',wp,JSON.stringify({...pin,admissionPrivateKey:pair.privateKey}))
@@ -49,7 +51,7 @@ export async function effectFixture(opt=true,withDestination=false,withGuard=fal
  f.clearDestinationAbort=m=>{const db=new DatabaseSync(destPaths.get(m));try{db.exec('DROP TRIGGER reject_outcome')}finally{db.close()}}
  f.destinationAudit=m=>remoteHttp(destinations.get(m).url,'audit')
  f.destinationFault=(m,fault)=>destinations.get(m).call('destinationFault',fault)
- const startDestination=m=>start('group-destination',destPaths.get(m),JSON.stringify({...destConfig.get(m),...(withGuard?{guardUrl:withQuorum?replicas.get(m).map(w=>w.url):guards.get(m).url}:{})}))
+ const startDestination=m=>{const {readinessPin,readinessKey,readinessDeferred,...cfg}=destConfig.get(m);return start('group-destination',destPaths.get(m),JSON.stringify({...cfg,...(readinessPin&&!readinessDeferred?{readinessPin,readinessKey}:{}),...(withGuard?{guardUrl:withQuorum?replicas.get(m).map(w=>w.url):guards.get(m).url}:{})}))}
  f.reopenDestination=async m=>{const old=destinations.get(m);await old.close();destinations.set(m,await startDestination(m));await f.reopen(m)}
  f.replicaAudit=async m=>Promise.all(replicas.get(m).map(async w=>{try{return await remoteHttp(w.url,'audit')}catch{return null}}))
  const repairArgs=m=>[replicas.get(m).map(w=>w.url),repairPins.get(m).group,repairPins.get(m).destinationPin,destConfig.get(m).privateKey]
@@ -61,11 +63,30 @@ export async function effectFixture(opt=true,withDestination=false,withGuard=fal
  f.fixedClientDb=(label,fn)=>{const db=new DatabaseSync(join(dir,'fixed-'+label+'.sqlite'));try{return fn(db)}finally{db.close()}}
  f.fixedClient=async(m,label='intent',options)=>{const [urls,group,pin,key]=repairArgs(m);return start('fixed-intent-client',join(dir,'fixed-'+label+'.sqlite'),JSON.stringify({urls,group,pin,key,options}))}
 
- f.campaignReadinessDirect=(m,proof,url=null)=>{const [,group,pin,key]=repairArgs(m);return campaignReadinessCall(url??destinations.get(m).url,group,pin,key,proof)}
- f.campaignReadinessVerify=(m,receipt)=>{const [,group,pin]=repairArgs(m);return verifiedCampaignReadiness(group,pin,receipt.request,receipt.response)}
- f.signCampaignReadinessForTest=(m,value)=>signed(destConfig.get(m).privateKey,'campaign-goal-readiness-response',value)
+ // Only the Destination worker receives the private readiness key.
+ f.readinessPin=m=>destConfig.get(m).readinessPin??null
+ f.enrollFixedReadiness=(m,label='intent',override=f.readinessPin(m))=>{const [,group,pin]=repairArgs(m);return enrollFixedReadinessPin(join(dir,'fixed-'+label+'.sqlite'),group,pin,override)}
+ f.fixedReadinessOpenError=(m,label,options)=>{const [,group,pin]=repairArgs(m);try{const l=openFixedGuardIntents(join(dir,'fixed-'+label+'.sqlite'),group,pin,options);l.close();return null}catch(e){return e.message}}
+ f.destinationReadinessOpenError=(m,options)=>{const cfg=destConfig.get(m);try{const d=openGroupDestination(destPaths.get(m),cfg.memberKey,cfg.privateKey,options);d.close();return null}catch(e){return e.message}}
+ f.enrollDestinationReadiness=(m,override=f.readinessPin(m),groupOverride=null)=>{const [,group,pin]=repairArgs(m);return enrollDestinationReadiness(destPaths.get(m),groupOverride??group,pin,override)}
+ f.destinationReadinessDb=(m,fn)=>{const db=new DatabaseSync(destPaths.get(m));try{return fn(db)}finally{db.close()}}
+ f.activateReadinessForTest=async m=>{destConfig.get(m).readinessDeferred=false;await f.reopenDestination(m)}
+ f.destinationReadinessKeyForTest=m=>destConfig.get(m).readinessKey
+ f.requestIdentityForTest=m=>repairPins.get(m).destinationPin
+ f.guardIdentityForTest=(m,i)=>repairPins.get(m).group.replicas[i]
+ f.campaignReadinessDirect=(m,proof,url=null,signer=f.readinessPin(m))=>{const [,group,pin,key]=repairArgs(m);return campaignReadinessCall(url??destinations.get(m).url,group,pin,signer,key,proof)}
+ f.campaignReadinessVerify=(m,receipt,signer=f.readinessPin(m))=>{const [,group,pin]=repairArgs(m);return verifiedCampaignReadiness(group,pin,signer,receipt.request,receipt.response)}
+ f.signCampaignReadinessForTest=(m,value,requestKey=false,domain=READINESS_RESPONSE)=>signed(destConfig.get(m)[requestKey?'privateKey':'readinessKey'],domain,value)
  f.testDestinationHead=(m,head)=>{const db=new DatabaseSync(destPaths.get(m));try{db.prepare('UPDATE destination_guard SET head=? WHERE singleton=1').run(head)}finally{db.close()}}
- f.campaignReadinessRequest=(m,proof,nonce)=>{const [,group,pin,key]=repairArgs(m);return campaignReadinessRequest(group,pin,key,proof,nonce)}
+ f.campaignReadinessRequest=(m,proof,nonce,signer=f.readinessPin(m))=>{const [,group,pin,key]=repairArgs(m);return campaignReadinessRequest(group,pin,signer,key,proof,nonce)}
+ f.campaignReadinessLegacyRequest=(m,proof,nonce)=>{const [,group,pin,key]=repairArgs(m);const request={destinationId:pin.id,groupHash:digest(group),nonce,proof};const s=signed(key,'campaign-goal-readiness-request',request);return {request,signature:s.signature}}
+ f.campaignReadinessRaw=(m,body)=>remoteHttp(destinations.get(m).url,'destinationCampaignReadiness',body)
+ f.forgedReadinessForTest=async(m,proof)=>{
+   const [urls,group,pin,key]=repairArgs(m),request=f.campaignReadinessRequest(m,proof,'caller-forged-fresh'),requestHash=digest(request)
+   const rounds=await Promise.all([1,2].map(round=>Promise.all(urls.map((url,target)=>guardRepairStatusReceipt(url,group,pin,key,target,digest({requestHash,round,target}))))))
+   const before={head:proof.intent.challenge.value.anchor.head,groupHash:digest(group)}
+   return {request,response:f.signCampaignReadinessForTest(m,{requestHash,status:'ready-at-check',before,after:before,rounds},true)}
+ }
  f.repairPageCollect=(m,i,c)=>collectGuardRepairPage(...repairArgs(m),i,c)
  f.repairCall=(m,i,op,challenge=null,certificate=null)=>{const [urls,group,pin,key]=repairArgs(m);return repairGuardCall(urls[i],group.replicas[i],pin,key,op,challenge,certificate)}
  f.repairCollect=(m,i,c)=>collectGuardRepair(...repairArgs(m),i,c)
@@ -213,7 +234,11 @@ export async function effectFixture(opt=true,withDestination=false,withGuard=fal
          initializeDestinationGuard(gp,{namespace:pin.namespace,member:m,destinationPin,guardPin});guards.set(m,await start('destination-guard',gp,guardConfigs.get(m)))
        }
        if(withRecoveryJobs){const jp=dp+'.recovery-jobs';initializeGuardRecoveryJobs(jp,guardPin,destinationPin,{clock:'manual'});destConfig.get(m).recoveryJobPath=jp}
-       initializeGroupDestination(dp,{namespace:pin.namespace,member:m,key:keys[m],witnessPin:{id:pin.id,publicKey:pair.publicKey},destinationPin,guardPin})
+       if(withCampaignReadiness){
+         const r=generateKeyPairSync('ed25519',{publicKeyEncoding:{type:'spki',format:'pem'},privateKeyEncoding:{type:'pkcs8',format:'pem'}})
+         Object.assign(destConfig.get(m),{readinessPin:{id:randomUUID(),publicKey:r.publicKey},readinessKey:r.privateKey,readinessDeferred:withCampaignReadiness==='deferred'})
+       }
+       initializeGroupDestination(dp,{namespace:pin.namespace,member:m,key:keys[m],witnessPin:{id:pin.id,publicKey:pair.publicKey},destinationPin,guardPin,readinessPin:destConfig.get(m).readinessDeferred?null:destConfig.get(m).readinessPin??null})
        destinations.set(m,await startDestination(m))
      }
      initializeGroupReceiver(p,{namespace:pin.namespace,member:m,key:keys[m],managed:true,...(opt?{effectAdmission:{id:pin.id,publicKey:pair.publicKey}}:{}),destinationPin,destinationGuarded:withGuard});sinks.set(m,await receiver(m,p))

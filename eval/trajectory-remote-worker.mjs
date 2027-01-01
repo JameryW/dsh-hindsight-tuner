@@ -76,7 +76,7 @@ if(role==='fixed-intent-client'){
 }else if(role==='group-destination'){
  const cfg=JSON.parse(key)
  let fault=null,release=null,last=null,transitionFault=null,transitionRelease=null,recoveryFault=null,recoveryRelease=null
- const destination=openGroupDestination(path,cfg.memberKey,cfg.privateKey,{guardUrl:cfg.guardUrl??null,recoveryJobPath:cfg.recoveryJobPath??null,onRecoveryJob:async stage=>{if(recoveryFault===stage){recoveryFault=null;process.send({held:'recovery-'+stage});await new Promise(ok=>{recoveryRelease=ok})}},onTransition:async stage=>{
+ const destination=openGroupDestination(path,cfg.memberKey,cfg.privateKey,{guardUrl:cfg.guardUrl??null,readinessPin:cfg.readinessPin??null,readinessKey:cfg.readinessKey??null,recoveryJobPath:cfg.recoveryJobPath??null,onRecoveryJob:async stage=>{if(recoveryFault===stage){recoveryFault=null;process.send({held:'recovery-'+stage});await new Promise(ok=>{recoveryRelease=ok})}},onTransition:async stage=>{
    if(transitionFault===stage){transitionFault=null;process.send({held:'transition-'+stage});await new Promise(ok=>{transitionRelease=ok})}
  }})
  const server=createServer(async(req,res)=>{
