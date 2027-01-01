@@ -20,7 +20,7 @@ if(role==='fixed-intent-client'){
  process.on('message',async m=>{
    if(m.op==='close'){ledger.close();process.exit(0)}
    try{
-     const value=m.op==='run'?await ledger.run(m.args[0],urls,privateKey):m.op==='enqueue'?ledger.enqueue(m.args[0]):m.op==='audit'?ledger.audit(m.args[0]):null
+     const value=m.op==='run'?await ledger.run(m.args[0],urls,privateKey):m.op==='enqueue'?ledger.enqueue(m.args[0]):m.op==='audit'?ledger.audit(m.args[0]):m.op==='enrollCampaign'?await ledger.enrollCampaign(urls,privateKey,...m.args):m.op==='runCampaign'?await ledger.runCampaign(m.args[0],urls,privateKey):m.op==='auditCampaign'?ledger.auditCampaign(m.args[0]):null
      process.send({id:m.id,value})
    }catch(e){process.send({id:m.id,error:e.message})}
  })

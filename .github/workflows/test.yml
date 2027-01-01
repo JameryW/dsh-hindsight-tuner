@@ -125,6 +125,7 @@ jobs:
           node test/trajectory-group-guard-recovery-reconcile-runner.mjs
           node test/trajectory-group-guard-repair-fixed.mjs
           node test/trajectory-group-guard-fixed-intents.mjs
+          node test/trajectory-group-guard-fixed-campaign.mjs
           node test/trace-audit.mjs
           node test/outcomes.mjs
       - name: Strict memory snapshot and durable retain outbox
