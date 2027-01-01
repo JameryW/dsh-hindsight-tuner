@@ -6,7 +6,7 @@ import {digest} from './trajectory.mjs'
 import {need,hash,exact} from './trajectory-remote-wire.mjs'
 import {quorumGuardPin,GUARD_REPAIR_PAGE_ROWS} from './trajectory-guard-repair-wire.mjs'
 import {admissionPin} from './trajectory-group-admission-wire.mjs'
-import {fixedIntentTarget,applyFixedGuardIntent,recoverExactGuardTicket,guardRepairStatus,previewFixedGuardIntent} from './trajectory-group-destination-guard.mjs'
+import {fixedIntentTarget,applyFixedGuardIntent,recoverExactGuardTicket,guardRepairStatus,previewFixedGuardIntent,guardRepairStatusReceipt,verifiedGuardRepairStatusReceipt} from './trajectory-group-destination-guard.mjs'
 
 import {tipShape} from './trajectory-guard-prefix-index.mjs'
 export const MAX_FIXED_CAMPAIGN_PAGES=8
@@ -30,7 +30,9 @@ export function openFixedGuardIntents(path,group,pin,{clock='wall',leaseMs=30000
      CREATE TABLE IF NOT EXISTS fixed_campaign_page(campaign TEXT NOT NULL,ordinal INTEGER NOT NULL,intent TEXT NOT NULL UNIQUE,PRIMARY KEY(campaign,ordinal));
      CREATE TABLE IF NOT EXISTS fixed_campaign_clock(singleton INTEGER PRIMARY KEY CHECK(singleton=1),mode TEXT NOT NULL,lease_ms INTEGER NOT NULL,highwater INTEGER NOT NULL);
      CREATE TABLE IF NOT EXISTS fixed_campaign_scheduler(campaign TEXT PRIMARY KEY,lease_id TEXT,next_at INTEGER NOT NULL DEFAULT 0);
-     CREATE TABLE IF NOT EXISTS fixed_campaign_attempt(id TEXT PRIMARY KEY,campaign TEXT NOT NULL,owner TEXT NOT NULL,phase TEXT NOT NULL CHECK(phase IN ('preview','page')),ordinal INTEGER NOT NULL,attempt INTEGER NOT NULL,expires INTEGER NOT NULL,outcome TEXT NOT NULL DEFAULT 'active' CHECK(outcome IN ('active','expired','confirmed','unknown')),UNIQUE(campaign,phase,ordinal,attempt));`)
+     CREATE TABLE IF NOT EXISTS fixed_campaign_attempt(id TEXT PRIMARY KEY,campaign TEXT NOT NULL,owner TEXT NOT NULL,phase TEXT NOT NULL CHECK(phase IN ('preview','page')),ordinal INTEGER NOT NULL,attempt INTEGER NOT NULL,expires INTEGER NOT NULL,outcome TEXT NOT NULL DEFAULT 'active' CHECK(outcome IN ('active','expired','confirmed','unknown')),UNIQUE(campaign,phase,ordinal,attempt));
+     CREATE TABLE IF NOT EXISTS fixed_campaign_reconcile(campaign TEXT PRIMARY KEY,intent TEXT NOT NULL,original_hash TEXT NOT NULL,claims INTEGER NOT NULL DEFAULT 0 CHECK(claims BETWEEN 0 AND 2),lease_id TEXT,next_at INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','page-observed','goal-observed','reconcile-unknown')),evidence TEXT,accepted_attempt TEXT);
+     CREATE TABLE IF NOT EXISTS fixed_campaign_reconcile_attempt(id TEXT PRIMARY KEY,campaign TEXT NOT NULL,owner TEXT NOT NULL,ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 1 AND 2),expires INTEGER NOT NULL,outcome TEXT NOT NULL DEFAULT 'active' CHECK(outcome IN ('active','expired','confirmed','unknown')),UNIQUE(campaign,ordinal));`)
      db.prepare('INSERT OR IGNORE INTO fixed_campaign_clock VALUES(1,?,?,?)').run(clock,leaseMs,clock==='manual'?0:Date.now())
      const cfg=db.prepare('SELECT * FROM fixed_campaign_clock WHERE singleton=1').get()
      need(cfg.mode===clock&&cfg.lease_ms===leaseMs,'fixed campaign clock mismatch')
@@ -249,5 +251,95 @@ export function openFixedGuardIntents(path,group,pin,{clock='wall',leaseMs=30000
      return {status:c.status,target:c.target,startManifest:c.start_manifest,anchor:JSON.parse(c.anchor),expectedManifest:c.expected_manifest,expectedTip:JSON.parse(c.expected_tip),pageLimit:c.page_limit,pages:c.pages,previews:c.previews,previewClaims:c.preview_total,active:Boolean(c.active_intent),records}
    })
  }
- return {enqueue,run,audit,enrollCampaign,runCampaign,auditCampaign,auditLease,advanceClock,close:()=>db.close()}
+ // V50: the original terminal campaign remains sealed. Reconciliation
+ // pins its entire retained page/claim ledger, then records only fresh
+ // signed observations in separate bounded tables.
+ const reconcileRow=id=>db.prepare('SELECT * FROM fixed_campaign_reconcile WHERE campaign=?').get(id)
+ const reconcileAttempt=id=>db.prepare('SELECT * FROM fixed_campaign_reconcile_attempt WHERE id=?').get(id)
+ function exhaustedCampaign(id){
+   const c=campaign(id),sch=scheduler(id)
+   if(!c||c.status!=='budget-unknown'||!c.active_intent||sch?.lease_id)return null
+   const q=row(c.active_intent),link=linked(c.active_intent)
+   if(!q||q.status!=='budget-unknown'||q.claims!==3||link?.campaign!==id||link.ordinal!==c.pages+1)return null
+   const intent=checked(q),t=intent.ticket.value,end=intent.votes[0].value.pageEnd
+   if(q.target!==c.target||t.predecessor!==c.expected_manifest||!same(intent.challenge.value.prefix,JSON.parse(c.expected_tip))||!same(intent.challenge.value.anchor,JSON.parse(c.anchor))||end.count<=JSON.parse(c.expected_tip).count||c.pages>=c.page_limit)return null
+   const records=db.prepare('SELECT p.ordinal,j.* FROM fixed_campaign_page p JOIN fixed_intent j ON j.id=p.intent WHERE p.campaign=? ORDER BY p.ordinal').all(id)
+   if(records.length!==c.pages+1||records.some((r,i)=>r.ordinal!==i+1||(i<c.pages?r.status!=='page-confirmed':r.id!==q.id))||records.some(r=>!checked(r)))return null
+   const attempts=db.prepare('SELECT * FROM fixed_campaign_attempt WHERE campaign=? ORDER BY ordinal,phase,attempt').all(id)
+   if(attempts.some(a=>a.outcome==='active'))return null
+   return {intent,iid:q.id,originalHash:digest({campaign:c,scheduler:sch??null,records,attempts}),end,target:group.replicas.findIndex(p=>p.id===c.target),anchor:JSON.parse(c.anchor)}
+ }
+ function reconcileBinding(id,q){
+   const e=exhaustedCampaign(id)
+   return e&&q?.intent===e.iid&&q.original_hash===e.originalHash?e:null
+ }
+ function enrollCampaignReconcile(id){return tx(()=>{
+   const e=exhaustedCampaign(id)
+   if(!e)return {status:'ineligible'}
+   const q=reconcileRow(id)
+   if(q){const bound=reconcileBinding(id,q);if(!bound)return {status:'ineligible'};retainedReconcileEvidence(q,bound);return {status:'existing'}}
+   db.prepare('INSERT INTO fixed_campaign_reconcile(campaign,intent,original_hash) VALUES(?,?,?)').run(id,e.iid,e.originalHash)
+   return {status:'enrolled'}
+ })}
+ function releaseReconcile(q,l,outcome,status,next,evidence=null){
+   need(db.prepare("UPDATE fixed_campaign_reconcile_attempt SET outcome=? WHERE id=? AND outcome='active'").run(outcome,l.id).changes===1,'stale reconcile attempt')
+   need(db.prepare('UPDATE fixed_campaign_reconcile SET lease_id=NULL,status=?,next_at=?,evidence=?,accepted_attempt=? WHERE campaign=? AND lease_id=?').run(status,next,evidence?JSON.stringify(evidence):null,evidence?l.id:null,q.campaign,l.id).changes===1,'stale reconcile lease')
+ }
+ function claimReconcile(id){return tx(()=>{
+   let q=reconcileRow(id)
+   const e=reconcileBinding(id,q)
+   if(!e)return {status:'ineligible'}
+   retainedReconcileEvidence(q,e)
+   if(q.status!=='pending')return {status:q.status}
+   const t=now()
+   if(q.lease_id){
+     const l=reconcileAttempt(q.lease_id)
+     need(l?.campaign===id&&l.outcome==='active'&&l.ordinal===q.claims,'invalid reconcile lease')
+     if(t<l.expires)return {status:'busy',nextAt:l.expires}
+     releaseReconcile(q,l,'expired',q.claims===2?'reconcile-unknown':'pending',l.expires+retryDelay(l.ordinal));q=reconcileRow(id)
+   }
+   if(q.status!=='pending')return {status:q.status}
+   if(t<q.next_at)return {status:'backoff',nextAt:q.next_at}
+   need(q.claims<2,'reconcile budget exceeded')
+   const l={id:randomUUID(),campaign:id,ordinal:q.claims+1,expires:t+config().lease_ms}
+   db.prepare('INSERT INTO fixed_campaign_reconcile_attempt(id,campaign,owner,ordinal,expires) VALUES(?,?,?,?,?)').run(l.id,id,owner,l.ordinal,l.expires)
+   db.prepare('UPDATE fixed_campaign_reconcile SET claims=claims+1,lease_id=? WHERE campaign=?').run(l.id,id)
+   return {status:'claimed',lease:l,target:e.target}
+ })}
+ function reconcileObservation(e,receipt,nonce){
+   const v=verifiedGuardRepairStatusReceipt(group,pin,e.target,receipt,nonce)
+   if(!v||v.manifestHash!==e.intent.ticket.value.successor||!same(v.tip,e.end)||!same(v.anchor,e.anchor)||!['partial','eligible','pending'].includes(v.status))return null
+   return same(e.end,e.anchor)?'goal-observed':'page-observed'
+ }
+ function settleReconcile(id,l,receipt){return tx(()=>{
+   const q=reconcileRow(id),a=reconcileAttempt(l.id),t=now(),e=reconcileBinding(id,q)
+   if(!e||q.status!=='pending'||q.lease_id!==l.id||q.claims!==l.ordinal||a?.campaign!==id||a.owner!==owner||a.ordinal!==l.ordinal||a.expires!==l.expires||a.outcome!=='active'||t>=a.expires)return {status:'stale-lease'}
+   const observed=reconcileObservation(e,receipt,l.id),status=observed??(q.claims===2?'reconcile-unknown':'pending')
+   releaseReconcile(q,l,observed?'confirmed':'unknown',status,observed?0:t+retryDelay(l.ordinal),observed?receipt:null)
+   return {status}
+ })}
+ async function runCampaignReconcile(id,urls,key){
+   if(!validUrls(urls))return {status:'rejected'}
+   const c=claimReconcile(id)
+   if(c.status!=='claimed')return c
+   // Only this signed read-only status RPC is used, even if the remote
+   // Witness has a prepared but unconfirmed intent. Never recover/apply.
+   return settleReconcile(id,c.lease,await guardRepairStatusReceipt(urls[c.target],group,pin,key,c.target,c.lease.id))
+ }
+ function retainedReconcileEvidence(q,e){
+   const evidence=q.evidence?JSON.parse(q.evidence):null,accepted=q.accepted_attempt?reconcileAttempt(q.accepted_attempt):null
+   if(['page-observed','goal-observed'].includes(q.status)){
+     need(!q.lease_id&&accepted?.campaign===q.campaign&&accepted.outcome==='confirmed'&&accepted.ordinal===q.claims&&reconcileObservation(e,evidence,accepted.id)===q.status,'invalid retained reconciliation evidence')
+   }else need(q.evidence===null&&q.accepted_attempt===null&&(q.status!=='reconcile-unknown'||q.claims===2&&!q.lease_id),'unexpected reconciliation evidence')
+   return evidence
+ }
+ function auditCampaignReconcile(id){return tx(()=>{
+   const q=reconcileRow(id)
+   if(!q)return null
+   const e=reconcileBinding(id,q)
+   if(!e)return {status:'ineligible'}
+   const t=now(),l=q.lease_id?reconcileAttempt(q.lease_id):null,evidence=retainedReconcileEvidence(q,e)
+   return {status:q.status,originalHash:q.original_hash,intent:q.intent,claims:q.claims,now:t,nextAt:q.next_at,lease:l?{ordinal:l.ordinal,expires:l.expires}:null,evidence,attempts:db.prepare('SELECT ordinal,outcome FROM fixed_campaign_reconcile_attempt WHERE campaign=? ORDER BY ordinal').all(id)}
+ })}
+ return {enqueue,run,audit,enrollCampaign,runCampaign,auditCampaign,auditLease,advanceClock,enrollCampaignReconcile,runCampaignReconcile,auditCampaignReconcile,close:()=>db.close()}
 }

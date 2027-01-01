@@ -5727,3 +5727,54 @@ It tests live contention without claim consumption, persisted backoff,
 expired valid preview/status replies, direct page-run bypass, death after
 prepare, final claim and preview expiry, and migration with a retained
 pending V48 ticket. These are protocol fixture results, not model gains.
+
+### V50: read-only reconciliation of an exhausted exact campaign page
+
+An explicit `enrollCampaignReconcile(campaignId)` is eligible only
+when the original campaign is sealed as `budget-unknown`, its exact
+linked active page has consumed all three original apply/recovery
+claims and no original lease is active. Preview-only exhaustion,
+completed/active campaigns or missing/foreign page identities are
+ineligible. The local ledger freezes the exact registered ticket and
+a digest of the original campaign, all linked page records, scheduler
+and claim history. It cannot adopt a new successor or update that
+digest. Additive V49 migration does not alter the original records.
+
+`runCampaignReconcile(id, urls, key)` consumes at most two *separate*
+read-only claims in an additive SQLite table, with the persisted V49
+clock, per-attempt owner/lease, bounded backoff and expiry fencing.
+Only one fresh nonce-bound signed `repair-page-status` is requested on
+the exact pinned target per claim. The request nonce is the durable
+attempt ID. No preview, prepare, recover, apply, finalize or new
+campaign is performed. A pending Witness is not advanced; denial,
+partition, absence, different successor, later ordinary journal tip,
+replay, malformed authentication and expired replies do not prove
+completion.
+
+A successful observation must identify the exact signed successor,
+the exact certificate page-end tip and the original fixed anchor.
+The outcome is `goal-observed` if the signed page-end equals the
+original goal, or `page-observed` if the page remains partial. Otherwise
+after two consumed claims it is `reconcile-unknown`, not proof of
+absence. Even a successful historical observation does NOT change the
+original `budget-unknown` status, cursor, original claims or next-page
+eligibility. The request and signed response are retained only on
+successful settlement; `auditCampaignReconcile(id)` revalidates both
+signatures, request hash, pinned identity, exact receipt nonce and
+the original ledger fingerprint. Terminal run/enrollment also verify
+retained evidence. No private key is persisted by this API.
+
+Read-only reconciliation is historical evidence at that check, not a
+fresh quorum/Destination readiness proof or a current effect permit.
+Caller database rollback, mixed-version writers, signer compromise,
+or a separately authorized remote repair remain outside scope.
+
+`node test/trajectory-group-guard-campaign-reconcile.mjs --audit /tmp/reconcile`
+runs real signed HTTP status observations with independent caller
+processes and SQLite files. It distinguishes lost goal and partial
+page confirmations from unprepared, still-unconfirmed, different,
+superseded-tip or unauthenticated results; covers concurrent expiry,
+final read expiry, hard caller death, preview ineligibility, additive
+migration and corrupted retained evidence/original ledger. Original
+claim records and remote state are compared before and after every
+reconciliation; there is no model capability claim.
