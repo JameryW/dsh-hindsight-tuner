@@ -5928,3 +5928,47 @@ than claiming additional task rollouts. Report rescued and regressed
 decisions separately; acknowledged deferral is counted separately
 from completed computation. Random replay is descriptive, not an
 independent significance test on natural tasks.
+
+### V54: routed proposals through independent admission and effects
+
+Run `node test/trajectory-witness-routing.mjs`. V54 retains the V53
+routing decisions but exercises actual independent loopback workers:
+Source, Dispatcher, admission Witness, two Receivers, two Destination
+apply-or-return stores, and four independent Guards per Destination
+(15 processes per arm). The existing V31/V32 signing, commit intent,
+receiver-side effect admission and V35 quorum protocols remain in
+control. Each arm starts with its own fixture; each scenario publishes
+a fresh epoch (no earlier current result can be reused by the next
+scenario). Explicit faults occur at identical scenario boundaries.
+The proposal contains no permit, no implicit arithmetic correction and
+no ability to construct a receipt. The orchestrator uses an actual read
+receipt, current group admission, duplicate commit replay, destination
+mutation counts and both witness-verified result reads. Late publication,
+pre-commit race, lost ACK, Witness outage/restart and no authorization
+are checked at the actual boundary, not simulated routing labels.
+This is not a complete remote rollback/repair experiment: it does not
+exercise V40+ repair witnesses or V52 readiness signing in this probe.
+
+Optional local recorded-proposal replay (no new inference or training):
+`node eval/trajectory-witness-recorded.mjs prepare <original V14 rollout directory> <new plan.json>`
+then `node eval/trajectory-witness-recorded.mjs replay <plan.json> <returned SHA256> <new result.json>`.
+Only the original V14 row evidence is accepted: exact frozen/targeted
+arm-run identity, locally sealed row, artifact bytes, unhinted capture,
+step-one tool read of registry and exact matching step-two request
+hash between policies. A malformed/non-write first candidate is null;
+there is no selection of later successful writes. The plan includes
+only observed registry, first candidates and source hashes, not final
+task labels. Original capture files are not required by the ordinary
+CI test nor uploaded to the repository. Since both recorded policies
+used the same 96-token cap and no confidence score was recorded, compare
+first, alternate and metadata-only routing (not fake confidence or
+fast/slow GPU time). Six registry families crossed with two prompts
+are 12 paired slots, not 12 independent tasks, and the replay is not
+fresh inference. The remote admission checks remain independent.
+
+For the optional recorded result, `control <plan> <sha256> <result> <result-sha256>
+<new control>` enumerates all whole-family assignments with the same
+alternate count as metadata routing. It counts paired rescued and
+regressed slots without treating the two prompts as independent
+registries. It is descriptive replay from cached actual outcomes,
+not fresh trials or a p-value.

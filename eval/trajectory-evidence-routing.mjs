@@ -12,13 +12,9 @@ import {expectedRevenueDecision} from './trajectory-revenue-fixture.mjs'
 export const ARMS=Object.freeze(['always-slow','always-fast','confidence','evidence'])
 export const THRESHOLD=0.75 // predeclared; not fitted to heldout
 const need=(x,m)=>{if(!x)throw Error(m)}
-export function selectRoute(arm,{observation,fast,history,slowBudget}){
- need(ARMS.includes(arm)&&Number.isInteger(slowBudget)&&slowBudget>=0,'invalid route input')
- if(arm==='always-slow')return {path:slowBudget>0?'slow':'blocked-budget',confidenceLow:null,reasons:[]}
- need(Number.isFinite(fast?.confidence)&&fast.confidence>=0&&fast.confidence<=1,'invalid fast confidence')
- if(arm==='always-fast')return {path:'fast',confidenceLow:null,reasons:[]}
- if(arm==='confidence'){const confidenceLow=fast.confidence<THRESHOLD;return {path:confidenceLow?(slowBudget>0?'slow':'blocked-budget'):'fast',confidenceLow,reasons:[]}}
- const o=observation, p=fast.result, reasons=[]
+/** Metadata-only route cues; no arithmetic oracle or subsequent state. */
+export function evidenceReasons({observation,result,history}){
+ const o=observation, p=result, reasons=[]
  if(history.failedAttempts>0)reasons.push('previous-failure')
  if(history.planSnapshot!==o.snapshotId)reasons.push('plan-snapshot-changed')
  if(history.authorized!==true)reasons.push('authorization-unknown')
@@ -30,6 +26,15 @@ export function selectRoute(arm,{observation,fast,history,slowBudget}){
    if(p.decision==='recompute'&&p.evidenceId!==o.computeReceiptId)reasons.push('compute-binding-mismatch')
    if(!['reuse','recompute'].includes(p.decision))reasons.push('decision-mismatch')
  }
+ return reasons
+}
+export function selectRoute(arm,{observation,fast,history,slowBudget}){
+ need(ARMS.includes(arm)&&Number.isInteger(slowBudget)&&slowBudget>=0,'invalid route input')
+ if(arm==='always-slow')return {path:slowBudget>0?'slow':'blocked-budget',confidenceLow:null,reasons:[]}
+ need(Number.isFinite(fast?.confidence)&&fast.confidence>=0&&fast.confidence<=1,'invalid fast confidence')
+ if(arm==='always-fast')return {path:'fast',confidenceLow:null,reasons:[]}
+ if(arm==='confidence'){const confidenceLow=fast.confidence<THRESHOLD;return {path:confidenceLow?(slowBudget>0?'slow':'blocked-budget'):'fast',confidenceLow,reasons:[]}}
+ const reasons=evidenceReasons({observation,result:fast.result,history})
  // This is not a validator of arithmetic; high-confidence wrong numbers
  // can still pass routing. CAS independently checks exact semantic result.
  const confidenceLow=fast.confidence<THRESHOLD
