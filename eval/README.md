@@ -5884,3 +5884,47 @@ The disposable fixture orchestrator holds test keys; caller workers
 receive only the public pin and existing request key. Coherent
 rollback, key compromise, trusted configuration replacement, rotation,
 linearizable snapshots and future effect permits remain outside scope.
+
+### V53: evidence-aware fast/slow routing pilot
+
+Run `node test/trajectory-evidence-routing.mjs`. This is an isolated
+scripted-policy experiment on the V52 source tree, not a trained CUA or
+an integration of the remote Witness path. No production mode is changed.
+All four arms (always slow, always fast, confidence threshold 0.75,
+evidence-aware) receive the same frozen decision state and scripted
+proposals and run the existing V20 transactional semantic CAS and V21
+receiver-side fenced outbox. Independent fixture checks verify the
+committed and delivered result. The external permission flag is checked
+independently of routing. No router can authorize an effect.
+
+Only current observation/plan binding, prior failed attempt count,
+publication status, confidence and proposal metadata enter routing.
+No future source changes, oracle labels, arithmetic answer or slow
+proposal enter the router. The confidence threshold was predeclared;
+three separate calibration controls check it, not tune it on heldout.
+Twenty-two deliberately constructed cases cover valid reuse, stale
+version/snapshot, pending data, wrong receipt, arithmetic mistakes,
+low-confidence correct fast/high-confidence wrong fast, wrong slow,
+prior failure, invalid plan, missing authorization, budget exhaustion,
+missing response, post-route/post-commit publication, dropped delivery,
+and retry idempotence. Later publication is invisible at decision time.
+
+The four arms report actual correct *acknowledged delivery*, rejection,
+unconfirmed dispatch, paired gains/losses, fast/slow calls and duplicate
+effects. Every current result is checked separately from the router;
+the receiver transaction prevents repeated effects. A lost dispatch is
+not labeled as a proven failure. A blocked slow budget never silently
+falls back to a disallowed proposal. This small curated cohort tests the
+mechanism only, not general model accuracy or latency. Call counts
+are not GPU time; any cost ratio is hypothetical. V53 does not exercise
+remote Witness admission, distributed fault tolerance, real model
+inference, hidden state distillation, or calibrated confidence.
+
+A separate 256-seed random escalation replay selects an equal number of
+slow calls from budget-eligible frozen scenarios, using hashes of fixed
+seed/scenario IDs, never labels. Zero-budget cases keep the evidence
+arm's choice. It selects previously executed fast/slow outcomes rather
+than claiming additional task rollouts. Report rescued and regressed
+decisions separately; acknowledged deferral is counted separately
+from completed computation. Random replay is descriptive, not an
+independent significance test on natural tasks.
