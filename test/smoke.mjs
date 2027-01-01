@@ -3719,6 +3719,28 @@ try {
   writeFileSync(join(nonGitSurveyDir, 'src', 'tool.py'), 'def py_pub(): pass\ndef _py_priv(): pass\n')
   writeFileSync(join(nonGitSurveyDir, 'src', 'mod.rs'), 'pub fn rs_fn() {}\n')
 
+  // Regression: an alphabetical tracked-file prefix can crowd out core
+  // modules and the manifest even when the symbol budget has space.
+  const crowdedRepo = join(scratch, 'survey-crowded-index')
+  mkdirSync(join(crowdedRepo, 'eval'), { recursive: true })
+  mkdirSync(join(crowdedRepo, 'lib'), { recursive: true })
+  execFileSync('git', ['init', '-q', '--object-format=sha1'], { cwd: crowdedRepo })
+  for (let i = 0; i < 240; i += 1) {
+    writeFileSync(join(crowdedRepo, 'eval', `fixture-${String(i).padStart(3, '0')}.mjs`), 'export const fixture = 1\n')
+  }
+  writeFileSync(join(crowdedRepo, 'lib', 'view.js'), '/** Budgeted View regression. */\nexport const view = 1\n')
+  writeFileSync(join(crowdedRepo, 'package.json'), '{"name":"crowded-index"}\n')
+  execFileSync('git', ['add', '.'], { cwd: crowdedRepo })
+  const crowdedWithCli = buildCodebaseSurvey({ cwd: crowdedRepo, maxFiles: 3 })
+  assert.equal(crowdedWithCli.fileCount, 3, 'survey retains the requested tracked-file cap')
+  assert.equal(crowdedWithCli.project, 'crowded-index', 'core manifest survives earlier eval paths')
+  assert.match(crowdedWithCli.markdown, /`lib\/view\.js` — Budgeted View/, 'core module survives earlier eval paths')
+  // Version 4 index forces the existing Git CLI fallback; selection must agree.
+  execFileSync('git', ['update-index', '--index-version=4'], { cwd: crowdedRepo })
+  assert.equal(readGitIndexFilesFs(crowdedRepo, 3), null)
+  assert.deepEqual(buildCodebaseSurvey({ cwd: crowdedRepo, maxFiles: 3 }), crowdedWithCli)
+  execFileSync('git', ['update-index', '--index-version=2'], { cwd: crowdedRepo })
+
   const prevPath = process.env.PATH
   let retainedPayloads = []
   const gitSrv = createServer((req, res) => {
@@ -3770,6 +3792,8 @@ try {
     assert.ok(surveyNoCli.fileCount >= 4, 'buildCodebaseSurvey maps repo via .git/index with empty PATH')
     assert.match(surveyNoCli.markdown, /demoHelper/, 'buildCodebaseSurvey parses JS exports found via .git/index')
 
+    assert.deepEqual(buildCodebaseSurvey({ cwd: crowdedRepo, maxFiles: 3 }), crowdedWithCli,
+      'prioritized tracked-file cap works without the Git CLI')
     const nonGitSurvey = buildCodebaseSurvey({ cwd: nonGitSurveyDir })
     assert.equal(nonGitSurvey.ok, true, 'buildCodebaseSurvey walks non-git dir cleanly with empty PATH')
     assert.match(nonGitSurvey.markdown, /sym0.*sym17/, 'buildCodebaseSurvey preserves symbol order up to 18 symbols')
