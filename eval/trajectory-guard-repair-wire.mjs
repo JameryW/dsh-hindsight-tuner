@@ -16,7 +16,11 @@ export const MANIFEST_KIND='destination-guard-repair-manifest'
 export const rootOf=baseline=>digest({kind:'guard-repair-certificate-genesis',baseline})
 export const recordHash=(previous,record)=>digest({kind:'guard-repair-certificate-step',previous,record})
 export const pendingShape=p=>p===null||exact(p,['prior','next'])&&hash(p.prior)&&hash(p.next)&&p.prior!==p.next
-export const pageChallengeShape=c=>exact(c,['groupHash','genesis','destinationId','targetId','nonce','stateHash','prefix','anchor'])&&hash(c.groupHash)&&hash(c.genesis)&&str(c.destinationId)&&str(c.targetId)&&str(c.nonce)&&hash(c.stateHash)&&tipShape(c.prefix)&&(c.anchor===null||tipShape(c.anchor))
+const pageChallengeKeys=['groupHash','genesis','destinationId','targetId','nonce','stateHash','prefix','anchor']
+export const pageChallengeShape=c=>(exact(c,pageChallengeKeys)||exact(c,[...pageChallengeKeys,'fixedManifest'])&&hash(c.fixedManifest)&&tipShape(c.anchor)&&tipShape(c.prefix)&&c.prefix.count<c.anchor.count)&&hash(c.groupHash)&&hash(c.genesis)&&str(c.destinationId)&&str(c.targetId)&&str(c.nonce)&&hash(c.stateHash)&&tipShape(c.prefix)&&(c.anchor===null||tipShape(c.anchor))
+// Optional, signed fixedManifest makes the existing anchor an exact goal,
+// not merely a minimum history prefix. Old page records retain their shape.
+export const fixedPageGoal=c=>Object.hasOwn(c,'fixedManifest')
 export const manifestShape=m=>exact(m,['groupHash','genesis','targetId','destinationId','baseline','count','root','anchor'])&&hash(m.groupHash)&&hash(m.genesis)&&str(m.targetId)&&str(m.destinationId)&&Number.isSafeInteger(m.count)&&m.count>=0&&hash(m.root)&&
  exact(m.baseline,['prefix','anchor'])&&tipShape(m.baseline.prefix)&&(m.baseline.anchor===null||tipShape(m.baseline.anchor))&&(m.anchor===null||tipShape(m.anchor))
 export function pageTargetPin(group,genesis,destinationId,proof){
@@ -35,7 +39,7 @@ export function verifyGuardPage(group,genesis,destinationId,targetId,challenge,v
      if(!exact(r,['prior','next'])||r.prior!==end.head||!hash(r.next)||r.next===genesis||r.next===r.prior)return null
      end=nextTip(end,r)
    }
-   if(!same(end,v.pageEnd)||end.count===v.tip.count&&!same(end,v.tip)||c.anchor&&c.anchor.count===v.tip.count&&!same(c.anchor,v.tip))return null
+   if(fixedPageGoal(c)&&!same(v.tip,c.anchor)||!same(end,v.pageEnd)||end.count===v.tip.count&&!same(end,v.tip)||c.anchor&&c.anchor.count===v.tip.count&&!same(c.anchor,v.tip))return null
    const current={tip:v.tip,pageEnd:v.pageEnd,page:v.page}
    if(agreed&&!same(agreed,current))return null
    agreed=current;seen.add(p.id)

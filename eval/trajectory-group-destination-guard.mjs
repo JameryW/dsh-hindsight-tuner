@@ -10,7 +10,7 @@ import {admissionPin} from './trajectory-group-admission-wire.mjs'
 import {remoteHttp} from './trajectory-remote-http.mjs'
 import {openGuardPrefixIndex,tipShape,nextTip} from './trajectory-guard-prefix-index.mjs'
 import {openGuardRepairCertificates} from './trajectory-guard-repair-certificates.mjs'
-import {sig,valid,signed,signedValid,quorumGuardPin,GUARD_REPAIR_PAGE_ROWS,pageTargetPin as pinnedPageTarget,verifyGuardPage} from './trajectory-guard-repair-wire.mjs'
+import {sig,valid,signed,signedValid,quorumGuardPin,GUARD_REPAIR_PAGE_ROWS,pageTargetPin as pinnedPageTarget,verifyGuardPage,fixedPageGoal} from './trajectory-guard-repair-wire.mjs'
 import {syncGuardRepairWitness,prepareGuardRepairWitness,retrieveGuardRepairIntent,repairWitnessCall} from './trajectory-guard-repair-witness.mjs'
 export {GUARD_REPAIR_PAGE_ROWS,quorumGuardPin}
 // Fixed four distinct identities. A three-vote quorum intersects another
@@ -54,11 +54,11 @@ function chainValid(genesis,head,rows){
  return h===head
 }
 const challengeShape=c=>exact(c,['groupHash','genesis','destinationId','targetId','nonce','stateHash'])&&hash(c.groupHash)&&hash(c.genesis)&&str(c.destinationId)&&str(c.targetId)&&str(c.nonce)&&hash(c.stateHash)
-const repairRequestShape=q=>exact(q,['id','destinationId','nonce','op','challenge','certificate'])&&str(q.id)&&str(q.destinationId)&&str(q.nonce)&&['repair-challenge','repair-vote','repair-apply','repair-page-challenge','repair-page-vote','repair-page-apply','repair-page-recover','repair-page-status','repair-page-ticket','repair-page-recover-exact'].includes(q.op)
+const repairRequestShape=q=>exact(q,['id','destinationId','nonce','op','challenge','certificate'])&&str(q.id)&&str(q.destinationId)&&str(q.nonce)&&['repair-challenge','repair-vote','repair-apply','repair-page-challenge','repair-page-challenge-fixed','repair-page-preview-fixed','repair-page-apply-ticket','repair-page-vote','repair-page-apply','repair-page-recover','repair-page-status','repair-page-ticket','repair-page-recover-exact'].includes(q.op)
 export async function repairGuardCall(url,pin,destinationPin,key,op,challenge=null,certificate=null){
  const request={id:pin.id,destinationId:destinationPin.id,nonce:randomUUID(),op,challenge,certificate},body={request,signature:sig(key,'destination-guard-repair-request',request)}
  try{
-   const r=await remoteHttp(url,'destinationGuard',body,['repair-page-ticket','repair-page-recover-exact'].includes(op)?{maxResponseBytes:4096}:{})
+   const r=await remoteHttp(url,'destinationGuard',body,['repair-page-ticket','repair-page-preview-fixed','repair-page-apply-ticket','repair-page-recover-exact'].includes(op)?{maxResponseBytes:4096}:{})
    return signedValid(pin,'destination-guard-repair-response',r)&&r.value.requestHash===digest(body)?r.value:null
  }catch{return null}
 }
@@ -91,6 +91,18 @@ export async function repairDestinationGuardPage(urls,group,destinationPin,key,t
  if(certificate.length!==3)return null
  return repairGuardCall(urls[target],group.replicas[target],destinationPin,key,'repair-page-apply',r.challenge,certificate)
 }
+// V46: explicitly continue one already-witnessed partial page chain.
+// The caller supplies the prior exact manifest hash and original goal tip;
+// never automatically refresh either identity or initiate further pages.
+const fixedGoalShape=g=>exact(g,['manifestHash','anchor'])&&hash(g.manifestHash)&&tipShape(g.anchor)
+export async function continueDestinationGuardPageFixed(urls,group,destinationPin,key,target,goal){
+ if(!quorumGuardPin(group)||!Array.isArray(urls)||urls.length!==4||!Number.isInteger(target)||target<0||target>=4||new Set(urls.filter(Boolean)).size!==urls.filter(Boolean).length||!fixedGoalShape(goal))return null
+ const p=group.replicas[target],r=await repairGuardCall(urls[target],p,destinationPin,key,'repair-page-challenge-fixed',goal)
+ if(r?.status!=='challenged'||r.challenge?.value?.fixedManifest!==goal.manifestHash||!same(r.challenge.value.anchor,goal.anchor))return null
+ const certificate=await collectGuardRepairPage(urls,group,destinationPin,key,target,r.challenge)
+ if(certificate.length!==3)return null
+ return repairGuardCall(urls[target],p,destinationPin,key,'repair-page-apply',r.challenge,certificate)
+}
 export async function recoverDestinationGuardPage(url,group,destinationPin,key,target){
  if(!quorumGuardPin(group)||!Number.isInteger(target)||target<0||target>=4)return null
  return repairGuardCall(url,group.replicas[target],destinationPin,key,'repair-page-recover')
@@ -102,6 +114,28 @@ export function recoveryTicketTarget(group,destinationPin,ticket){
  if(!quorumGuardPin(group)||!admissionPin(destinationPin))return null
  const v=ticket?.value,p=group.replicas.find(x=>x.id===v?.targetId)
  return p&&exact(v,['groupHash','destinationId','targetId','predecessor','successor'])&&v.groupHash===digest(group)&&v.destinationId===destinationPin.id&&hash(v.predecessor)&&hash(v.successor)&&v.predecessor!==v.successor&&signedValid(p,RECOVERY_TICKET,ticket)?p:null
+}
+// V47: obtain the exact target-signed successor before any Witness prepare.
+export async function previewFixedGuardIntent(urls,group,destinationPin,key,target,goal){
+ if(!quorumGuardPin(group)||!Array.isArray(urls)||urls.length!==4||!Number.isInteger(target)||target<0||target>=4||new Set(urls.filter(Boolean)).size!==urls.filter(Boolean).length||!fixedGoalShape(goal))return null
+ const p=group.replicas[target],r=await repairGuardCall(urls[target],p,destinationPin,key,'repair-page-challenge-fixed',goal)
+ if(r?.status!=='challenged'||r.challenge?.value?.fixedManifest!==goal.manifestHash||!same(r.challenge.value.anchor,goal.anchor))return null
+ const votes=await collectGuardRepairPage(urls,group,destinationPin,key,target,r.challenge)
+ if(votes.length!==3)return null
+ const result=await repairGuardCall(urls[target],p,destinationPin,key,'repair-page-preview-fixed',r.challenge,votes)
+ const intent={ticket:result?.ticket,challenge:r.challenge,votes}
+ return result?.status==='ticket'&&fixedIntentTarget(group,destinationPin,intent)?.id===p.id?intent:null
+}
+export function fixedIntentTarget(group,destinationPin,intent){
+ if(!exact(intent,['ticket','challenge','votes']))return null
+ const p=recoveryTicketTarget(group,destinationPin,intent.ticket),c=intent.challenge?.value
+ return p&&c&&c.fixedManifest===intent.ticket.value.predecessor&&verifyGuardPage(group,c.genesis,destinationPin.id,p.id,intent.challenge,intent.votes)?p:null
+}
+export async function applyFixedGuardIntent(url,group,destinationPin,key,intent){
+ const p=fixedIntentTarget(group,destinationPin,intent)
+ if(!p)return null
+ const r=await repairGuardCall(url,p,destinationPin,key,'repair-page-apply-ticket',intent.challenge,{ticket:intent.ticket,votes:intent.votes})
+ return r?.status==='confirmed'&&r.manifestHash===intent.ticket.value.successor?r:null
 }
 export async function requestGuardRecoveryTicket(url,group,destinationPin,key,target){
  if(!quorumGuardPin(group)||!Number.isInteger(target)||target<0||target>=4)return null
@@ -277,7 +311,7 @@ export function openDestinationGuard(path,key,{repairWitness=null}={}){
  // exact three signatures before any mutation, then rechecked in the tx.
  function pageCandidate(q){
    const c=q.challenge?.value
-   if(pageTargetPin(q.challenge)?.id!==pin.id)return null
+   if(pageTargetPin(q.challenge)?.id!==pin.id||fixedPageGoal(c)&&c.fixedManifest!==digest(certificates.proof()))return null
    const scan=pageState()
    if(!scan||digest(scan.state)!==c.stateHash||!same(scan.state.tip,c.prefix)||!same(scan.state.anchor,c.anchor)||!Array.isArray(q.certificate)||q.certificate.length!==3)return null
    const state=scan.state,agreed=verifyPage(q.challenge,q.certificate)
@@ -366,6 +400,43 @@ export function openDestinationGuard(path,key,{repairWitness=null}={}){
      // It is deliberately not available once this mode is configured.
      if(!exact(body,['request','signature'])||!(isPage?repairRequestShape(q):requestShape(q))||q.id!==pin.id||q.destinationId!==destinationPin.id||
        !valid(destinationPin,body.signature,isPage?'destination-guard-repair-request':'destination-guard-request',q))return {status:'invalid'}
+     if(q.op==='repair-page-challenge-fixed'){
+       if(!repairWitness.prepared||q.certificate!==null||!fixedGoalShape(q.challenge))return {status:'invalid'}
+       // No sync or finalize: a pending Witness intent must be resolved
+       // separately by the exact recovery protocol before continuing.
+       const manifest=certificates.proof(),goal=q.challenge
+       if(digest(manifest)!==goal.manifestHash)return {status:'invalid'}
+       const confirmation=await repairWitnessCall(repairWitness.url,repairWitness.pin,pin,key,'confirm',manifest,null,true)
+       if(confirmation?.status!=='current'||confirmation.count!==manifest.value.count||confirmation.root!==manifest.value.root||confirmation.manifestHash!==goal.manifestHash)return {status:'invalid'}
+       const result=tx(()=>{
+         const scan=pageState()
+         if(!scan||!same(manifest,certificates.proof())||!same(scan.state.anchor,goal.anchor)||scan.state.tip.count>=goal.anchor.count)return {status:'refused'}
+         const state=scan.state,c={groupHash:digest(group),genesis,destinationId:destinationPin.id,targetId:pin.id,nonce:randomUUID(),stateHash:digest(state),prefix:state.tip,anchor:state.anchor,fixedManifest:goal.manifestHash}
+         activePageChallenge=signed(key,'destination-guard-page-challenge',c)
+         return {status:'challenged',challenge:activePageChallenge,projectionReads:scan.reads}
+       })
+       return signed(key,'destination-guard-repair-response',{requestHash:digest(body),...result})
+     }
+     if(q.op==='repair-page-preview-fixed'||q.op==='repair-page-apply-ticket'){
+       if(!repairWitness.prepared||!activePageChallenge||!same(activePageChallenge,q.challenge)||!fixedPageGoal(q.challenge.value))return {status:'invalid'}
+       const preview=q.op==='repair-page-preview-fixed'
+       if(!preview&&!exact(q.certificate,['ticket','votes']))return {status:'invalid'}
+       const stored={challenge:q.challenge,certificate:preview?q.certificate:q.certificate.votes}
+       const candidate=pageCandidate(stored),manifest=certificates.proof()
+       if(!candidate)return {status:'invalid'}
+       const predecessor=digest(manifest),successor=digest(candidate.proof.manifest)
+       const ticket=signed(key,RECOVERY_TICKET,{groupHash:digest(group),destinationId:destinationPin.id,targetId:pin.id,predecessor,successor})
+       if(!preview&&!same(ticket,q.certificate.ticket))return {status:'invalid'}
+       const confirmation=await repairWitnessCall(repairWitness.url,repairWitness.pin,pin,key,'confirm',manifest,null,true)
+       if(confirmation?.status!=='current'||confirmation.count!==manifest.value.count||confirmation.root!==manifest.value.root||confirmation.manifestHash!==predecessor)return {status:'invalid'}
+       const reply=result=>signed(key,'destination-guard-repair-response',{requestHash:digest(body),...result})
+       if(preview)return reply({status:'ticket',ticket})
+       activePageChallenge=null
+       if(!await prepareGuardRepairWitness(repairWitness,pin,key,candidate.proof,true))return {status:'invalid'}
+       const result=tx(()=>applyCandidate(stored,candidate.proof))
+       if(result.status!=='repaired'||digest(certificates.proof())!==successor||!await syncGuardRepairWitness(repairWitness,pin,key,certificates))return {status:'invalid'}
+       return reply({status:'confirmed',manifestHash:successor})
+     }
      if(q.op==='repair-page-status'){
        if(!repairWitness.prepared||q.challenge!==null||q.certificate!==null)return {status:'invalid'}
        const manifest=certificates.proof()
@@ -427,6 +498,20 @@ export function openDestinationGuard(path,key,{repairWitness=null}={}){
        const result=tx(()=>applyCandidate(stored,proof))
        if(result.status==='repaired'&&!await syncGuardRepairWitness(repairWitness,pin,key,certificates))return {status:'invalid'}
        return reply(result)
+     }
+     if(q.op==='repair-page-apply'&&q.challenge?.value&&fixedPageGoal(q.challenge.value)){
+       // The fixed challenge is single-use. A lost prepare/commit reply
+       // requires a separate exact recovery, never a new goal or reservation.
+       if(!repairWitness.prepared||!activePageChallenge||!same(activePageChallenge,q.challenge))return {status:'invalid'}
+       activePageChallenge=null
+       const candidate=pageCandidate(q),manifest=certificates.proof()
+       if(!candidate)return {status:'invalid'}
+       const confirmation=await repairWitnessCall(repairWitness.url,repairWitness.pin,pin,key,'confirm',manifest,null,true)
+       if(confirmation?.status!=='current'||confirmation.count!==manifest.value.count||confirmation.root!==manifest.value.root||confirmation.manifestHash!==q.challenge.value.fixedManifest)return {status:'invalid'}
+       if(!await prepareGuardRepairWitness(repairWitness,pin,key,candidate.proof,true))return {status:'invalid'}
+       const result=tx(()=>applyCandidate(q,candidate.proof))
+       if(result.status!=='repaired'||!await syncGuardRepairWitness(repairWitness,pin,key,certificates))return {status:'invalid'}
+       return signed(key,'destination-guard-repair-response',{requestHash:digest(body),...result})
      }
      if(repairWitness.prepared&&q.op==='repair-page-apply'){
        const candidate=pageCandidate(q)

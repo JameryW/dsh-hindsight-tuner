@@ -8,7 +8,7 @@ import {digest} from './trajectory.mjs'
 import {exact,hash,str,need} from './trajectory-remote-wire.mjs'
 import {admissionPin} from './trajectory-group-admission-wire.mjs'
 import {same,tipShape} from './trajectory-guard-prefix-index.mjs'
-import {MANIFEST_KIND,manifestShape,rootOf,recordHash,pendingShape,verifyGuardPage,signed,signedValid,quorumGuardPin} from './trajectory-guard-repair-wire.mjs'
+import {MANIFEST_KIND,manifestShape,rootOf,recordHash,pendingShape,verifyGuardPage,signed,signedValid,quorumGuardPin,fixedPageGoal} from './trajectory-guard-repair-wire.mjs'
 import {remoteHttp} from './trajectory-remote-http.mjs'
 
 const REQUEST='guard-repair-witness-request',RESPONSE='guard-repair-witness-response'
@@ -23,10 +23,10 @@ function recordFor(config,targetId,record){
  if(!agreed||c.stateHash!==digest({tip:c.prefix,pending:record.pending,anchor:c.anchor})||record.pending&&(!agreed.page.length||!same(record.pending,agreed.page[0])))return null
  return {agreed,c}
 }
-function successor(config,target,prior,end,manifest,record){
- const m=manifestFor(config,target,manifest),r=recordFor(config,target,record)
+function successor(config,target,priorProof,end,manifest,record){
+ const prior=priorProof.value,m=manifestFor(config,target,manifest),r=recordFor(config,target,record)
  return m&&r&&m.count===prior.count+1&&same(prior.baseline,m.baseline)&&
-   same(r.c.anchor,prior.anchor)&&r.c.prefix.count>=end.count&&(r.c.prefix.count!==end.count||same(r.c.prefix,end))&&
+   same(r.c.anchor,prior.anchor)&&(!fixedPageGoal(r.c)||r.c.fixedManifest===digest(priorProof))&&r.c.prefix.count>=end.count&&(r.c.prefix.count!==end.count||same(r.c.prefix,end))&&
    (prior.anchor===null||end.count>=prior.anchor.count||same(r.c.prefix,end))&&
    recordHash(prior.root,record)===m.root&&same(r.agreed.tip,m.anchor)?r:null
 }
@@ -66,7 +66,7 @@ export function openGuardRepairWitness(path,key){
    need(hasPending===Boolean(config.prepared),'repair witness prepared schema mismatch')
    if(config.prepared)for(const p of db.prepare('SELECT * FROM repair_witness_pending').all()){
      const row=rows.find(r=>r.target===p.target)
-     need(row&&successor(config,p.target,JSON.parse(row.manifest).value,JSON.parse(row.page_end),JSON.parse(p.manifest),JSON.parse(p.record)),'invalid prepared repair intent')
+     need(row&&successor(config,p.target,JSON.parse(row.manifest),JSON.parse(row.page_end),JSON.parse(p.manifest),JSON.parse(p.record)),'invalid prepared repair intent')
    }
  }catch(e){db.close();throw e}
  const tx=fn=>{db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec('COMMIT');return r}catch(e){db.exec('ROLLBACK');throw e}}
@@ -86,12 +86,12 @@ export function openGuardRepairWitness(path,key){
        let proof=null
        if(pending&&same(q.manifest,priorProof)){
          const candidate={manifest:JSON.parse(pending.manifest),record:JSON.parse(pending.record)}
-         if(successor(config,p.id,prior,end,candidate.manifest,candidate.record))proof=candidate
+         if(successor(config,p.id,priorProof,end,candidate.manifest,candidate.record))proof=candidate
        }
        return {requestHash:digest(body),status:proof?'retrieved':'refused',proof}
      }
      const matches=pending&&same(JSON.parse(pending.manifest),q.manifest)&&same(JSON.parse(pending.record),q.record)
-     const r=successor(config,p.id,prior,end,q.manifest,q.record)
+     const r=successor(config,p.id,priorProof,end,q.manifest,q.record)
      if(q.op==='confirm'){
        if(!pending&&same(q.manifest,priorProof))status='current'
        else if(m.count===prior.count+1&&same(prior.baseline,m.baseline)&&(!config.prepared||pending&&same(JSON.parse(pending.manifest),q.manifest)))status='behind'

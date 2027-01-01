@@ -6,8 +6,9 @@ import {mkdtempSync,rmSync,copyFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {initializeAuthority} from './trajectory-publication-cas.mjs'
-import {initializeDestinationGuard,openDestinationGuard,bindGuardRepairWitness,repairGuardCall,collectGuardRepair,repairDestinationGuard,destinationGuardCall,collectGuardRepairPage,repairDestinationGuardPage,guardRepairStatus,checkGuardRepairReadiness,requestGuardRecoveryTicket,recoverExactGuardTicket} from './trajectory-group-destination-guard.mjs'
+import {initializeDestinationGuard,openDestinationGuard,bindGuardRepairWitness,repairGuardCall,collectGuardRepair,repairDestinationGuard,destinationGuardCall,collectGuardRepairPage,repairDestinationGuardPage,guardRepairStatus,checkGuardRepairReadiness,requestGuardRecoveryTicket,recoverExactGuardTicket,continueDestinationGuardPageFixed,previewFixedGuardIntent,applyFixedGuardIntent} from './trajectory-group-destination-guard.mjs'
 import {initializeGuardRepairWitness,repairWitnessCall,retrieveGuardRepairIntent} from './trajectory-guard-repair-witness.mjs'
+import {signed,MANIFEST_KIND,recordHash} from './trajectory-guard-repair-wire.mjs'
 import {initializeGuardRecoveryJobs} from './trajectory-guard-recovery-jobs.mjs'
 import {initializeGroupDestination} from './trajectory-group-destination.mjs'
 import {initializeGroupReceiver} from './trajectory-group-receiver.mjs'
@@ -53,6 +54,11 @@ export async function effectFixture(opt=true,withDestination=false,withGuard=fal
  const repairArgs=m=>[replicas.get(m).map(w=>w.url),repairPins.get(m).group,repairPins.get(m).destinationPin,destConfig.get(m).privateKey]
  f.repair=(m,i)=>repairDestinationGuard(...repairArgs(m),i)
  f.repairPage=(m,i)=>repairDestinationGuardPage(...repairArgs(m),i)
+ f.continueFixed=(m,i,goal)=>continueDestinationGuardPageFixed(...repairArgs(m),i,goal)
+ f.previewFixed=(m,i,goal)=>previewFixedGuardIntent(...repairArgs(m),i,goal)
+ f.applyFixed=(m,i,intent)=>{const [urls,group,pin,key]=repairArgs(m);return applyFixedGuardIntent(urls[i],group,pin,key,intent)}
+ f.fixedClient=async(m,label='intent')=>{const [urls,group,pin,key]=repairArgs(m);return start('fixed-intent-client',join(dir,'fixed-'+label+'.sqlite'),JSON.stringify({urls,group,pin,key}))}
+
  f.repairPageCollect=(m,i,c)=>collectGuardRepairPage(...repairArgs(m),i,c)
  f.repairCall=(m,i,op,challenge=null,certificate=null)=>{const [urls,group,pin,key]=repairArgs(m);return repairGuardCall(urls[i],group.replicas[i],pin,key,op,challenge,certificate)}
  f.repairCollect=(m,i,c)=>collectGuardRepair(...repairArgs(m),i,c)
@@ -77,6 +83,13 @@ export async function effectFixture(opt=true,withDestination=false,withGuard=fal
  f.destinationRepairReadiness=(m,i)=>destinations.get(m).call('destinationRepairReadiness',i)
  f.repairStatusWrongGroup=(m,i)=>{const [urls,group,pin,key]=repairArgs(m);return guardRepairStatus(urls[i],{...group,id:randomUUID()},pin,key,i)}
  f.repairReadinessDuplicate=(m,i)=>{const [urls,group,pin,key]=repairArgs(m);return checkGuardRepairReadiness([urls[0],urls[0],urls[2],urls[3]],group,pin,key,i)}
+ // Test-only: bypass the target's application checks using the disposable
+ // fixture signing key, so the independent Witness rejection is exercised.
+ f.testSignFixedChallenge=(m,i,value)=>signed(JSON.parse(replicaConfigs.get(m)[i]).privateKey,'destination-guard-page-challenge',value)
+ f.testSignRepairSuccessor=(m,i,challenge,votes,tip)=>{
+   const cfg=JSON.parse(replicaConfigs.get(m)[i]),prior=f.certificateProof(m,i).manifest.value,record={challenge,votes,pending:null}
+   return {record,manifest:signed(cfg.privateKey,MANIFEST_KIND,{...prior,count:prior.count+1,root:recordHash(prior.root,record),anchor:tip})}
+ }
  f.repairWitnessManual=(m,i,op,manifest,record=null,overridePin=null)=>{const cfg=JSON.parse(replicaConfigs.get(m)[i]);return repairWitnessCall(cfg.repairWitness.url,overridePin??cfg.repairWitness.pin,repairPins.get(m).group.replicas[i],cfg.privateKey,op,manifest,record,Boolean(cfg.repairWitness.prepared))}
  f.backupRepairWitness=(m,label)=>{const p=repairWitnessPaths.get(m),db=new DatabaseSync(p);try{db.exec("VACUUM INTO '"+(p+'.'+label).replaceAll("'","''")+"'")}finally{db.close()}}
  f.restartRepairWitness=async(m,label=null)=>{
