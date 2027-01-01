@@ -13,20 +13,20 @@ import {dispatchGroupOnce,runGroupDispatch} from './trajectory-group-dispatcher.
 import {dispatchRemoteOnce,runRemoteDispatch} from './trajectory-remote-dispatcher.mjs'
 const [role,path,key]=process.argv.slice(2)
 if(role==='fixed-intent-client'){
- const {urls,group,pin,key:privateKey}=JSON.parse(key)
+ const {urls,group,pin,key:privateKey,options}=JSON.parse(key)
  const {openFixedGuardIntents}=await import('./trajectory-guard-fixed-intents.mjs')
- const ledger=openFixedGuardIntents(path,group,pin)
+ const ledger=openFixedGuardIntents(path,group,pin,options)
  process.send({ready:true,pid:process.pid})
  process.on('message',async m=>{
    if(m.op==='close'){ledger.close();process.exit(0)}
    try{
-     const value=m.op==='run'?await ledger.run(m.args[0],urls,privateKey):m.op==='enqueue'?ledger.enqueue(m.args[0]):m.op==='audit'?ledger.audit(m.args[0]):m.op==='enrollCampaign'?await ledger.enrollCampaign(urls,privateKey,...m.args):m.op==='runCampaign'?await ledger.runCampaign(m.args[0],urls,privateKey):m.op==='auditCampaign'?ledger.auditCampaign(m.args[0]):null
+     const value=m.op==='run'?await ledger.run(m.args[0],urls,privateKey):m.op==='enqueue'?ledger.enqueue(m.args[0]):m.op==='audit'?ledger.audit(m.args[0]):m.op==='enrollCampaign'?await ledger.enrollCampaign(urls,privateKey,...m.args):m.op==='runCampaign'?await ledger.runCampaign(m.args[0],urls,privateKey):m.op==='auditCampaign'?ledger.auditCampaign(m.args[0]):m.op==='auditLease'?ledger.auditLease(m.args[0]):m.op==='advanceClock'?ledger.advanceClock(m.args[0]):m.op==='enrollCampaignReconcile'?ledger.enrollCampaignReconcile(m.args[0]):m.op==='runCampaignReconcile'?await ledger.runCampaignReconcile(m.args[0],urls,privateKey):m.op==='auditCampaignReconcile'?ledger.auditCampaignReconcile(m.args[0]):m.op==='campaignGoalProof'?ledger.campaignGoalProof(m.args[0]):m.op==='checkCampaignReadiness'?await ledger.checkCampaignReadiness(m.args[0],m.args[1],privateKey):null
      process.send({id:m.id,value})
    }catch(e){process.send({id:m.id,error:e.message})}
  })
 }else if(role==='destination-guard'){
  const cfg=JSON.parse(key),guard=openDestinationGuard(path,cfg.privateKey,{repairWitness:cfg.repairWitness??null})
- let fault=null,last=null
+ let fault=null,last=null,releaseReply=null
  const server=createServer(async(req,res)=>{
    try{
      if(req.method==='GET'&&req.url==='/audit'){res.end(JSON.stringify(guard.audit()));return}
@@ -36,6 +36,7 @@ if(role==='fixed-intent-client'){
      if(f==='drop-before'){req.socket.destroy();return}
      const r=await guard.execute(q)
      if(f==='drop-after'){req.socket.destroy();return}
+     if(f==='pause-reply'){process.send({held:'guard-reply'});await new Promise(ok=>{releaseReply=()=>{const live=!res.destroyed;ok();return live}})}
      if(f==='replay'&&last){res.end(JSON.stringify(last));return}
      if(f==='corrupt'&&r.signature)r.signature='00'.repeat(64)
      last=r;res.end(JSON.stringify(r))
@@ -45,6 +46,7 @@ if(role==='fixed-intent-client'){
  process.on('message',m=>{
    if(m.op==='close'){server.closeAllConnections?.();server.close(()=>{guard.close();process.exit(0)});return}
    if(m.op==='guardFault'){fault=m.args[0];process.send({id:m.id,value:true});return}
+   if(m.op==='releaseGuardReply'){const live=releaseReply?.()??false;releaseReply=null;process.send({id:m.id,value:live});return}
  })
 }else if(role==='guard-repair-witness'){
  const witness=openGuardRepairWitness(path,key)
@@ -80,16 +82,16 @@ if(role==='fixed-intent-client'){
  const server=createServer(async(req,res)=>{
    try{
      if(req.method==='GET'&&req.url==='/audit'){res.end(JSON.stringify(destination.audit()));return}
-     if(req.method!=='POST'||req.url!=='/destinationExecute'){res.writeHead(404).end();return}
+     if(req.method!=='POST'||!['/destinationExecute','/destinationCampaignReadiness'].includes(req.url)){res.writeHead(404).end();return}
      let raw='';for await(const b of req){raw+=b;if(raw.length>65536){res.writeHead(413).end();return}}
      const f=fault;fault=null
      if(f==='drop-before'){req.socket.destroy();return}
      if(f==='hold-before'){process.send({held:'destination-before'});await new Promise(ok=>{release=ok})}
-     const result=await destination.execute(JSON.parse(raw))
+     const result=await (req.url==='/destinationCampaignReadiness'?destination.campaignReadiness(JSON.parse(raw)):destination.execute(JSON.parse(raw)))
      if(f==='drop-after'){req.socket.destroy();return}
      if(f==='hold-after'){process.send({held:'destination-after'});await new Promise(ok=>{release=ok})}
      if(f==='replay'&&last){res.end(JSON.stringify(last));return}
-     if(f==='corrupt'&&result.signature)result.signature='00'.repeat(64)
+     if(f==='corrupt'&&result?.signature)result.signature='00'.repeat(64)
      last=result;res.end(JSON.stringify(result))
    }catch{res.writeHead(400).end()}
  })

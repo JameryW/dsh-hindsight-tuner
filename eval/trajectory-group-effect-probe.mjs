@@ -9,6 +9,7 @@ import {initializeAuthority} from './trajectory-publication-cas.mjs'
 import {initializeDestinationGuard,openDestinationGuard,bindGuardRepairWitness,repairGuardCall,collectGuardRepair,repairDestinationGuard,destinationGuardCall,collectGuardRepairPage,repairDestinationGuardPage,guardRepairStatus,checkGuardRepairReadiness,requestGuardRecoveryTicket,recoverExactGuardTicket,continueDestinationGuardPageFixed,previewFixedGuardIntent,applyFixedGuardIntent} from './trajectory-group-destination-guard.mjs'
 import {initializeGuardRepairWitness,repairWitnessCall,retrieveGuardRepairIntent} from './trajectory-guard-repair-witness.mjs'
 import {signed,MANIFEST_KIND,recordHash} from './trajectory-guard-repair-wire.mjs'
+import {campaignReadinessCall,campaignReadinessRequest,verifiedCampaignReadiness} from './trajectory-campaign-readiness.mjs'
 import {initializeGuardRecoveryJobs} from './trajectory-guard-recovery-jobs.mjs'
 import {initializeGroupDestination} from './trajectory-group-destination.mjs'
 import {initializeGroupReceiver} from './trajectory-group-receiver.mjs'
@@ -58,8 +59,13 @@ export async function effectFixture(opt=true,withDestination=false,withGuard=fal
  f.previewFixed=(m,i,goal)=>previewFixedGuardIntent(...repairArgs(m),i,goal)
  f.applyFixed=(m,i,intent)=>{const [urls,group,pin,key]=repairArgs(m);return applyFixedGuardIntent(urls[i],group,pin,key,intent)}
  f.fixedClientDb=(label,fn)=>{const db=new DatabaseSync(join(dir,'fixed-'+label+'.sqlite'));try{return fn(db)}finally{db.close()}}
- f.fixedClient=async(m,label='intent')=>{const [urls,group,pin,key]=repairArgs(m);return start('fixed-intent-client',join(dir,'fixed-'+label+'.sqlite'),JSON.stringify({urls,group,pin,key}))}
+ f.fixedClient=async(m,label='intent',options)=>{const [urls,group,pin,key]=repairArgs(m);return start('fixed-intent-client',join(dir,'fixed-'+label+'.sqlite'),JSON.stringify({urls,group,pin,key,options}))}
 
+ f.campaignReadinessDirect=(m,proof,url=null)=>{const [,group,pin,key]=repairArgs(m);return campaignReadinessCall(url??destinations.get(m).url,group,pin,key,proof)}
+ f.campaignReadinessVerify=(m,receipt)=>{const [,group,pin]=repairArgs(m);return verifiedCampaignReadiness(group,pin,receipt.request,receipt.response)}
+ f.signCampaignReadinessForTest=(m,value)=>signed(destConfig.get(m).privateKey,'campaign-goal-readiness-response',value)
+ f.testDestinationHead=(m,head)=>{const db=new DatabaseSync(destPaths.get(m));try{db.prepare('UPDATE destination_guard SET head=? WHERE singleton=1').run(head)}finally{db.close()}}
+ f.campaignReadinessRequest=(m,proof,nonce)=>{const [,group,pin,key]=repairArgs(m);return campaignReadinessRequest(group,pin,key,proof,nonce)}
  f.repairPageCollect=(m,i,c)=>collectGuardRepairPage(...repairArgs(m),i,c)
  f.repairCall=(m,i,op,challenge=null,certificate=null)=>{const [urls,group,pin,key]=repairArgs(m);return repairGuardCall(urls[i],group.replicas[i],pin,key,op,challenge,certificate)}
  f.repairCollect=(m,i,c)=>collectGuardRepair(...repairArgs(m),i,c)

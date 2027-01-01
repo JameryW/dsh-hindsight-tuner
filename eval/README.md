@@ -5657,9 +5657,9 @@ uses an ordinal/attempt CAS; stale claims cannot overwrite a newer
 cursor. A crash after remote confirmation but before local settlement
 recovers only the exact retained intent. It may conservatively fail
 if a preview challenge became stale or history superseded an observation.
-There is no automatic scheduling, worker lease, group readiness proof
-or business effect permit. Serialize calls for availability; concurrent
-calls can consume the bounded budget. Coherent rollback of the retained
+V48 itself has no automatic scheduling, worker lease, group readiness proof
+or business effect permit. V49 below adds durable caller leases for
+concurrent campaign calls (not standalone V47 jobs). Coherent rollback of the retained
 caller DB, signer compromise, or independently authorized repair
 outside this ledger remain outside the guarantee.
 
@@ -5671,3 +5671,174 @@ job, competing successor, unchanged manifest with later journal tip,
 binding/budget/empty V47 schema migration, and real independently
 admitted 17-epoch business delivery with no duplicate on repeat.
 All tests exercise deterministic harness protocol, not model training.
+
+### V49: durable fenced campaign-step leases
+
+The same explicit campaign interface now serializes claims across cooperating
+processes that open the **same retained SQLite database**. Additive tables
+retain the clock configuration and high-water mark, each campaign's active
+lease/backoff, and immutable attempt identity (phase, page ordinal, claim,
+owner, expiry) with a terminal outcome. Stop all older V47/V48 clients
+before opening a V49 ledger; a mixed-version client is not fenced by this
+local protocol. Pending V48 preview/page claims remain consumed and their
+exact tickets are retained; old claims have no retroactive attempt record.
+
+`openFixedGuardIntents(path, group, destinationPin)` uses wall time with a
+persisted nondecreasing high-water mark and 30-second leases. Optional
+`{clock:'manual',leaseMs:10000}` is for deterministic fixture testing and
+must be identical on every open of that database. Manual clock only moves
+forward via `advanceClock(ms)`; wall mode cannot be advanced by that API.
+A wall-clock regression can delay expiry until the clock catches up.
+
+- Claim and lease registration share one caller SQLite transaction before
+  RPC. A live lease returns `busy` with `nextAt`; expired attempts are
+  marked expired and do not refund any preview/apply/recovery claim.
+- Unknown or expired attempts retain a bounded 100ms × attempt ordinal
+  backoff (`backoff`, `nextAt`). Successful previews and page confirmations
+  release immediately. An expired last claim becomes `budget-unknown`,
+  never evidence of absence. No autonomous scheduling or renewals.
+- Both preview registration and exact page/goal settlement must hold the
+  same live lease; check owner, phase, ordinal, claim and expiry against
+  the durable attempt. Late results are `stale-lease`, not a cursor update.
+  Job/campaign state and attempt settlement are atomic in SQLite.
+- Standalone `run(id,urls,key)` rejects campaign-linked page jobs as
+  `campaign-owned` (even if independently re-enqueued). The V47 standalone
+  API remains unchanged for unlinked jobs.
+- `auditLease(id)` exposes the persisted clock/next time, live claim and
+  outcomes without issuing remote requests; original campaign audit is
+  unchanged. The V48 maximum 2 preview + 3 apply/recovery claims per page
+  and at most 8 pages still apply.
+
+This is caller-side fencing, not cancellation of an in-flight remote RPC.
+An old worker may still complete the exact signed remote intent after lease
+expiry, or a delayed preview can invalidate a live challenge; an exact
+recovery can observe only the registered successor and signed page-end,
+and an expired worker cannot settle or authorize another local page.
+Availability can be lost conservatively on the final claim or on a stale
+challenge. Independent ledgers, coherent rollback, untrusted/manual clock
+control, mixed-version clients, or other separately authorized protocol
+callers are outside the guarantee. Goal confirmation is historical
+evidence and not current group readiness or an effect permit.
+
+`node test/trajectory-group-guard-campaign-leases.mjs --audit /tmp/leases`
+uses two independent caller subprocesses with the same SQLite ledger,
+controlled delayed signed replies, an independent Witness and hard kills.
+It tests live contention without claim consumption, persisted backoff,
+expired valid preview/status replies, direct page-run bypass, death after
+prepare, final claim and preview expiry, and migration with a retained
+pending V48 ticket. These are protocol fixture results, not model gains.
+
+### V50: read-only reconciliation of an exhausted exact campaign page
+
+An explicit `enrollCampaignReconcile(campaignId)` is eligible only
+when the original campaign is sealed as `budget-unknown`, its exact
+linked active page has consumed all three original apply/recovery
+claims and no original lease is active. Preview-only exhaustion,
+completed/active campaigns or missing/foreign page identities are
+ineligible. The local ledger freezes the exact registered ticket and
+a digest of the original campaign, all linked page records, scheduler
+and claim history. It cannot adopt a new successor or update that
+digest. Additive V49 migration does not alter the original records.
+
+`runCampaignReconcile(id, urls, key)` consumes at most two *separate*
+read-only claims in an additive SQLite table, with the persisted V49
+clock, per-attempt owner/lease, bounded backoff and expiry fencing.
+Only one fresh nonce-bound signed `repair-page-status` is requested on
+the exact pinned target per claim. The request nonce is the durable
+attempt ID. No preview, prepare, recover, apply, finalize or new
+campaign is performed. A pending Witness is not advanced; denial,
+partition, absence, different successor, later ordinary journal tip,
+replay, malformed authentication and expired replies do not prove
+completion.
+
+A successful observation must identify the exact signed successor,
+the exact certificate page-end tip and the original fixed anchor.
+The outcome is `goal-observed` if the signed page-end equals the
+original goal, or `page-observed` if the page remains partial. Otherwise
+after two consumed claims it is `reconcile-unknown`, not proof of
+absence. Even a successful historical observation does NOT change the
+original `budget-unknown` status, cursor, original claims or next-page
+eligibility. The request and signed response are retained only on
+successful settlement; `auditCampaignReconcile(id)` revalidates both
+signatures, request hash, pinned identity, exact receipt nonce and
+the original ledger fingerprint. Terminal run/enrollment also verify
+retained evidence. No private key is persisted by this API.
+
+Read-only reconciliation is historical evidence at that check, not a
+fresh quorum/Destination readiness proof or a current effect permit.
+Caller database rollback, mixed-version writers, signer compromise,
+or a separately authorized remote repair remain outside scope.
+
+`node test/trajectory-group-guard-campaign-reconcile.mjs --audit /tmp/reconcile`
+runs real signed HTTP status observations with independent caller
+processes and SQLite files. It distinguishes lost goal and partial
+page confirmations from unprepared, still-unconfirmed, different,
+superseded-tip or unauthenticated results; covers concurrent expiry,
+final read expiry, hard caller death, preview ineligibility, additive
+migration and corrupted retained evidence/original ledger. Original
+claim records and remote state are compared before and after every
+reconciliation; there is no model capability claim.
+
+### V51: independent, signed fixed-goal readiness observation
+
+V50 `goal-observed` is a historical exact receipt, not readiness.
+`campaignGoalProof(id)` exports the **intact** V50 goal confirmation
+(including the exact target ticket and three signed page votes,
+original campaign and ledger fingerprint, nonce-bound signed status
+request and response). Partial, unknown, altered and unreconciled
+records cannot export a goal proof. The local ledger is rechecked
+before and after a V51 request; no row, original budget, or cursor is
+promoted or re-opened.
+
+`checkCampaignReadiness(id,destinationUrl,key)` issues a fresh,
+authenticated diagnostic request to the independently retained
+Destination, not to the caller's cached head. The Destination
+verifies the fixed target ticket, challenge, votes, and historical
+Guard status (exact successor, anchor and page-end); it then reads
+its actual retained head and group binding before **two rounds** of
+parallel signed read-only status checks from all four distinct
+Guard identities. Each of the eight fresh nonce values is bound to
+the exact Destination request hash, round and replica index.
+
+Success requires all four Guards eligible without pending transition,
+every full tip (count, head, root) equal to the original goal,
+the target's exact manifest and anchor still matching the V50
+receipt, both rounds agreeing on every signed state and Destination
+head/group unchanged and equal to that goal. The independent
+Destination signs the complete response with eight authenticated
+Guard receipts, actual before/after observations, and request hash.
+The caller validates the signature, each Guard signature and nonce,
+and all alignment conditions independently. A successful response
+can be verified offline as historical evidence; a replay against
+a new request is not fresh. A signed refusal is a diagnostic, not
+proof of absence; malformed/missing replies are unconfirmed.
+The bounded explicit request does not schedule attempts or persist
+a new readiness permit. It never changes V50 claims and never
+calls preview, prepare, recover, apply or finalize.
+
+The fixture caller already holds the Destination identity key for
+Guard status requests. V51 separates the Destination process and DB,
+not its signing authority from a malicious privileged caller; such a
+caller could forge the outer before/after attestation but not the
+four independently pinned Guard signatures. A separate independently
+provisioned readiness signer would be needed for that stronger boundary.
+The caller's original ledger fingerprint is a local binding, not a
+separate remotely witnessed log; the Destination independently verifies
+the signed remote evidence rather than claiming to know its local
+claim history. Two sampled rounds and matching endpoints do not
+establish a linearizable snapshot, lease or future permission: changes
+between observations, coherent rollback and signer compromise are
+outside this diagnostic. `ready-at-check` is not accepted by the
+mutation/effect path. A historically valid old proof can remain valid
+offline while the fresh check correctly refuses readiness.
+
+`node test/trajectory-group-guard-campaign-readiness.mjs --audit /tmp/readiness`
+exercises a real 17-epoch admitted delivery fixture with a V50 lost
+status goal confirmation, plus a separate partial-history fixture.
+Tests include independently verified two-round signed evidence,
+re-signed invalid Guard round/identity data, request replay,
+foreign and corrupt proof, peer partition/corruption/replay,
+peer change between rounds, actual Destination rollback and
+mid-probe retained-head change, later exact-target tip, original
+ledger change during a delayed reply, reopen and idempotent repeat
+delivery. No model gain or production availability is claimed.

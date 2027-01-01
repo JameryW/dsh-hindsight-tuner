@@ -10,6 +10,7 @@ import {admissionPin} from './trajectory-group-admission-wire.mjs'
 import {fromGroupBinding} from './trajectory-group-witness-wire.mjs'
 import {MAX_REMOTE_ATTEMPTS} from './trajectory-remote-dispatch-state.mjs'
 import {destinationGenesis,destinationGuardCall,quorumGuardPin,destinationGuardPin,quorumDestinationGuardCall,checkGuardRepairReadiness,requestGuardRecoveryTicket,recoverExactGuardTicket} from './trajectory-group-destination-guard.mjs'
+import {observeCampaignReadiness} from './trajectory-campaign-readiness.mjs'
 import {openGuardRecoveryJobs} from './trajectory-guard-recovery-jobs.mjs'
 import {verifyEffect} from './trajectory-group-effect-wire.mjs'
 export const destinationId=b=>digest({kind:'group-destination-effect',binding:b})
@@ -138,6 +139,15 @@ export function openGroupDestination(path,key,privateKey,{guardUrl=null,onTransi
    if(result.tip.head!==after.head)return {status:'destination-diverged'}
    return {...result,status:'ready'}
  }
+ // V51 independent signed read-only goal diagnostic in the Destination
+ // process. It samples the actual retained head, not a caller-provided head.
+ async function campaignReadiness(body){
+   if(!guarded)return null
+   const group=JSON.parse(guard().pin)
+   if(!quorumGuardPin(group))return null
+   const readHead=()=>tx(()=>{const g=guard();return {head:g.head,groupHash:digest(JSON.parse(g.pin))}})
+   return observeCampaignReadiness(guardUrl,group,pin,privateKey,body,readHead)
+ }
  // Only this trusted local operator can turn freshly authenticated evidence
  // into a durable outcome. No external HTTP endpoint accepts settlement.
  async function enqueueRepairJob(target){
@@ -176,5 +186,5 @@ export function openGroupDestination(path,key,privateKey,{guardUrl=null,onTransi
    return jobs.finishReconcile(id,owner,c.lease.id,evidence)
  }
  function audit(){return tx(()=>({member:state().member,epoch:state().epoch,applications:db.prepare('SELECT count(*) AS n FROM mutations').get().n,distinctEffects:db.prepare('SELECT count(DISTINCT effect_id) AS n FROM mutations').get().n,...(guarded?{guardHead:guard().head}:{}),seals:db.prepare("SELECT count(*) AS n FROM outcomes WHERE json_extract(outcome,'$.status')='sealed'").get().n}))}
- return {execute,audit,repairReadiness,enqueueRepairJob,runRepairJobOnce,reconcileRepairJobOnce,recoveryReconcileAudit:id=>jobs?.reconcileAudit(id)??null,recoveryJobAudit:id=>jobs?.audit(id)??null,advanceRecoveryClock:ms=>jobs?.advance(ms)??null,close:()=>{jobs?.close();db.close()}}
+ return {execute,audit,repairReadiness,campaignReadiness,enqueueRepairJob,runRepairJobOnce,reconcileRepairJobOnce,recoveryReconcileAudit:id=>jobs?.reconcileAudit(id)??null,recoveryJobAudit:id=>jobs?.audit(id)??null,advanceRecoveryClock:ms=>jobs?.advance(ms)??null,close:()=>{jobs?.close();db.close()}}
 }

@@ -152,20 +152,31 @@ export async function recoverExactGuardTicket(url,group,destinationPin,key,ticke
 // evidence of a ready replica, and local eligibility is not group alignment.
 // The result is diagnostic only: never substitute it for a live effect vote.
 const STATUS_DOMAIN='destination-guard-repair-status-response'
-export async function guardRepairStatus(url,group,destinationPin,key,target){
- if(!quorumGuardPin(group)||!admissionPin(destinationPin)||!Number.isInteger(target)||target<0||target>=4)return null
- const pin=group.replicas[target],request={id:pin.id,destinationId:destinationPin.id,nonce:randomUUID(),op:'repair-page-status',challenge:null,certificate:null}
+// V50 retains the authenticated request and response for historical audit.
+// The caller binds the nonce to its durable read-only attempt identity.
+export function verifiedGuardRepairStatusReceipt(group,destinationPin,target,receipt,nonce){
+ if(!quorumGuardPin(group)||!admissionPin(destinationPin)||!Number.isInteger(target)||target<0||target>=4||!str(nonce)||!exact(receipt,['request','response']))return null
+ const p=group.replicas[target],body=receipt.request,r=receipt.response,v=r?.value,q=body?.request
+ if(!exact(body,['request','signature'])||!repairRequestShape(q)||q.id!==p.id||q.destinationId!==destinationPin.id||q.nonce!==nonce||q.op!=='repair-page-status'||q.challenge!==null||q.certificate!==null||!valid(destinationPin,body.signature,'destination-guard-repair-request',q))return null
+ if(!exact(v,['requestHash','groupHash','targetId','destinationId','status','tip','anchor','pending','manifestHash'])||
+   v.requestHash!==digest(body)||v.groupHash!==digest(group)||v.targetId!==p.id||v.destinationId!==destinationPin.id||!signedValid(p,STATUS_DOMAIN,r))return null
+ if(v.status==='unconfirmed')return v.tip===null&&v.anchor===null&&v.pending===null&&v.manifestHash===null?v:null
+ if(!tipShape(v.tip)||!(v.anchor===null||tipShape(v.anchor))||typeof v.pending!=='boolean'||!hash(v.manifestHash))return null
+ if(v.anchor&&v.tip.count===v.anchor.count&&!same(v.tip,v.anchor))return null
+ const expected=v.anchor&&v.tip.count<v.anchor.count?'partial':v.pending?'pending':'eligible'
+ return v.status===expected?v:null
+}
+export async function guardRepairStatusReceipt(url,group,destinationPin,key,target,nonce=randomUUID()){
+ if(!quorumGuardPin(group)||!admissionPin(destinationPin)||!Number.isInteger(target)||target<0||target>=4||!str(nonce))return null
+ const pin=group.replicas[target],request={id:pin.id,destinationId:destinationPin.id,nonce,op:'repair-page-status',challenge:null,certificate:null}
  const body={request,signature:sig(key,'destination-guard-repair-request',request)}
  try{
-   const r=await remoteHttp(url,'destinationGuard',body,{maxResponseBytes:4096}),v=r?.value
-   if(!exact(v,['requestHash','groupHash','targetId','destinationId','status','tip','anchor','pending','manifestHash'])||
-     v.requestHash!==digest(body)||v.groupHash!==digest(group)||v.targetId!==pin.id||v.destinationId!==destinationPin.id||!signedValid(pin,STATUS_DOMAIN,r))return null
-   if(v.status==='unconfirmed')return v.tip===null&&v.anchor===null&&v.pending===null&&v.manifestHash===null?v:null
-   if(!tipShape(v.tip)||!(v.anchor===null||tipShape(v.anchor))||typeof v.pending!=='boolean'||!hash(v.manifestHash))return null
-   if(v.anchor&&v.tip.count===v.anchor.count&&!same(v.tip,v.anchor))return null
-   const expected=v.anchor&&v.tip.count<v.anchor.count?'partial':v.pending?'pending':'eligible'
-   return v.status===expected?v:null
+   const receipt={request:body,response:await remoteHttp(url,'destinationGuard',body,{maxResponseBytes:4096})}
+   return verifiedGuardRepairStatusReceipt(group,destinationPin,target,receipt,nonce)?receipt:null
  }catch{return null}
+}
+export async function guardRepairStatus(url,group,destinationPin,key,target){
+ return (await guardRepairStatusReceipt(url,group,destinationPin,key,target))?.response.value??null
 }
 export async function checkGuardRepairReadiness(urls,group,destinationPin,key,target,expectedManifest=null){
  if(!quorumGuardPin(group)||!Array.isArray(urls)||urls.length!==4||new Set(urls.filter(Boolean)).size!==urls.filter(Boolean).length||!Number.isInteger(target)||target<0||target>=4||expectedManifest!==null&&!hash(expectedManifest))return {status:'invalid'}
