@@ -5613,3 +5613,61 @@ lost reply, parallel-authorized different successor, superseded
 successor, foreign/tampered identity, and independent real scripted
 delivery across 17 epochs. It measures protocol behavior, not model
 inference or training improvement.
+
+### V48: bounded durable fixed-goal multi-page campaign
+
+The V47 caller ledger now supports an explicitly enrolled campaign:
+`enrollCampaign(urls, key, target, {manifestHash, anchor}, pageLimit)`
+on the same `openFixedGuardIntents` instance. Enrollment checks fresh
+authenticated partial status for the selected target and exact original
+anchor and starting manifest. It retains the starting prefix and
+manifest, immutable anchor and page limit (1–8, sufficient for the
+observed remaining rows at 32 rows/page). A duplicate enrollment is
+idempotent, not a new authorization. Different budgets for the same
+start and overlapping active campaigns on one target are refused.
+V47 databases reopen with additive tables; no old job is reset.
+
+An explicit `runCampaign(id, urls, key)` invocation performs **one**
+bounded step:
+- If no active page, consume one of at most two durable preview claims
+  for that page before network I/O. Get a V47 fixed preview for the exact
+  expected manifest and original anchor. Verify target identity, signed
+  predecessor, prefix and anchor; register the exact ticket, challenge,
+  votes and campaign page link atomically, with no remote mutation.
+- If a page is registered, consume a V47 apply/recovery claim; only
+  the first may initially apply, at most two further exact recoveries.
+  The existing V47 ledger's unique target/predecessor rule is retained;
+  an independently enrolled V47 job is never adopted by the campaign.
+- Advance the durable page cursor only after fresh authenticated status
+  identifies the exact successor **and exact signed page-end tip**.
+  Page terminal and campaign cursor are committed in the same caller
+  SQLite transaction. Prefix, predecessor and original anchor are
+  rechecked on settlement. Another repair or later ordinary journal
+  tip with an unchanged repair manifest is not equivalent.
+- Stop at the explicitly selected goal (`goal-confirmed`) or
+  `budget-unknown`. A failed/exhausted preview, uncertain page, newer
+  peer tip, partition, or foreign competing intent cannot authorize a
+  new goal. Completed/unknown campaigns do not restart; their page
+  identities and claim counts remain auditable.
+
+A retained campaign has at most 8 pages, 16 preview claims and 24
+apply/recovery claims; each invocation is explicit, and consuming a
+claim before a client crash never refunds it. Preview registration
+uses an ordinal/attempt CAS; stale claims cannot overwrite a newer
+cursor. A crash after remote confirmation but before local settlement
+recovers only the exact retained intent. It may conservatively fail
+if a preview challenge became stale or history superseded an observation.
+There is no automatic scheduling, worker lease, group readiness proof
+or business effect permit. Serialize calls for availability; concurrent
+calls can consume the bounded budget. Coherent rollback of the retained
+caller DB, signer compromise, or independently authorized repair
+outside this ledger remain outside the guarantee.
+
+`node test/trajectory-group-guard-fixed-campaign.mjs --audit /tmp/campaign`
+covers two-page continuity with caller restart, preview death, paired
+before/after Witness prepare deaths, remote confirmation before local
+settlement death, newer goal between pages, preexisting independent
+job, competing successor, unchanged manifest with later journal tip,
+binding/budget/empty V47 schema migration, and real independently
+admitted 17-epoch business delivery with no duplicate on repeat.
+All tests exercise deterministic harness protocol, not model training.

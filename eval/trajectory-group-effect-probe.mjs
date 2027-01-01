@@ -57,6 +57,7 @@ export async function effectFixture(opt=true,withDestination=false,withGuard=fal
  f.continueFixed=(m,i,goal)=>continueDestinationGuardPageFixed(...repairArgs(m),i,goal)
  f.previewFixed=(m,i,goal)=>previewFixedGuardIntent(...repairArgs(m),i,goal)
  f.applyFixed=(m,i,intent)=>{const [urls,group,pin,key]=repairArgs(m);return applyFixedGuardIntent(urls[i],group,pin,key,intent)}
+ f.fixedClientDb=(label,fn)=>{const db=new DatabaseSync(join(dir,'fixed-'+label+'.sqlite'));try{return fn(db)}finally{db.close()}}
  f.fixedClient=async(m,label='intent')=>{const [urls,group,pin,key]=repairArgs(m);return start('fixed-intent-client',join(dir,'fixed-'+label+'.sqlite'),JSON.stringify({urls,group,pin,key}))}
 
  f.repairPageCollect=(m,i,c)=>collectGuardRepairPage(...repairArgs(m),i,c)
