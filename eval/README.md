@@ -5842,3 +5842,45 @@ peer change between rounds, actual Destination rollback and
 mid-probe retained-head change, later exact-target tip, original
 ledger change during a delayed reply, reopen and idempotent repeat
 delivery. No model gain or production availability is claimed.
+
+### V52: separately pinned readiness signer
+
+V51 used the Destination request key for both Guard requests and outer
+readiness attestations. V52 separates these roles: a distinct Ed25519
+identity signs the outer attestation only. Its pin cannot match the ID
+or public key of the Destination, any of the four Guards, or (at
+Destination enrollment) the retained admission Witness.
+
+For a new Destination, pass readinessPin to initializeGroupDestination.
+For an existing stopped Destination, explicitly invoke
+enrollDestinationReadiness(path,group,destinationPin,readinessPin).
+After initializing a fixed-intent ledger, explicitly invoke
+enrollFixedReadinessPin(path,group,destinationPin,readinessPin).
+Both enrollment calls bind the trusted pin to the existing group and
+Destination, persist public data atomically, permit identical
+re-enrollment and reject substitution. No RPC, ordinary open or
+response automatically discovers or enrolls a trust root.
+Open the Destination with readinessPin and readinessKey (private key
+in the trusted process only); open the fixed client with readinessPin
+and its normal clock configuration. Missing configuration disables
+readiness but does not change existing business/repair operations.
+Configured mismatch refuses open; retained-pin loss or corruption
+fails closed at observation. No private readiness key is stored in SQLite.
+
+V2 request/response signature domains bind the pinned signer to the
+exact request. V51 signatures are not accepted as V52; no fallback.
+The caller uses the old request key for authenticated Guard queries,
+while its verifier accepts only the independently provisioned public
+readiness key. The regression fixture obtains eight genuine Guard
+status receipts for a fresh forged request while Destination is rolled
+back, and signs a lying head attestation with the request key. V52
+rejects; a test-only signing oracle confirms that the payload otherwise
+satisfies the Guard and shape checks. Historical V50 claims and
+business mutations remain unchanged.
+
+This is a key-separation boundary, not protection from OS-level access
+to the Destination worker, its signing key or trusted provisioning.
+The disposable fixture orchestrator holds test keys; caller workers
+receive only the public pin and existing request key. Coherent
+rollback, key compromise, trusted configuration replacement, rotation,
+linearizable snapshots and future effect permits remain outside scope.

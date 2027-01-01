@@ -8,7 +8,7 @@ import {quorumGuardPin,GUARD_REPAIR_PAGE_ROWS} from './trajectory-guard-repair-w
 import {admissionPin} from './trajectory-group-admission-wire.mjs'
 import {fixedIntentTarget,applyFixedGuardIntent,recoverExactGuardTicket,guardRepairStatus,previewFixedGuardIntent,guardRepairStatusReceipt,verifiedGuardRepairStatusReceipt} from './trajectory-group-destination-guard.mjs'
 
-import {campaignReadinessCall} from './trajectory-campaign-readiness.mjs'
+import {campaignReadinessCall,installReadinessPin,retainedReadinessPin} from './trajectory-campaign-readiness.mjs'
 import {tipShape} from './trajectory-guard-prefix-index.mjs'
 export const MAX_FIXED_CAMPAIGN_PAGES=8
 const MAX_PREVIEW_CLAIMS=2
@@ -16,7 +16,18 @@ const same=(a,b)=>digest(a)===digest(b)
 const validUrls=urls=>Array.isArray(urls)&&urls.length===4&&new Set(urls.filter(Boolean)).size===urls.filter(Boolean).length
 const goalShape=g=>exact(g,['manifestHash','anchor'])&&hash(g.manifestHash)&&tipShape(g.anchor)
 const retryDelay=attempt=>100*attempt
-export function openFixedGuardIntents(path,group,pin,{clock='wall',leaseMs=30000}={}){
+// Explicit offline trust provisioning, never part of open or a repair RPC.
+export function enrollFixedReadinessPin(path,group,pin,signer){
+ const db=new DatabaseSync(path)
+ try{
+   db.exec('PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL; BEGIN IMMEDIATE')
+   try{
+     need(db.prepare('SELECT binding FROM fixed_binding WHERE singleton=1').get()?.binding===digest({group,pin}),'fixed readiness binding mismatch')
+     installReadinessPin(db,group,pin,signer);db.exec('COMMIT')
+   }catch(e){db.exec('ROLLBACK');throw e}
+ }finally{db.close()}
+}
+export function openFixedGuardIntents(path,group,pin,{clock='wall',leaseMs=30000,readinessPin=null}={}){
  need(['wall','manual'].includes(clock)&&Number.isInteger(leaseMs)&&leaseMs>=100&&leaseMs<=60000,'invalid fixed campaign clock')
  const owner=randomUUID()
  need(quorumGuardPin(group)&&admissionPin(pin),'invalid fixed intent binding')
@@ -39,6 +50,7 @@ export function openFixedGuardIntents(path,group,pin,{clock='wall',leaseMs=30000
      need(cfg.mode===clock&&cfg.lease_ms===leaseMs,'fixed campaign clock mismatch')
      db.prepare('INSERT OR IGNORE INTO fixed_binding VALUES(1,?)').run(digest({group,pin}))
      need(db.prepare('SELECT binding FROM fixed_binding WHERE singleton=1').get()?.binding===digest({group,pin}),'fixed intent binding mismatch')
+     if(readinessPin!==null)need(retainedReadinessPin(db,group,pin,readinessPin),'fixed readiness pin mismatch')
    })
  }catch(e){db.close();throw e}
  const campaign=id=>db.prepare('SELECT * FROM fixed_campaign WHERE id=?').get(id)
@@ -352,11 +364,12 @@ export function openFixedGuardIntents(path,group,pin,{clock='wall',leaseMs=30000
  async function checkCampaignReadiness(id,url,key){
    const proof=campaignGoalProof(id)
    if(!proof)return {status:'ineligible'}
-   const r=await campaignReadinessCall(url,group,pin,key,proof)
+   if(!retainedReadinessPin(db,group,pin,readinessPin))return {status:'readiness-disabled'}
+   const r=await campaignReadinessCall(url,group,pin,readinessPin,key,proof)
    // Recheck original immutable binding and the same verified historical
    // receipt after the remote diagnostic, without promoting any local row.
    const after=campaignGoalProof(id)
-   return after&&same(proof,after)?r:{status:'ineligible'}
+   return after&&same(proof,after)&&retainedReadinessPin(db,group,pin,readinessPin)?r:{status:'ineligible'}
  }
  return {enqueue,run,audit,enrollCampaign,runCampaign,auditCampaign,auditLease,advanceClock,enrollCampaignReconcile,runCampaignReconcile,auditCampaignReconcile,campaignGoalProof,checkCampaignReadiness,close:()=>db.close()}
 }

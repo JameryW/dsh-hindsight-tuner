@@ -10,7 +10,7 @@ import {admissionPin} from './trajectory-group-admission-wire.mjs'
 import {fromGroupBinding} from './trajectory-group-witness-wire.mjs'
 import {MAX_REMOTE_ATTEMPTS} from './trajectory-remote-dispatch-state.mjs'
 import {destinationGenesis,destinationGuardCall,quorumGuardPin,destinationGuardPin,quorumDestinationGuardCall,checkGuardRepairReadiness,requestGuardRecoveryTicket,recoverExactGuardTicket} from './trajectory-group-destination-guard.mjs'
-import {observeCampaignReadiness} from './trajectory-campaign-readiness.mjs'
+import {observeCampaignReadiness,installReadinessPin,retainedReadinessPin,readinessIdentity,readinessKeyMatches} from './trajectory-campaign-readiness.mjs'
 import {openGuardRecoveryJobs} from './trajectory-guard-recovery-jobs.mjs'
 import {verifyEffect} from './trajectory-group-effect-wire.mjs'
 export const destinationId=b=>digest({kind:'group-destination-effect',binding:b})
@@ -37,9 +37,10 @@ export function validDestinationApplied(pin,key,witnessPin,response,b){
    return o.status==='applied'&&o.effectId===destinationId(binding(b))&&digest(o.delivery)===digest(b)&&digest(destinationOperation(key,witnessPin,o.original))===digest(binding(b))&&o.original.operation==='dispatch'&&digest(o.original.message.body.delivery)===digest(b)
  }catch{return false}
 }
-export function initializeGroupDestination(path,{namespace,member,key,witnessPin,destinationPin,guardPin=null}){
+export function initializeGroupDestination(path,{namespace,member,key,witnessPin,destinationPin,guardPin=null,readinessPin=null}){
  need(str(namespace)&&identity(member)&&admissionPin(witnessPin)&&admissionPin(destinationPin),'invalid destination configuration')
  need(guardPin===null||destinationGuardPin(guardPin),'invalid destination guard pin')
+ need(readinessPin===null||readinessIdentity(guardPin,destinationPin,readinessPin,witnessPin),'invalid readiness identity')
  const db=new DatabaseSync(path)
  try{
    db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
@@ -48,15 +49,29 @@ export function initializeGroupDestination(path,{namespace,member,key,witnessPin
    CREATE TABLE mutations(sequence INTEGER PRIMARY KEY AUTOINCREMENT,effect_id TEXT NOT NULL,result_hash TEXT NOT NULL);`)
    if(guardPin){db.exec('CREATE TABLE destination_guard(singleton INTEGER PRIMARY KEY CHECK(singleton=1),pin TEXT NOT NULL,head TEXT NOT NULL)');db.prepare('INSERT INTO destination_guard VALUES(1,?,?)').run(JSON.stringify(guardPin),destinationGenesis(namespace,member,destinationPin,guardPin))}
    db.prepare('INSERT INTO destination_state VALUES(1,?,?,?,?,?,0,NULL,0)').run(namespace,member,keyHash(key),JSON.stringify(witnessPin),JSON.stringify(destinationPin))
+   if(readinessPin)installReadinessPin(db,guardPin,destinationPin,readinessPin,witnessPin)
  }finally{db.close()}
 }
-export function openGroupDestination(path,key,privateKey,{guardUrl=null,onTransition=()=>{},recoveryJobPath=null,onRecoveryJob=()=>{}}={}){
+// Explicit offline migration, exact retained group and Destination binding.
+export function enrollDestinationReadiness(path,group,pin,signer){
+ const db=new DatabaseSync(path)
+ try{
+   db.exec('PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL; BEGIN IMMEDIATE')
+   try{
+     const s=db.prepare('SELECT * FROM destination_state').get(),g=db.prepare('SELECT pin FROM destination_guard').get()
+     need(digest(JSON.parse(s.destination_pin))===digest(pin)&&digest(JSON.parse(g.pin))===digest(group),'destination readiness binding mismatch')
+     installReadinessPin(db,group,pin,signer,JSON.parse(s.witness_pin));db.exec('COMMIT')
+   }catch(e){db.exec('ROLLBACK');throw e}
+ }finally{db.close()}
+}
+export function openGroupDestination(path,key,privateKey,{guardUrl=null,onTransition=()=>{},recoveryJobPath=null,onRecoveryJob=()=>{},readinessPin=null,readinessKey=null}={}){
  const db=new DatabaseSync(path);db.exec('PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;')
  const state=()=>db.prepare('SELECT * FROM destination_state').get()
  let witnessPin,pin
  try{const s=state();need(s?.key_hash===keyHash(key),'destination key mismatch');witnessPin=JSON.parse(s.witness_pin);pin=JSON.parse(s.destination_pin);need(createPublicKey(privateKey).export({type:'spki',format:'pem'})===pin.publicKey,'destination signing key mismatch')}catch(e){db.close();throw e}
  const guarded=!!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='destination_guard'").get()
  const guard=()=>db.prepare('SELECT * FROM destination_guard').get()
+ try{if(readinessPin!==null||readinessKey!==null){need(guarded&&readinessKeyMatches(readinessPin,readinessKey)&&readinessIdentity(JSON.parse(guard().pin),pin,readinessPin,witnessPin)&&retainedReadinessPin(db,JSON.parse(guard().pin),pin,readinessPin),'destination readiness configuration mismatch')}}catch(e){db.close();throw e}
  let jobs=null
  if(recoveryJobPath!==null){
    try{need(guarded&&quorumGuardPin(JSON.parse(guard().pin)),'recovery jobs require quorum guard');jobs=openGuardRecoveryJobs(recoveryJobPath,JSON.parse(guard().pin),pin)}catch(e){db.close();throw e}
@@ -142,11 +157,11 @@ export function openGroupDestination(path,key,privateKey,{guardUrl=null,onTransi
  // V51 independent signed read-only goal diagnostic in the Destination
  // process. It samples the actual retained head, not a caller-provided head.
  async function campaignReadiness(body){
-   if(!guarded)return null
+   if(!guarded||!readinessPin||!readinessKey)return null
    const group=JSON.parse(guard().pin)
-   if(!quorumGuardPin(group))return null
-   const readHead=()=>tx(()=>{const g=guard();return {head:g.head,groupHash:digest(JSON.parse(g.pin))}})
-   return observeCampaignReadiness(guardUrl,group,pin,privateKey,body,readHead)
+   if(!retainedReadinessPin(db,group,pin,readinessPin))return null
+   const readHead=()=>tx(()=>{const g=guard(),current=JSON.parse(g.pin);return retainedReadinessPin(db,current,pin,readinessPin)?{head:g.head,groupHash:digest(current)}:null})
+   return observeCampaignReadiness(guardUrl,group,pin,readinessPin,privateKey,readinessKey,body,readHead)
  }
  // Only this trusted local operator can turn freshly authenticated evidence
  // into a durable outcome. No external HTTP endpoint accepts settlement.
