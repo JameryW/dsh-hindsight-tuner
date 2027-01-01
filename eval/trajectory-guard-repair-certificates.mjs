@@ -7,7 +7,7 @@ import {digest} from './trajectory.mjs'
 import {exact,need} from './trajectory-remote-wire.mjs'
 import {same,tipShape,nextTip} from './trajectory-guard-prefix-index.mjs'
 
-import {MANIFEST_KIND as kind,rootOf,recordHash,pendingShape,manifestShape} from './trajectory-guard-repair-wire.mjs'
+import {MANIFEST_KIND as kind,rootOf,recordHash,pendingShape,manifestShape,fixedPageGoal} from './trajectory-guard-repair-wire.mjs'
 const checkpoint=(prefix,anchor)=>({prefix,anchor})
 const tableExists=(db,name)=>Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name))
 export function openGuardRepairCertificates(db,{index,group,pin,genesis,destinationPin,signManifest,verifyManifest,verifyPage}){
@@ -42,7 +42,8 @@ export function openGuardRepairCertificates(db,{index,group,pin,genesis,destinat
      c&&tipShape(c.prefix)&&c.prefix.count>=previous.count&&indexed(c.prefix)&&same(c.anchor,anchor)&&
      (!anchor||previous.count>=anchor.count||same(c.prefix,previous))&&
      (!r.pending||r.pending.prior===c.prefix.head)&&
-     c.stateHash===digest({tip:c.prefix,pending:r.pending,anchor}), 'guard repair certificate sequence mismatch')
+     c.stateHash===digest({tip:c.prefix,pending:r.pending,anchor})&&
+     (!fixedPageGoal(c)||c.fixedManifest===digest(signManifest(kind,{...binding,baseline:m.baseline,count,root,anchor}))), 'guard repair certificate sequence mismatch')
    const agreed=verifyPage(r.challenge,r.votes)
    need(agreed&&indexed(agreed.pageEnd)&&anchored(agreed.tip,tip)&&
      (!r.pending||agreed.page.length&&same(r.pending,agreed.page[0])), 'invalid guard repair page certificate')
@@ -59,7 +60,7 @@ export function openGuardRepairCertificates(db,{index,group,pin,genesis,destinat
    // Call only within the same transaction as page journal/index/anchor
    // updates. SQL is authoritative: an aborted tx leaves no in-memory tail.
    const m=manifest()
-   need(same(m.anchor,challenge.value.anchor)&&Number.isSafeInteger(m.count+1),'guard repair certificate append mismatch')
+   need(same(m.anchor,challenge.value.anchor)&&Number.isSafeInteger(m.count+1)&&(!fixedPageGoal(challenge.value)||challenge.value.fixedManifest===digest(readManifest())),'guard repair certificate append mismatch')
    const record={challenge,votes,pending},count=m.count+1,root=recordHash(m.root,record)
    return {record,manifest:signManifest(kind,{...m,count,root,anchor:agreed.tip})}
  }

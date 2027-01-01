@@ -12,7 +12,19 @@ import {dispatchFenceOnce,runFenceDispatch} from './trajectory-group-fence-dispa
 import {dispatchGroupOnce,runGroupDispatch} from './trajectory-group-dispatcher.mjs'
 import {dispatchRemoteOnce,runRemoteDispatch} from './trajectory-remote-dispatcher.mjs'
 const [role,path,key]=process.argv.slice(2)
-if(role==='destination-guard'){
+if(role==='fixed-intent-client'){
+ const {urls,group,pin,key:privateKey}=JSON.parse(key)
+ const {openFixedGuardIntents}=await import('./trajectory-guard-fixed-intents.mjs')
+ const ledger=openFixedGuardIntents(path,group,pin)
+ process.send({ready:true,pid:process.pid})
+ process.on('message',async m=>{
+   if(m.op==='close'){ledger.close();process.exit(0)}
+   try{
+     const value=m.op==='run'?await ledger.run(m.args[0],urls,privateKey):m.op==='enqueue'?ledger.enqueue(m.args[0]):m.op==='audit'?ledger.audit(m.args[0]):null
+     process.send({id:m.id,value})
+   }catch(e){process.send({id:m.id,error:e.message})}
+ })
+}else if(role==='destination-guard'){
  const cfg=JSON.parse(key),guard=openDestinationGuard(path,cfg.privateKey,{repairWitness:cfg.repairWitness??null})
  let fault=null,last=null
  const server=createServer(async(req,res)=>{

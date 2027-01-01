@@ -5509,3 +5509,107 @@ the first two recovery requests before execution and the last response
 after confirmation, reopens the Destination, and explicitly reconciles
 before activation. These tests exercise harness behavior, not model
 training/inference gains.
+
+### V46: explicitly fixed-goal continuation of a witnessed partial repair
+
+V37/V45 generic pagination intentionally permits a later larger
+three-peer tip as long as it contains the durable earlier anchor. That
+is appropriate for an operator who wants to track the latest tip, but
+not when a particular repair goal must remain fixed.
+
+For a prepared-mode Guard whose already-witnessed repair is partial,
+an explicit local operator can call
+`continueDestinationGuardPageFixed(urls, group, destinationPin, key, target, {manifestHash, anchor})`
+once per page. Obtain both values from a fresh authenticated V43 partial
+status observation. Retain the original anchor (count, head, rolling
+root) for the full operator-directed continuation. After each confirmed
+partial page, use its newly confirmed manifest hash, **only if the anchor
+still exactly matches**; never refresh the goal to a different anchor.
+This is not a durable whole-campaign scheduler. It does not initialize a
+repair or issue multiple pages automatically.
+
+The separately signed fixed-challenge request names the current exact
+manifest and original anchor. The target checks the local partial
+prefix and a fresh Witness **confirm**, never sync/finalize, before
+issuing a single-use signed challenge containing `fixedManifest`. The
+three other pinned Guard votes must certify the exact original full
+tip, not a newer tip that merely contains the old anchor. The
+page verifier, target certificate append/reopen validation and
+independent Witness successor check enforce the fixed predecessor and
+anchor. The existing bounded 32-row payload and prepared-intent protocol
+remain in use. The Witness receives the original signed challenge, not
+a caller assertion about the goal. Legacy records keep their wire shape
+and remain valid; no schema migration. Old manifest/target or completed
+goal refuses. A restarted process cannot reuse a live challenge. If
+the exact intent has been prepared but its ACK was lost, explicitly
+use V42/V44 exact recovery, never issue a new page from unconfirmed
+state; V45 read-only reconciliation still requires Destination readiness.
+Generic repair remains a distinct operator action and can explicitly
+advance a goal; incompatible writers and coherent trust-domain rollback
+remain outside scope. If peers have advanced beyond the fixed goal,
+fixed continuation conservatively blocks rather than following them.
+A completed page is not a business effect permit or a future read lease.
+
+`node test/trajectory-group-guard-repair-fixed.mjs --audit /tmp/fixed-pages`
+covers a three-page chain, exact manifest/goal and process restart,
+matched generic tip extension, independent Witness rejection of genuine
+signed extended votes and wrong predecessor, prepared ACK loss,
+unconfirmed local successor, rollback, and 17 actual separately admitted
+business epochs with more than one page of Guard history. The test
+asserts reads remain blocked when a partial target and another member
+are unavailable to the 3-of-4 quorum, and recovery restores an independently verified read without another
+business effect. The synthetic long-chain cases exercise the repair
+protocol, not model training or real production throughput.
+
+### V47: durable exact fixed-page intent before initial application
+
+V46 provides a single fixed continuation but an operator who loses its
+response may not know the exact successor to recover. V47 separates
+preview from application. `previewFixedGuardIntent(urls, group,
+destinationPin, key, target, goal)` obtains the live fixed challenge,
+all three original votes, and a target-signed V44-compatible ticket
+naming the predecessor and deterministic successor manifest. The
+preview confirms the current Witness checkpoint without preparing it,
+updating the Guard journal, or issuing a business permit. It is not a
+reservation; a later challenge or concurrent repair may supersede it.
+
+An operator opens a separate retained SQLite database with
+`openFixedGuardIntents(path, group, destinationPin)`, calls
+`enqueue(intent)`, then explicitly calls `run(id, urls, key)`. The
+database pins the group and destination; one immutable intent per
+target/predecessor, with duplicate enrollment idempotent and distinct
+intent rejected. The caller must retain the database. The initial
+claim is persisted before any network I/O: only claim one may send
+`repair-page-apply-ticket`. The target recomputes the exact signed
+successor from the original live challenge and votes, compares the
+entire signed ticket, confirms the Witness, prepares, applies and
+finalizes the exact candidate. Preview does not make a later stale
+challenge live again.
+
+Claims two and three can only use V44 exact recovery; they cannot
+issue a fresh challenge, prepare a new successor, or adopt a different
+intent for the same predecessor. Every invocation consumes its claim
+durably even if a process dies before transmitting. The caller then
+checks fresh authenticated status against the expected exact manifest
+and original anchor. A successful historical observation is
+`page-confirmed`, including a still-partial chain, not whole-group
+readiness. Superseded or unavailable evidence is unknown, even if the
+original application once succeeded. After three consumed claims the
+ledger is `budget-unknown`, never proof of absence or exhaustion of a
+business delivery. A stale concurrent settlement cannot overwrite a
+newer claim. This conservative explicit interface does not schedule
+jobs, lease workers, retry initial apply, automatically reconcile
+unknown, or run a complete campaign. The caller should serialize
+requests; concurrent claims may unnecessarily spend the budget, but
+cannot authorize a different page. Coherent rollback of the caller DB,
+trusted signer compromise and bypass via a separately authorized
+generic repair are outside the guarantee.
+
+`node test/trajectory-group-guard-fixed-intents.mjs --audit /tmp/intents`
+uses independent target/peer/Witness processes and a retained caller
+ledger. It tests matched caller/target/Witness hard-death cases before
+and after prepare persistence, confirmed and unconfirmed successor,
+lost reply, parallel-authorized different successor, superseded
+successor, foreign/tampered identity, and independent real scripted
+delivery across 17 epochs. It measures protocol behavior, not model
+inference or training improvement.
