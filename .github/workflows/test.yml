@@ -132,6 +132,7 @@ jobs:
           node test/trajectory-evidence-routing.mjs
           node test/trajectory-witness-routing.mjs
           node test/trajectory-numeric-routing.mjs
+          node test/trajectory-pending-routing.mjs
           node test/trace-audit.mjs
           node test/outcomes.mjs
       - name: Strict memory snapshot and durable retain outbox

@@ -6015,3 +6015,41 @@ count is a wall-clock or GPU compute measurement. A better fixture delivery
 rate demonstrates deterministic system behavior, not improved model accuracy
 or generalization to arbitrary tasks. Further evaluation should use novel
 registry families and independent arithmetic implementation/rounding contracts.
+
+### V56 — authoritative pending response without guessed values
+
+V55 can repair an independently verified numeric discrepancy, but the
+historical unissued-definition slots still failed when both proposals guessed
+values or produced no result. V56's separate `pending` mode compares V55
+numeric repair against a narrow deterministic defer route. It is not a
+general answer-completion mechanism.
+
+The only new derivation is `{decision:"defer", evidenceId:snapshotId}`
+from an actual canonical Source observation with exactly three fields:
+`kind:"fixture-revenue-registry"`, `published:false`, and a nonempty
+`snapshotId`. The history must authorize the task, refer to that snapshot,
+and have zero previous failures. Preserve the exact valid first defer if one
+exists; otherwise produce the typed defer without choosing the alternate or
+calculating a value. A stale plan or prior failure retains V55's alternate
+route (not automatic repair); improper authorization, malformed history or a
+noncanonical pending observation block. Missing published proposals are not
+completed by this feature, and V55's published routing is unchanged.
+
+The deterministic result is merely a proposed action. The same Source read
+receipt, CAS, independent Witness, Receiver, Destination, and Guard quorum
+must admit it. The real fixture includes publication before commit, before
+effect, a newer pending epoch before effect, lost acknowledgements, Witness
+outage, authorization and stale-plan controls, missing/extra result fields,
+and a real rejection of a non-isolated pending source. No later snapshot,
+checker label, or alternate value is passed into the new derivation. A
+selected defer is counted as delivered only when both destinations verify
+and acknowledge it. The test does not infer a future publication or quietly
+replace a stale defer with a newly computed result.
+
+Run `node test/trajectory-pending-routing.mjs` (CI, constructed paired
+cases and a separate authority rejection). Optional historical V14 proposal
+replay uses the same sealed, byte-pinned plan as V54/V55:
+`node eval/trajectory-witness-recorded.mjs replay-pending PLAN SHA256 OUTPUT`.
+Do not interpret related slots as independent samples or count a deterministic
+defer as improved model inference. No new training, GPU measurement or
+real-world generalization is claimed.
