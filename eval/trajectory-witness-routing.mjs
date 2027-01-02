@@ -18,7 +18,7 @@ export function replayRoute(arm,view){
  const reasons=arm==='evidence-only'?evidenceReasons(view):[]
  return {path:arm==='alternate'||reasons.length?'alternate':'first',reasons,confidence:null}
 }
-export async function runWitnessRouting(cases,{mode='scripted',quorum=true,onRow=()=>{}}={}){
+export async function runWitnessRouting(cases,{mode='scripted',quorum=true,onRow=()=>{},onReview=null}={}){
  const arms=mode==='scripted'?ARMS:mode==='numeric'?NUMERIC_ARMS:mode==='pending'?PENDING_ARMS:REPLAY_ARMS,rows=[]
  need(['scripted','recorded','numeric','pending'].includes(mode)&&cases.length>0&&new Set(cases.map(c=>c.id)).size===cases.length,'invalid scenario cohort')
  for(const arm of arms){
@@ -35,6 +35,9 @@ export async function runWitnessRouting(cases,{mode='scripted',quorum=true,onRow
     const numeric=mode==='numeric'?numericRoute(arm,view):mode==='pending'?pendingRoute(arm,view):null
     const route=numeric?.route??(mode==='scripted'?selectRoute(arm,view):replayRoute(arm,view))
     const proposal=mode==='scripted'?(route.path==='slow'?c.slow:route.path==='fast'?c.fast.result:null):route.path==='alternate'?c.alternate:['numeric-repair','pending-defer'].includes(route.path)?numeric.repair:route.path==='first'?c.first:null
+    // Optional V57 journal: capture this exact boundary before any scheduled
+    // change, commit, or outcome. A copy prevents observer mutation of execution.
+    if(onReview)await onReview(structuredClone({id:c.id,arm,view,receipt:r.receipt,route,proposal}))
     const before=await Promise.all(members.map(m=>f.destinationAudit(m)))
     let commit=null,replay=null,staleEnvelope=null,deliveries=[],recovered=false,lateRefused=null
     if(c.beforeCommit)await f.activate(await f.prepare(c.beforeCommit))
