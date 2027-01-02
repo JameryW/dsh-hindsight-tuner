@@ -5972,3 +5972,46 @@ alternate count as metadata routing. It counts paired rescued and
 regressed slots without treating the two prompts as independent
 registries. It is descriptive replay from cached actual outcomes,
 not fresh trials or a p-value.
+
+### V55 — scoped arithmetic repair after metadata routing
+
+This is a fixture-specific runtime capability, not a new model or training
+experiment. V54's metadata-only replay missed two slots where cache version,
+snapshot, and receipt still matched but the cached numeric value was wrong.
+V55 retains that metadata route as the control. In the numeric mode, only a
+well-formed, authorized, current-plan published result that passes the existing
+metadata cues can invoke the existing independent V19 arithmetic resolver.
+The resolver reads values from the same real Source read, not the checker label,
+alternate result, or a subsequent publication. It may replace only (1) a
+wrong numeric field with identical decision/version/receipt, or (2) a provably
+stale numeric value copied from an otherwise bound cache, using the existing
+compute receipt from the observed registry. Unsupported arithmetic blocks.
+Metadata failures continue to choose the alternate, and malformed or missing
+proposals are not automatically repaired. Pending definitions are not computed.
+A correct first result is not replaced, and a semantically wrong decision
+without one of the two numeric repair proofs still reaches the original
+authority gate uncorrected.
+
+The three predeclared arms are metadata-only, numeric detection + alternate,
+and numeric detection + scoped deterministic repair. Each sees the same frozen
+first proposal, Source observation, and prior history. The repair is an input
+to the unchanged V54 CAS/Witness/Receiver/Destination/Guard admission path;
+it is not a permission or proof of commit. No future observation enters the
+router. Tests include an invalid baseline, absent compute receipt, wrong
+receipt, extra fields, changed plan, prior failure, fabricated numeric value,
+real publication before commit or effect, lost ACK, Witness outage, and
+unauthorized history. No extra writes or current-result bypass.
+
+Run `node test/trajectory-numeric-routing.mjs` (CI, 16 x 3 constructed
+cases across actual independent fixtures). Optional historical V14 replays
+require the original sealed captures; prepare as in V54 and invoke
+`node eval/trajectory-witness-recorded.mjs replay-numeric PLAN SHA256 OUTPUT`.
+No captured private model outputs or weights are bundled. Replays use the
+same 12 frozen first/alternate proposal slots and six related registry
+families, not fresh inference. A "numeric repair" counts a selected attempt,
+not an accepted delivery (CAS may reject after an intervening publication).
+Arithmetic checks and alternate selections are reported separately; neither
+count is a wall-clock or GPU compute measurement. A better fixture delivery
+rate demonstrates deterministic system behavior, not improved model accuracy
+or generalization to arbitrary tasks. Further evaluation should use novel
+registry families and independent arithmetic implementation/rounding contracts.
