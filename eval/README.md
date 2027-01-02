@@ -6112,3 +6112,64 @@ The result is a synthetic review data contract, not a tokenizer-ready SFT
 dataset, live teacher-agent rollout, new model training or independent
 generalization result. V58 will require actual student rollouts and full
 native message/action serialization before any SFT training claims.
+
+### V58 — native two-decision live student review pilot
+
+After V57's synthetic projection contract, this opt-in local collector uses
+an actual frozen Qwen2.5-0.5B-Instruct V14 targeted checkpoint
+(`7b07be734003bbea8fbe483b566c66a7c9bfa6ece163183d491ba76e5ab64c39`)
+with the existing local policy server, greedy 128-token cap. The exact
+checkpoint identity and decode settings are verified, not substituted.
+Four newly constructed registry families (two train, two heldout) cover
+valid reuse, stale cache and unpublished definitions; one heldout twin has
+an intervening publication AFTER the decision boundary. The family split
+is a small synthetic pilot, not a statistical generalization study.
+
+At each case, generate the student's native read proposal from the actual
+system/user message and fixed two-tool schema. Pass a valid registry read,
+otherwise replace with the only permitted read before execution. The
+actual Source read becomes the next native tool observation; the same
+frozen student generates the next response. A training-only process
+teacher may replace a missing or wrong result using the observed typed
+registry and V19 resolver, including a published result. This is more
+permissive than V56's **deployed** scoped routing, which is unmodified.
+The independent fixture verifier checks the accepted result separately
+from the teacher. Both actual Source CAS/Witness/Receiver/Destination/Guard
+fixtures execute the post-read raw and reviewed proposals from matched
+observations. An invalid or non-write raw response has no write effect.
+If the read itself was replaced, the raw post-read result is conditional
+on the reviewed read, not an unaided end-to-end trajectory.
+
+Only the accepted read and actual observation enter the student's next
+request. Store original action and review separately, before the future
+schedule; no teacher reasoning, hidden solution, later publication,
+execution outcome, split or private receipt is injected into model input.
+Every case's read, write and actual outcome are sealed in distinct
+exclusive files linked by hash. An invalid generation placeholder is
+never a preference negative. Same-state accepted/rejected native actions
+are emitted only for actual valid original responses. Identical
+request/target pairs are deduplicated **within** separately materialized
+partitions; reject cross-family partition and rendered-prefix overlap.
+A correctly reviewed action that later becomes stale does not imply
+delivery. No optimizer step or claim of improved learned policy.
+
+Run `node test/trajectory-live-review.mjs` in CI. The test uses a clearly
+labeled scripted policy with real independent fixture processes, including
+negative controls and interrupted suffix recovery; it is not model
+inference. The live opt-in runner:
+`node eval/trajectory-live-review.mjs http://127.0.0.1:PORT EMPTY_PRIVATE_DIR`.
+Start the existing `trajectory_policy.py` V14 checkpoint in the same
+local network namespace, with decode diagnostics and a 128-token cap. An
+interrupted suffix can be resumed with `--resume` only after the previous
+writer has stopped: exact run identity is required, complete rows are
+retained, incomplete read/write records are moved to a sibling audit
+directory, and only the unfinished suffix executes with new disposable
+fixture processes. This is synthetic replay, never a production retry.
+Do not train on an incomplete cohort. Reopen and verify the complete
+journal before running the pinned tokenizer check:
+`python eval/trajectory_live_review_tokens.py RESULT TOKENIZER EMPTY_NEW_DIR`.
+The tokenizer check masks the entire actually generated request prefix,
+checks the one target EOS, verifies prompt counts against actual model
+calls and paired targets against the exact same token prefix, and writes
+separate train/heldout token files locally. No checkpoints/raw token IDs
+are committed; V59 training needs fresh explicit experimentation.
