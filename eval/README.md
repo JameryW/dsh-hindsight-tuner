@@ -6053,3 +6053,62 @@ replay uses the same sealed, byte-pinned plan as V54/V55:
 Do not interpret related slots as independent samples or count a deterministic
 defer as improved model inference. No new training, GPU measurement or
 real-world generalization is claimed.
+
+### V57 — Harness-Zero decision-boundary review capture
+
+V57 adapts the V56 fixture as a scripted process teacher, inspired by
+[Harness-Zero](https://arxiv.org/abs/2609.24974). It does not change route
+selection, Source CAS, Witness, destination admission, or the model. The
+opt-in `onReview` hook runs after the actual Source read and next-action
+selection, before any scheduled publication or commit. It receives an
+isolated copy of that boundary, not the scenario or future outcome. A
+separate after hook seals the actual execution row. Default routing has
+neither extra journal writes nor modified output.
+
+The private, initially empty directory contains a fixed family/split
+manifest, an exclusive atomic JSON pre-decision record with current Source
+receipt and original/selected proposals, and a separate exclusive post
+record linked by the pre-record hash. The exporter rejects incomplete or
+unlinked records, unexpected fields, corrupted hashes, mismatched Source
+binding/route/selected proposal, and inconsistent outcomes. The independent
+fixture checker verifies the candidate against the sealed *decision-time*
+observation, not the latest registry. Hashes bind local artifacts; they are
+not signatures or a hostile-host security guarantee. A crash before the
+post record leaves an incomplete cohort, never a manufactured completion.
+
+The projected student context is only the exact observed registry plus the
+fixture's explicit authorization/plan/failure history. A target is a
+normalized native `write_file` proposal for `result.json`, not a full
+OpenAI conversation, teacher reasoning, or raw model token string. It is
+eligible only for a sound V56 first proposal or scoped deterministic
+repair, with current authorized history and agreement from the verifier.
+A missing original may receive a positive candidate but never a fabricated
+negative; structured incorrect originals on actual repairs form same-state
+preference candidates. Alternate-path results and blocked cases remain
+audit-only, even if the alternate is delivered. Published missing
+proposals remain uncompleted. Private review decisions, receipts, family
+IDs, and outcomes are metadata outside the candidate context and target.
+
+Deduplicate positive projections by context+target and preferences by
+context+target+rejected within each split; retain source IDs and separately
+identify verified delivery sources. A correct next action can later be
+withdrawn by a publication race: this remains a decision candidate, not
+a successful delivery, and must not supervise a claim of completed work.
+The fixture has paired counterfactuals with identical pre-context/target
+but different intervening publications. The explicit family split and
+identical-observation guard prevent cross-partition overlap in this known
+cohort; they do not prove general semantic near-duplicate detection.
+Historical V14 proposals remain exclusively audit-only (even valid
+corrections); no model outputs or weights are bundled.
+
+Run `node test/trajectory-harness-review.mjs` (CI; two constructed families,
+one train and one heldout, actual Source/Witness execution in both arms).
+Optional local audit: `node test/trajectory-harness-review.mjs NEW_PRIVATE_DIR`
+preserves the sealed journals after all controls pass. For previously
+sealed V14 captures, provision an empty private directory and run
+`node eval/trajectory-harness-review.mjs recorded ORIGINAL_V14_ROOT DIR`.
+Only the normalized projection is exported, not private trajectory text.
+The result is a synthetic review data contract, not a tokenizer-ready SFT
+dataset, live teacher-agent rollout, new model training or independent
+generalization result. V58 will require actual student rollouts and full
+native message/action serialization before any SFT training claims.
